@@ -1,11 +1,16 @@
-import { Mat } from './materials';
+import * as M from './materials';
 import { Rng } from './rng';
+
+const { Mat, P_POWDER, PHASE, STRUCTURAL } = M; // module-local copies (cheaper than imported bindings in hot paths)
 
 // Detached rigid chunks (filled by the structural task).
 export interface Chunk {
   cells: Int32Array; // grid indices
   mats: Uint8Array;
 }
+
+// Activity blocks are 8x8x8 cells (edge blocks may be partial).
+export const BLOCK_SHIFT = 3;
 
 export class World {
   readonly w: number;
@@ -17,6 +22,23 @@ export class World {
   rng: Rng;
   chunks: Chunk[];
 
+  // --- Sim bookkeeping (not part of the state hash). ---
+  // false = reference mode: every block is processed and the support flood runs on every interval tick.
+  // Results are identical either way (tests/perf.test.ts); true just skips work that provably does nothing.
+  sleep = true;
+  readonly bw: number; // blocks along x / y / z
+  readonly bh: number;
+  readonly bd: number;
+  // awake[b]: process block b this tick (set immediately by wakes, so later cells in the same pass see them).
+  readonly awake: Uint8Array;
+  // awakeNext[b]: block b must be processed next tick (a cell in or next to it changed, or one of its cells is active).
+  readonly awakeNext: Uint8Array;
+  // seekers[b]: block b holds a liquid that runs the non-local drop search; woken while the world is not quiet.
+  readonly seekers: Uint8Array;
+  lastChange = 0; // tick of the most recent mutation
+  structDirty = true; // a mutation may have left a structural cell unsupported since the last flood
+  readonly stamp: Uint32Array; // movement "already moved this tick" marks (value tick + 1)
+
   constructor(w: number, h: number, d: number, seed: number) {
     this.w = w;
     this.h = h;
@@ -26,6 +48,14 @@ export class World {
     this.tick = 0;
     this.rng = new Rng(seed);
     this.chunks = [];
+    this.bw = (w + 7) >> BLOCK_SHIFT;
+    this.bh = (h + 7) >> BLOCK_SHIFT;
+    this.bd = (d + 7) >> BLOCK_SHIFT;
+    const nb = this.bw * this.bh * this.bd;
+    this.awake = new Uint8Array(nb).fill(1);
+    this.awakeNext = new Uint8Array(nb);
+    this.seekers = new Uint8Array(nb).fill(1);
+    this.stamp = new Uint32Array(w * h * d);
   }
 
   idx(x: number, y: number, z: number): number {
@@ -44,7 +74,66 @@ export class World {
   set(x: number, y: number, z: number, mat: number, meta = 0): void {
     if (!this.inBounds(x, y, z)) return;
     const i = this.idx(x, y, z);
+    const old = this.cells[i];
+    if (old === mat && this.meta[i] === meta) return;
     this.cells[i] = mat;
     this.meta[i] = meta;
+    this.changed(i, old, mat);
+  }
+
+  // Number of blocks that will be processed next tick.
+  get awakeCount(): number {
+    let n = 0;
+    for (let b = 0; b < this.awake.length; b++) n += this.awake[b];
+    return n;
+  }
+
+  // Call after writing cells[]/meta[] directly (anything not done through set()).
+  wakeAll(): void {
+    this.awake.fill(1);
+    this.awakeNext.fill(1);
+    this.seekers.fill(1);
+    this.structDirty = true;
+    this.lastChange = this.tick;
+  }
+
+  // Wake cell i and everything within one cell of it.
+  wake(i: number): void {
+    const x = i % this.w;
+    const r = (i - x) / this.w;
+    const z = r % this.d;
+    const y = (r - z) / this.d;
+    this.wakeBox(x - 1, y - 1, z - 1, x + 1, y + 1, z + 1);
+  }
+
+  // Wakes (now and next tick) every block overlapping the inclusive cell box.
+  wakeBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
+    const bx0 = x0 < 0 ? 0 : x0 >> BLOCK_SHIFT;
+    const by0 = y0 < 0 ? 0 : y0 >> BLOCK_SHIFT;
+    const bz0 = z0 < 0 ? 0 : z0 >> BLOCK_SHIFT;
+    const bx1 = (x1 >= this.w ? this.w - 1 : x1) >> BLOCK_SHIFT;
+    const by1 = (y1 >= this.h ? this.h - 1 : y1) >> BLOCK_SHIFT;
+    const bz1 = (z1 >= this.d ? this.d - 1 : z1) >> BLOCK_SHIFT;
+    const bw = this.bw;
+    const layer = bw * this.bd;
+    for (let by = by0; by <= by1; by++)
+      for (let bz = bz0; bz <= bz1; bz++)
+        for (let bx = bx0; bx <= bx1; bx++) {
+          const b = bx + bz * bw + by * layer;
+          this.awake[b] = 1;
+          this.awakeNext[b] = 1;
+        }
+    this.lastChange = this.tick;
+  }
+
+  // Every write to cells[i] (old -> mat) goes through here: wakes the neighbourhood and flags the support check
+  // when the set of structural cells or a powder footing under a structural cell changed.
+  changed(i: number, old: number, mat: number): void {
+    this.wake(i);
+    if (STRUCTURAL[old] !== STRUCTURAL[mat]) this.structDirty = true;
+    else if (PHASE[old] === P_POWDER && PHASE[mat] !== P_POWDER) {
+      const up = i + this.w * this.d;
+      if (up < this.cells.length && STRUCTURAL[this.cells[up]]) this.structDirty = true;
+    }
   }
 }

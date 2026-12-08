@@ -1,5 +1,8 @@
-import { Mat } from './materials';
-import type { World } from './world';
+import { Mat as MatImport } from './materials';
+import { BLOCK_SHIFT as BS, type World } from './world';
+
+const Mat = { ...MatImport }; // module-local copy: imported bindings can compile to property loads (e.g. under vitest)
+const BLOCK_SHIFT = BS;
 
 export const LAVA_COOL_CHANCE = 1 / 600;
 export const WOOD_IGNITE_CHANCE = 1 / 10;
@@ -11,113 +14,156 @@ export const FLAME_TICKS = 8;
 export const FLAME_SPREAD_CHANCE = 1 / 2;
 export const STEAM_CONDENSE_CHANCE = 1 / 400;
 
-const FACES: readonly (readonly [number, number, number])[] = [
-  [1, 0, 0],
-  [-1, 0, 0],
-  [0, 1, 0],
-  [0, -1, 0],
-  [0, 0, 1],
-  [0, 0, -1],
-];
-
-// Rules read the start-of-tick grid and queue changes as (index, mat, meta) triples; the queue is applied at the end.
-// claimed[i] = 1 means cell i already has a change this tick, so no cell changes twice.
-const claimStore = new WeakMap<World, Uint8Array<ArrayBuffer>>();
+// Rules read the start-of-pass grid and queue changes as (index, mat, meta) triples; the queue is applied at the end.
+// claimed[i] = 1 means cell i already has a change this pass, so no cell changes twice (cleared again on apply).
 const pending: number[] = [];
-let claimed: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+let claimed = new Uint8Array(0);
 
-function emit(i: number, mat: number, meta: number): void {
+let cells: Uint8Array;
+let meta: Uint8Array;
+let SX = 0;
+let SY = 0;
+let H = 0;
+let D = 0;
+let next: Uint8Array;
+let curBlock = 0;
+
+function emit(i: number, mat: number, m: number): void {
   claimed[i] = 1;
-  pending.push(i, mat, meta);
+  pending.push(i, mat, m);
 }
 
-// Calls pred(index) for each in-bounds face neighbour until it returns true. Out-of-bounds is ROCK, which no rule matches.
-function face(w: World, x: number, y: number, z: number, pred: (j: number) => boolean): boolean {
-  for (const [dx, dy, dz] of FACES) {
-    const nx = x + dx;
-    const ny = y + dy;
-    const nz = z + dz;
-    if (w.inBounds(nx, ny, nz) && pred(w.idx(nx, ny, nz))) return true;
+// k-th face neighbour of i at (x,y,z) in the order +x,-x,+y,-y,+z,-z, or -1 if out of bounds
+// (out of bounds is ROCK, which no rule matches).
+function face(k: number, i: number, x: number, y: number, z: number): number {
+  switch (k) {
+    case 0:
+      return x + 1 < SX ? i + 1 : -1;
+    case 1:
+      return x > 0 ? i - 1 : -1;
+    case 2:
+      return y + 1 < H ? i + SY : -1;
+    case 3:
+      return y > 0 ? i - SY : -1;
+    case 4:
+      return z + 1 < D ? i + SX : -1;
+    default:
+      return z > 0 ? i - SX : -1;
+  }
+}
+
+function hasFace(mat: number, i: number, x: number, y: number, z: number): boolean {
+  for (let k = 0; k < 6; k++) {
+    const j = face(k, i, x, y, z);
+    if (j >= 0 && cells[j] === mat) return true;
   }
   return false;
 }
 
-function isHot(m: number, meta: number): boolean {
-  return m === Mat.LAVA || m === Mat.FIRE || ((m === Mat.WOOD || m === Mat.OIL) && meta > 0);
+function hasHotFace(i: number, x: number, y: number, z: number): boolean {
+  for (let k = 0; k < 6; k++) {
+    const j = face(k, i, x, y, z);
+    if (j < 0) continue;
+    const m = cells[j];
+    if (m === Mat.LAVA || m === Mat.FIRE || ((m === Mat.WOOD || m === Mat.OIL) && meta[j] > 0)) return true;
+  }
+  return false;
 }
 
 function lava(w: World, x: number, y: number, z: number, i: number): void {
   // Quench: one adjacent water becomes steam and this lava becomes obsidian.
-  if (
-    face(w, x, y, z, (j) => {
-      if (w.cells[j] !== Mat.WATER || claimed[j]) return false;
-      emit(j, Mat.STEAM, 0);
-      emit(i, Mat.OBSIDIAN, 0);
-      return true;
-    })
-  )
+  for (let k = 0; k < 6; k++) {
+    const j = face(k, i, x, y, z);
+    if (j < 0 || cells[j] !== Mat.WATER || claimed[j]) continue;
+    emit(j, Mat.STEAM, 0);
+    emit(i, Mat.OBSIDIAN, 0);
     return;
-  if (
-    w.get(x, y + 1, z) !== Mat.LAVA &&
-    face(w, x, y, z, (j) => w.cells[j] === Mat.AIR) &&
-    w.rng.float() < LAVA_COOL_CHANCE
-  )
-    emit(i, Mat.ROCK, 0);
+  }
+  if ((y + 1 >= H || cells[i + SY] !== Mat.LAVA) && hasFace(Mat.AIR, i, x, y, z)) {
+    next[curBlock] = 1;
+    if (w.rng.float() < LAVA_COOL_CHANCE) emit(i, Mat.ROCK, 0);
+  }
 }
 
-function fuel(w: World, x: number, y: number, z: number, i: number, m: number, meta: number): void {
-  if (meta === 0) {
-    const chance = m === Mat.WOOD ? WOOD_IGNITE_CHANCE : OIL_IGNITE_CHANCE;
-    if (face(w, x, y, z, (j) => isHot(w.cells[j], w.meta[j])) && w.rng.float() < chance)
+function fuel(w: World, x: number, y: number, z: number, i: number, m: number, mt: number): void {
+  if (mt === 0) {
+    if (!hasHotFace(i, x, y, z)) return;
+    next[curBlock] = 1;
+    if (w.rng.float() < (m === Mat.WOOD ? WOOD_IGNITE_CHANCE : OIL_IGNITE_CHANCE))
       emit(i, m, m === Mat.WOOD ? WOOD_BURN_TICKS : OIL_BURN_TICKS);
     return;
   }
-  if (m === Mat.WOOD && face(w, x, y, z, (j) => w.cells[j] === Mat.WATER)) {
+  if (m === Mat.WOOD && hasFace(Mat.WATER, i, x, y, z)) {
     emit(i, m, 0);
     return;
   }
-  const up = i + w.w * w.d;
-  if (y + 1 < w.h && w.cells[up] === Mat.AIR && w.rng.float() < FLAME_SPREAD_CHANCE)
-    emit(up, Mat.FIRE, FLAME_TICKS);
-  if (meta === 1) emit(i, m === Mat.WOOD ? Mat.ASH : Mat.AIR, 0);
-  else emit(i, m, meta - 1);
+  const up = i + SY;
+  if (y + 1 < H && cells[up] === Mat.AIR && w.rng.float() < FLAME_SPREAD_CHANCE) emit(up, Mat.FIRE, FLAME_TICKS);
+  if (mt === 1) emit(i, m === Mat.WOOD ? Mat.ASH : Mat.AIR, 0);
+  else emit(i, m, mt - 1);
 }
 
-function fire(w: World, x: number, y: number, z: number, i: number, meta: number): void {
-  if (face(w, x, y, z, (j) => w.cells[j] === Mat.WATER)) emit(i, Mat.AIR, 0);
-  else if (meta <= 1) emit(i, Mat.AIR, 0);
-  else emit(i, Mat.FIRE, meta - 1);
+function fire(x: number, y: number, z: number, i: number, mt: number): void {
+  if (hasFace(Mat.WATER, i, x, y, z)) emit(i, Mat.AIR, 0);
+  else if (mt <= 1) emit(i, Mat.AIR, 0);
+  else emit(i, Mat.FIRE, mt - 1);
 }
 
+const REACTIVE = new Uint8Array(256);
+for (const m of [Mat.LAVA, Mat.WOOD, Mat.OIL, Mat.FIRE, Mat.GAS, Mat.STEAM]) REACTIVE[m] = 1;
+
+// One reaction pass over the awake blocks (scan order y, z, x as if over the whole grid).
 export function react(w: World): void {
-  let flags = claimStore.get(w);
-  if (!flags) {
-    flags = new Uint8Array(w.cells.length);
-    claimStore.set(w, flags);
-  }
-  flags.fill(0);
-  claimed = flags;
+  const n = w.cells.length;
+  if (claimed.length < n) claimed = new Uint8Array(n);
   pending.length = 0;
+  cells = w.cells;
+  meta = w.meta;
+  SX = w.w;
+  SY = w.w * w.d;
+  H = w.h;
+  D = w.d;
+  next = w.awakeNext;
+  const awake = w.awake;
+  const bw = w.bw;
+  const layer = bw * w.bd;
 
-  for (let y = 0; y < w.h; y++)
-    for (let z = 0; z < w.d; z++)
-      for (let x = 0; x < w.w; x++) {
-        const i = w.idx(x, y, z);
-        if (claimed[i]) continue;
-        const m = w.cells[i];
-        const meta = w.meta[i];
-        if (m === Mat.LAVA) lava(w, x, y, z, i);
-        else if (m === Mat.WOOD || m === Mat.OIL) fuel(w, x, y, z, i, m, meta);
-        else if (m === Mat.FIRE) fire(w, x, y, z, i, meta);
-        else if (m === Mat.GAS) {
-          if (face(w, x, y, z, (j) => isHot(w.cells[j], w.meta[j]))) emit(i, Mat.FIRE, GAS_FLASH_TICKS);
-        } else if (m === Mat.STEAM) {
-          if (w.rng.float() < STEAM_CONDENSE_CHANCE) emit(i, Mat.WATER, 0);
+  for (let y = 0; y < H; y++) {
+    const byOff = (y >> BLOCK_SHIFT) * layer;
+    for (let z = 0; z < D; z++) {
+      const bzOff = byOff + (z >> BLOCK_SHIFT) * bw;
+      const row = z * SX + y * SY;
+      for (let bx = 0; bx < bw; bx++) {
+        const b = bzOff + bx;
+        if (!awake[b]) continue;
+        curBlock = b;
+        const x0 = bx << BLOCK_SHIFT;
+        const x1 = Math.min(x0 + (1 << BLOCK_SHIFT), SX);
+        for (let x = x0; x < x1; x++) {
+          const i = row + x;
+          const m = cells[i];
+          if (!REACTIVE[m] || claimed[i]) continue;
+          const mt = meta[i];
+          if (m === Mat.LAVA) lava(w, x, y, z, i);
+          else if (m === Mat.WOOD || m === Mat.OIL) fuel(w, x, y, z, i, m, mt);
+          else if (m === Mat.FIRE) fire(x, y, z, i, mt);
+          else if (m === Mat.GAS) {
+            if (hasHotFace(i, x, y, z)) emit(i, Mat.FIRE, GAS_FLASH_TICKS);
+          } else {
+            next[b] = 1; // steam: may condense any tick
+            if (w.rng.float() < STEAM_CONDENSE_CHANCE) emit(i, Mat.WATER, 0);
+          }
         }
       }
+    }
+  }
 
   for (let k = 0; k < pending.length; k += 3) {
-    w.cells[pending[k]] = pending[k + 1];
-    w.meta[pending[k]] = pending[k + 2];
+    const i = pending[k];
+    const old = cells[i];
+    cells[i] = pending[k + 1];
+    meta[i] = pending[k + 2];
+    claimed[i] = 0;
+    w.changed(i, old, pending[k + 1]);
   }
 }

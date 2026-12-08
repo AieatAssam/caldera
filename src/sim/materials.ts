@@ -40,3 +40,21 @@ export const PROPS: readonly {
   { name: 'fire', phase: 'gas', density: 1, flammable: false, structural: false, viscosity: 1 },
   { name: 'gravel', phase: 'powder', density: 18, flammable: false, structural: false, viscosity: 1 },
 ];
+
+// Typed lookup tables for the hot loops (indexed by material id; 256 entries so any byte is safe).
+export const P_EMPTY = 0;
+export const P_STATIC = 1;
+export const P_POWDER = 2;
+export const P_LIQUID = 3;
+export const P_GAS = 4;
+const PHASE_CODE = { empty: P_EMPTY, static: P_STATIC, powder: P_POWDER, liquid: P_LIQUID, gas: P_GAS } as const;
+export const PHASE = new Uint8Array(256);
+export const DENSITY = new Uint8Array(256);
+export const VISCOSITY = new Uint8Array(256).fill(1);
+export const STRUCTURAL = new Uint8Array(256);
+PROPS.forEach((p, m) => {
+  PHASE[m] = PHASE_CODE[p.phase];
+  DENSITY[m] = p.density;
+  VISCOSITY[m] = p.viscosity;
+  STRUCTURAL[m] = p.structural ? 1 : 0;
+});

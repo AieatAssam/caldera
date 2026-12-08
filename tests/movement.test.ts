@@ -202,7 +202,8 @@ describe('movement', () => {
   it('steam rises to the ceiling', () => {
     const w = new World(6, 8, 6, 11);
     w.set(3, 1, 3, Mat.STEAM);
-    run(w, 200);
+    // 20 ticks, not 200: steam condenses at 1/400 per tick, so a 200-tick run kept its steam only by rng luck.
+    run(w, 20);
     let steamCells = 0;
     for (let y = 0; y < w.h; y++)
       for (let x = 0; x < w.w; x++)

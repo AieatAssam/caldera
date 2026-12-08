@@ -1,4 +1,7 @@
-import { Mat, PROPS } from './materials';
+import * as M from './materials';
+
+// Module-local copies: imported bindings can compile to property loads (e.g. under vitest), too slow per cell.
+const { Mat, P_POWDER, P_STATIC, PHASE, STRUCTURAL } = M;
 import type { Chunk, World } from './world';
 
 export const SUPPORT_INTERVAL = 8;
@@ -34,12 +37,15 @@ export function explode(w: World, x: number, y: number, z: number, radius: numbe
         if (dx * dx + dy * dy + dz * dz > r2) continue;
         const i = w.idx(xx, yy, zz);
         const m = w.cells[i];
-        if (PROPS[m].phase === 'static') {
-          w.cells[i] = w.rng.float() < DEBRIS_CHANCE ? Mat.GRAVEL : Mat.AIR;
+        if (PHASE[m] === P_STATIC) {
+          const to = w.rng.float() < DEBRIS_CHANCE ? Mat.GRAVEL : Mat.AIR;
+          w.cells[i] = to;
           w.meta[i] = 0;
+          w.changed(i, m, to);
         } else if (m === Mat.GAS) {
           w.cells[i] = Mat.FIRE;
           w.meta[i] = 6;
+          w.changed(i, m, Mat.FIRE);
         }
       }
     }
@@ -55,8 +61,8 @@ function crumble(m: number): number {
 function landed(w: World, chunk: Chunk, plane: number): boolean {
   for (const i of chunk.cells) {
     if (i < plane) return true;
-    const phase = PROPS[w.cells[i - plane]].phase;
-    if (phase === 'static' || phase === 'powder') return true;
+    const phase = PHASE[w.cells[i - plane]];
+    if (phase === P_STATIC || phase === P_POWDER) return true;
   }
   return false;
 }
@@ -71,43 +77,39 @@ function advanceChunks(w: World): void {
     }
     for (let k = 0; k < chunk.cells.length; k++) {
       const i = chunk.cells[k];
-      w.cells[i] = crumble(chunk.mats[k]);
+      const old = w.cells[i];
+      const to = crumble(chunk.mats[k]);
+      w.cells[i] = to;
       w.meta[i] = 0;
+      w.changed(i, old, to);
     }
     w.chunks.splice(c, 1);
     c--;
   }
 }
 
-// Marks j (if unvisited structural) and appends it to the queue; returns the new tail.
-function visit(w: World, j: number, value: number, tail: number): number {
-  if (mark[j] !== 0 || !PROPS[w.cells[j]].structural) return tail;
-  mark[j] = value;
-  queue[tail] = j;
-  return tail + 1;
-}
-
 // Iterative 6-connected flood over unmarked structural cells from seed. Returns the count of
 // visited cells, which sit in queue[0..count).
 function flood(w: World, seed: number, value: number): number {
+  const cells = w.cells;
   const W = w.w;
-  const D = w.d;
-  const plane = W * D;
+  const plane = W * w.d;
+  const n = cells.length;
   mark[seed] = value;
   queue[0] = seed;
   let head = 0;
   let tail = 1;
   while (head < tail) {
     const i = queue[head++];
+    const r = i % plane; // x + z*W
     const x = i % W;
-    const z = Math.floor(i / W) % D;
-    const y = Math.floor(i / plane);
-    if (x > 0) tail = visit(w, i - 1, value, tail);
-    if (x < W - 1) tail = visit(w, i + 1, value, tail);
-    if (z > 0) tail = visit(w, i - W, value, tail);
-    if (z < D - 1) tail = visit(w, i + W, value, tail);
-    if (y > 0) tail = visit(w, i - plane, value, tail);
-    if (y < w.h - 1) tail = visit(w, i + plane, value, tail);
+    let j: number;
+    if (x > 0 && mark[(j = i - 1)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
+    if (x < W - 1 && mark[(j = i + 1)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
+    if (r >= W && mark[(j = i - W)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
+    if (r < plane - W && mark[(j = i + W)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
+    if (i >= plane && mark[(j = i - plane)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
+    if (i + plane < n && mark[(j = i + plane)] === 0 && STRUCTURAL[cells[j]]) ((mark[j] = value), (queue[tail++] = j));
   }
   return tail;
 }
@@ -120,27 +122,34 @@ function detach(w: World, count: number): void {
     mats[k] = w.cells[i];
     w.cells[i] = Mat.AIR;
     w.meta[i] = 0;
+    w.wake(i);
   }
   w.chunks.push({ cells, mats });
 }
 
-// ponytail: full-grid flood every SUPPORT_INTERVAL ticks; switch to dirty-region tracking if worlds grow past ~500k cells
+// ponytail: full-grid flood, but only on interval ticks after a mutation that could unsupport something
+// (World.structDirty); go regional if worlds grow past ~500k cells.
 function detachUnsupported(w: World): void {
-  const n = w.cells.length;
+  const cells = w.cells;
+  const n = cells.length;
   const plane = w.w * w.d;
   ensureBuffers(n);
   mark.fill(0);
   for (let i = 0; i < n; i++) {
-    if (mark[i] !== 0 || !PROPS[w.cells[i]].structural) continue;
-    if (i < plane || PROPS[w.cells[i - plane]].phase === 'powder') flood(w, i, 1);
+    if (mark[i] !== 0 || !STRUCTURAL[cells[i]]) continue;
+    if (i < plane || PHASE[cells[i - plane]] === P_POWDER) flood(w, i, 1);
   }
   for (let i = 0; i < n; i++) {
-    if (mark[i] !== 0 || !PROPS[w.cells[i]].structural) continue;
+    if (mark[i] !== 0 || !STRUCTURAL[cells[i]]) continue;
     detach(w, flood(w, i, 2));
   }
 }
 
+// Advances falling chunks every tick; on SUPPORT_INTERVAL ticks detaches unsupported structures. When nothing
+// that affects support changed since the last check (and w.sleep), the flood would find nothing and is skipped.
 export function settleStructures(w: World): void {
   advanceChunks(w);
-  if (w.tick % SUPPORT_INTERVAL === 0) detachUnsupported(w);
+  if (w.tick % SUPPORT_INTERVAL !== 0) return;
+  if (w.structDirty || !w.sleep) detachUnsupported(w);
+  w.structDirty = false;
 }
