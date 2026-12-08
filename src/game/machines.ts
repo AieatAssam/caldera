@@ -1,5 +1,6 @@
 import { Mat } from '../sim/materials';
 import type { Game } from './game';
+import { COSTS } from './economy';
 import { FUSE_TICKS, MACHINE_CLAIM_BASE, PIT_MATS, isEarth, lineCols, type Order, type Task } from './orders';
 import { findPathToAny, type Step } from './path';
 
@@ -19,8 +20,6 @@ export const MACHINES: Record<MachineKind, MachineSpec> = {
   drill: { hire: 500, fuelTank: 400, fuelPerTick: 1, speedTicks: 5, capacity: 0 },
   pump: { hire: 250, fuelTank: 900, fuelPerTick: 1, speedTicks: 5, capacity: 0 },
 };
-
-export const EXPLOSIVE_COST = 60; // per charge; the economy milestone uses this number
 
 export const PUMP_TICKS = 6;
 export const PUMP_DRY_LIMIT = 300; // ticks without source liquid before a pump order is done
@@ -86,6 +85,7 @@ export class Fleet {
     const free = (x: number, z: number): boolean => t.walkable(x, z) && !this.occupiedAt(x, z);
     const path = findPathToAny(t, depot % w.w, Math.floor(depot / w.w), free, 8192, this.drive);
     if (!path) return null;
+    if (!this.g.charge(MACHINES[kind].hire)) return null;
     const spawn = path.length ? path[path.length - 1] : depot;
     const m: Machine = {
       id: this.machines.length,
@@ -110,6 +110,8 @@ export class Fleet {
   refuel(id: number): boolean {
     const m: Machine | undefined = this.machines[id];
     if (!m || !m.alive || !this.setup()) return false;
+    // Fuel burnt since the last refuel is paid for here.
+    if (!this.g.charge((MACHINES[m.kind].fuelTank - m.fuel) * COSTS.fuelPerUnit)) return false;
     m.fuel = MACHINES[m.kind].fuelTank;
     return true;
   }
@@ -344,6 +346,10 @@ export class Fleet {
       if (m.work === 0) m.work = BORE_TICKS;
       this.burn(m);
       if (--m.work > 0) return;
+      if (o.bored + 1 >= o.depth && !this.g.charge(COSTS.explosive)) {
+        orders.release(m, claimOf(m));
+        return;
+      }
       const W = w.w;
       const y = t.top[tk.col] - 1;
       // The cuttings leave the world: the bored material is removed, not carried. Mass is lost by design.
@@ -383,6 +389,10 @@ export class Fleet {
       if (m.work === 0) m.work = PIPE_TICKS;
       this.burn(m);
       if (--m.work > 0) return;
+      if (!this.g.charge(COSTS.pipePerColumn)) {
+        orders.release(m, claimOf(m));
+        return;
+      }
       o.pipe.push(line[o.pipe.length]);
       return;
     }

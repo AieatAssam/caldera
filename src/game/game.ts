@@ -3,6 +3,7 @@ import { hash as worldHash, step as simStep } from '../sim/sim';
 import type { World } from '../sim/world';
 import type { BuildingDef, Level } from './level';
 import { OrderBook } from './orders';
+import { CHEAPEST_ACTION, COSTS } from './economy';
 import { Fleet } from './machines';
 import { findPath } from './path';
 import { DX, DZ, Terrain } from './terrain';
@@ -37,6 +38,8 @@ export type VillagerBrain = (g: Game, v: Villager) => boolean;
 
 export const WALK_TICKS = 4;
 export const EXPOSURE_LIMIT = 60;
+// A vent's lava searches this many cells up from the vent for the first cell it can fill.
+export const VENT_REACH = 12;
 
 function woodCells(w: World, def: BuildingDef): Int32Array {
   const cells: number[] = [];
@@ -103,6 +106,8 @@ export class Game {
   readonly orders: OrderBook;
   readonly fleet: Fleet;
   readonly depot: number; // column the charge crews fetch dynamite from
+  budget: number; // 0 = unlimited
+  spent = 0;
 
   constructor(level: Level) {
     this.level = level;
@@ -113,6 +118,7 @@ export class Game {
       cells: woodCells(level.world, def),
       destroyed: false,
     }));
+    this.budget = level.budget;
     this.orders = new OrderBook(this);
     this.fleet = new Fleet(this);
     this.brain = (g, v) => this.orders.brain(g, v);
@@ -174,8 +180,29 @@ export class Game {
       this.setPhase('over');
   }
 
+  get remaining(): number {
+    return this.budget === 0 ? Infinity : this.budget - this.spent;
+  }
+
+  // Whether the budget (if limited) still covers cost.
+  canAfford(cost: number): boolean {
+    return cost <= this.remaining;
+  }
+
+  // Pays cost if affordable. Returns false and charges nothing otherwise.
+  charge(cost: number): boolean {
+    if (!this.canAfford(cost)) return false;
+    this.spent += cost;
+    return true;
+  }
+
+  // A limited budget that can no longer pay for the cheapest action.
+  get broke(): boolean {
+    return this.budget > 0 && this.remaining < CHEAPEST_ACTION;
+  }
+
   hash(): string {
-    const parts = [worldHash(this.world), this.phase, String(this.phaseTick)];
+    const parts = [worldHash(this.world), this.phase, String(this.phaseTick), String(this.budget), String(this.spent)];
     for (const v of this.villagers)
       parts.push(
         [
@@ -237,16 +264,16 @@ export class Game {
     this.phaseTick = 0;
   }
 
-  // Each vent draws one rng value per tick; lava goes into the first AIR cell at or above the vent (8 cells searched).
+  // Each vent draws one rng value per tick. A firing vent walks up from its cell past LAVA and turns the first
+  // other cell (gas, or a solid plug that cooled over it) into LAVA, searching VENT_REACH cells up.
   private emitVents(): void {
     const w = this.world;
     for (const v of this.level.vents) {
       if (w.rng.float() >= v.rate) continue;
-      for (let k = 0; k < 8; k++) {
-        if (w.get(v.x, v.y + k, v.z) === Mat.AIR) {
-          w.set(v.x, v.y + k, v.z, Mat.LAVA);
-          break;
-        }
+      for (let k = 0; k <= VENT_REACH && v.y + k < w.h; k++) {
+        if (w.get(v.x, v.y + k, v.z) === Mat.LAVA) continue;
+        w.set(v.x, v.y + k, v.z, Mat.LAVA);
+        break;
       }
     }
   }
@@ -268,7 +295,9 @@ export class Game {
     }
     let add = 0;
     if (lavaTouching(w, v.x, feetY, v.z)) add += 4;
-    if (w.get(v.x, feetY + 1, v.z) === Mat.GAS) add += 2;
+    const head = w.get(v.x, feetY + 1, v.z);
+    if (head === Mat.GAS || head === Mat.FUMES) add += 2;
+    if (w.get(v.x, feetY, v.z) === Mat.FUMES) add += 2;
     if (PROPS[t.topMat[col]].phase === 'liquid') add += 1; // swimming
     v.exposure = add > 0 ? v.exposure + add : Math.max(0, v.exposure - 1);
     if (v.exposure >= EXPOSURE_LIMIT) {
@@ -322,6 +351,7 @@ export class Game {
   }
 
   private enter(v: Villager, x: number, z: number): void {
+    if (v.carrying > 0) this.charge(COSTS.wageHaulPerStep);
     v.x = x;
     v.z = z;
     v.cooldown = this.orders.road[x + z * this.world.w] ? WALK_TICKS / 2 : WALK_TICKS;

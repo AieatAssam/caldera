@@ -3,6 +3,7 @@ import { explode } from '../sim/structural';
 import type { Game, Villager } from './game';
 import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
+import { COSTS } from './economy';
 
 export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump';
 
@@ -14,6 +15,13 @@ export type OrderSpec =
   | { kind: 'charge'; x: number; z: number; radius: number; depth?: number; priority?: number }
   | { kind: 'pump'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'evacuate' };
+
+// What a spec resolves to: task columns, each column's target top, and the pump outlet (-1 otherwise).
+export interface Plan {
+  cols: number[];
+  targets: number[];
+  outlet: number;
+}
 
 export interface Task {
   col: number; // x + z * world.w
@@ -85,6 +93,62 @@ export function isEarth(o: Order): boolean {
   return o.kind === 'trench' || o.kind === 'berm' || o.kind === 'dam' || o.kind === 'road';
 }
 
+function insideWorld(w: { w: number; d: number }, x: number, z: number): boolean {
+  return Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < w.w && z < w.d;
+}
+
+// Checks a spec against the game and works out its task columns and targets. Pure: add() and estimateCost() share it.
+export function planOrder(g: Game, spec: OrderSpec): Plan | null {
+  const { phase, terrain: t, world: w } = g;
+  if (phase === 'over') return null;
+  if (phase === 'eruption' && spec.kind !== 'charge' && spec.kind !== 'evacuate') return null;
+  if (spec.kind === 'evacuate') return { cols: [], targets: [], outlet: -1 };
+  if (!inRange(spec.priority ?? 3, 1, 5)) return null;
+  if (spec.kind === 'charge') {
+    const depth = spec.depth ?? 0;
+    if (!insideWorld(w, spec.x, spec.z) || !inRange(depth, 0, 6)) return null;
+    // Surface charges are small; drilled charges may reach radius 5.
+    if (!inRange(spec.radius, 1, depth === 0 ? 2 : 5)) return null;
+    const col = spec.x + spec.z * w.w;
+    return { cols: [col], targets: [t.top[col]], outlet: -1 };
+  }
+  if (spec.kind === 'pump') {
+    if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
+    const c0 = spec.x0 + spec.z0 * w.w;
+    const c1 = spec.x1 + spec.z1 * w.w;
+    if (c0 === c1) return null;
+    return { cols: [c0], targets: [t.top[c0]], outlet: c1 };
+  }
+  if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
+  const c0 = spec.x0 + spec.z0 * w.w;
+  const c1 = spec.x1 + spec.z1 * w.w;
+  const cols = lineCols(spec.x0, spec.z0, spec.x1, spec.z1, w.w);
+  const top = t.top;
+  let targets: number[];
+  switch (spec.kind) {
+    case 'trench':
+      if (!inRange(spec.depth, 1, 6)) return null;
+      targets = cols.map((c) => Math.max(0, top[c] - spec.depth));
+      break;
+    case 'berm':
+      if (!inRange(spec.height, 1, 6)) return null;
+      targets = cols.map((c) => Math.min(w.h, top[c] + spec.height));
+      break;
+    case 'dam': {
+      const crest = Math.min(w.h, Math.max(top[c0], top[c1]) + 1);
+      targets = cols.map(() => crest);
+      break;
+    }
+    case 'road': {
+      const a = top[c0];
+      const b = top[c1];
+      targets = cols.map((_, k) => (cols.length > 1 ? Math.round(a + ((b - a) * k) / (cols.length - 1)) : a));
+      break;
+    }
+  }
+  return { cols, targets, outlet: -1 };
+}
+
 // Integer Bresenham line, made 4-connected by adding the corner column of every diagonal step.
 export function lineCols(x0: number, z0: number, x1: number, z1: number, W: number): number[] {
   const out: number[] = [];
@@ -125,63 +189,25 @@ export class OrderBook {
   }
 
   add(spec: OrderSpec): Order | null {
-    const { phase, terrain: t, world: w } = this.g;
-    if (phase === 'over') return null;
-    if (phase === 'eruption' && spec.kind !== 'charge' && spec.kind !== 'evacuate') return null;
     if (spec.kind === 'evacuate') {
+      if (this.g.phase === 'over') return null;
       this.g.evacuate();
       const o = this.push('evacuate', 3, [], this.g.level.safe.x, this.g.level.safe.z, 0);
       o.status = 'done';
       return o;
     }
+    const plan = planOrder(this.g, spec);
+    if (!plan) return null;
     const priority = spec.priority ?? 3;
-    if (!inRange(priority, 1, 5)) return null;
-    if (spec.kind === 'charge') {
-      const depth = spec.depth ?? 0;
-      if (!this.inside(spec.x, spec.z) || !inRange(depth, 0, 6)) return null;
-      // Surface charges are small; drilled charges may reach radius 5.
-      if (!inRange(spec.radius, 1, depth === 0 ? 2 : 5)) return null;
-      const col = spec.x + spec.z * w.w;
-      const task = { col, targetTop: t.top[col], claimedBy: -1, done: false };
-      return this.push('charge', priority, [task], spec.x, spec.z, spec.radius, depth, -1);
-    }
-    if (spec.kind === 'pump') {
-      if (!this.inside(spec.x0, spec.z0) || !this.inside(spec.x1, spec.z1)) return null;
-      const c0 = spec.x0 + spec.z0 * w.w;
-      const c1 = spec.x1 + spec.z1 * w.w;
-      if (c0 === c1) return null;
-      const task = { col: c0, targetTop: t.top[c0], claimedBy: -1, done: false };
-      return this.push('pump', priority, [task], spec.x0, spec.z0, 0, 0, c1);
-    }
-    if (!this.inside(spec.x0, spec.z0) || !this.inside(spec.x1, spec.z1)) return null;
-    const c0 = spec.x0 + spec.z0 * w.w;
-    const c1 = spec.x1 + spec.z1 * w.w;
-    const cols = lineCols(spec.x0, spec.z0, spec.x1, spec.z1, w.w);
-    const top = t.top;
-    let tops: number[];
+    const tasks = plan.cols.map((col, k) => ({ col, targetTop: plan.targets[k], claimedBy: -1, done: false }));
     switch (spec.kind) {
-      case 'trench':
-        if (!inRange(spec.depth, 1, 6)) return null;
-        tops = cols.map((c) => Math.max(0, top[c] - spec.depth));
-        break;
-      case 'berm':
-        if (!inRange(spec.height, 1, 6)) return null;
-        tops = cols.map((c) => Math.min(w.h, top[c] + spec.height));
-        break;
-      case 'dam': {
-        const crest = Math.min(w.h, Math.max(top[c0], top[c1]) + 1);
-        tops = cols.map(() => crest);
-        break;
-      }
-      case 'road': {
-        const a = top[c0];
-        const b = top[c1];
-        tops = cols.map((_, k) => (cols.length > 1 ? Math.round(a + ((b - a) * k) / (cols.length - 1)) : a));
-        break;
-      }
+      case 'charge':
+        return this.push('charge', priority, tasks, spec.x, spec.z, spec.radius, spec.depth ?? 0, -1);
+      case 'pump':
+        return this.push('pump', priority, tasks, spec.x0, spec.z0, 0, 0, plan.outlet);
+      default:
+        return this.push(spec.kind, priority, tasks, spec.x0, spec.z0, 0);
     }
-    const tasks = cols.map((col, k) => ({ col, targetTop: tops[k], claimedBy: -1, done: false }));
-    return this.push(spec.kind, priority, tasks, spec.x0, spec.z0, 0);
   }
 
   cancel(id: number): void {
@@ -418,11 +444,6 @@ export class OrderBook {
     return o;
   }
 
-  private inside(x: number, z: number): boolean {
-    const w = this.g.world;
-    return Number.isInteger(x) && Number.isInteger(z) && x >= 0 && z >= 0 && x < w.w && z < w.d;
-  }
-
   private lookup(o: Order, col: number): Task | undefined {
     return this.index[o.id].get(col);
   }
@@ -588,7 +609,10 @@ export class OrderBook {
     const z = Math.floor(site / w.w);
     if (v.carrying > 0) {
       if (this.occupied(site)) return true;
-      if (v.work === 0) v.work = PLACE_TICKS;
+      if (v.work === 0) {
+        this.g.charge(COSTS.wagePlace); // unaffordable placement is free
+        v.work = PLACE_TICKS;
+      }
       if (--v.work > 0) return true;
       const y = t.top[site];
       if (y >= w.h) {
@@ -603,7 +627,13 @@ export class OrderBook {
         this.drop(v);
         return false;
       }
-      if (v.work === 0) v.work = ticks;
+      if (v.work === 0) {
+        if (!this.g.charge(COSTS.wageDig)) {
+          this.drop(v);
+          return false;
+        }
+        v.work = ticks;
+      }
       if (--v.work > 0) return true;
       const y = t.top[site] - 1;
       const m = w.get(x, y, z);
@@ -622,6 +652,10 @@ export class OrderBook {
         return false;
       }
       if (r === 'moving') return true;
+      if (!this.g.charge(COSTS.explosive)) {
+        this.drop(v);
+        return false;
+      }
       v.carrying = DYNAMITE;
       return true;
     }
