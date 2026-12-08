@@ -7,9 +7,9 @@ Test command: `npm test` (vitest, headless) · `npm run typecheck` · `npm run e
 ## M1 sim core + headless tests — doing
 | Task | Owner files | Status |
 |---|---|---|
-| A scaffold, world, rng, materials, movement, hash, determinism test | package.json, tsconfig.json, vite.config.ts, index.html, src/sim/{rng,materials,world,sim}.ts, tests/{movement,determinism}.test.ts | doing |
-| B pairwise reactions + one unit test per rule | src/sim/reactions.ts, tests/reactions.test.ts | todo |
-| C explosions, support check, falling chunks, crumble | src/sim/structural.ts, tests/structural.test.ts | todo |
+| A scaffold, world, rng, materials, movement, hash, determinism test | package.json, tsconfig.json, vite.config.ts, index.html, src/sim/{rng,materials,world,sim}.ts, tests/{movement,determinism}.test.ts | done (011ed53) |
+| B pairwise reactions + one unit test per rule | src/sim/reactions.ts, tests/reactions.test.ts | doing |
+| C explosions, support check, falling chunks, crumble | src/sim/structural.ts, tests/structural.test.ts | doing |
 
 ## M2 renderer — todo
 WebGPU + WebGL2 fallback, isometric voxel mesh, emissive lava, smoke, heat haze, Playwright smoke + screenshots.
