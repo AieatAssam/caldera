@@ -91,6 +91,58 @@ function sideways(w: World, s: Uint32Array, stamp: number, x: number, y: number,
   return false;
 }
 
+const SEEK_BUDGET = 96;
+// Reusable search scratch: frontier cells, first-step direction per frontier node, visit marks by generation.
+const seekX = new Int32Array(SEEK_BUDGET);
+const seekZ = new Int32Array(SEEK_BUDGET);
+const seekDir = new Int8Array(SEEK_BUDGET);
+let seen = new Uint32Array(0);
+let seenGen = 0;
+
+// A liquid resting on its own kind (not lava) walks one cell toward a hole in the layer beneath it.
+// Bounded BFS over air cells at its level; it only crosses the liquid surface. Returns true if it moved.
+function seekDrop(w: World, s: Uint32Array, stamp: number, x: number, y: number, z: number, m: number): boolean {
+  if (!(w.get(x + 1, y, z) === Mat.AIR || w.get(x - 1, y, z) === Mat.AIR || w.get(x, y, z + 1) === Mat.AIR || w.get(x, y, z - 1) === Mat.AIR))
+    return false;
+  const plane = w.w * w.d;
+  if (seen.length !== plane) seen = new Uint32Array(plane);
+  const gen = ++seenGen;
+  const r = w.rng.int(4);
+  let head = 0;
+  let tail = 1;
+  let visited = 1;
+  seekX[0] = x;
+  seekZ[0] = z;
+  seekDir[0] = -1;
+  seen[x + z * w.w] = gen;
+  while (head < tail) {
+    const cx = seekX[head];
+    const cz = seekZ[head];
+    const fd = seekDir[head];
+    head++;
+    for (let k = 0; k < 4 && visited < SEEK_BUDGET; k++) {
+      const i = (r + k) & 3;
+      const nx = cx + DX[i];
+      const nz = cz + DZ[i];
+      if (!w.inBounds(nx, y, nz)) continue;
+      const mark = nx + nz * w.w;
+      if (seen[mark] === gen || w.cells[w.idx(nx, y, nz)] !== Mat.AIR) continue;
+      seen[mark] = gen;
+      visited++;
+      const d = fd < 0 ? i : fd;
+      const below = w.get(nx, y - 1, nz);
+      if (displaceable(m, below)) return tryStep(w, s, stamp, x, y, z, x + DX[d], y, z + DZ[d], isAir);
+      if (below === m) {
+        seekX[tail] = nx;
+        seekZ[tail] = nz;
+        seekDir[tail] = d;
+        tail++;
+      }
+    }
+  }
+  return false;
+}
+
 function movePass(w: World, gas: boolean): void {
   const s = stampOf(w);
   const stamp = w.tick + 1;
@@ -113,7 +165,10 @@ function movePass(w: World, gas: boolean): void {
           if (p.phase !== 'powder' && p.phase !== 'liquid') continue;
           const accept = (t: number) => displaceable(m, t);
           if (vertical(w, s, stamp, x, y, z, -1, accept)) continue;
-          if (p.phase === 'liquid' && w.tick % p.viscosity === 0) sideways(w, s, stamp, x, y, z);
+          if (p.phase === 'liquid' && w.tick % p.viscosity === 0) {
+            if (w.get(x, y - 1, z) !== m) sideways(w, s, stamp, x, y, z);
+            else if (m !== Mat.LAVA && (w.tick + idx) % 2 === 0) seekDrop(w, s, stamp, x, y, z, m);
+          }
         }
       }
     }

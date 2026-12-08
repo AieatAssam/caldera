@@ -81,6 +81,80 @@ describe('movement', () => {
     expect(hi - lo).toBeLessThanOrEqual(1);
   });
 
+  function flatPool(): World {
+    const w = new World(10, 8, 10, 4);
+    for (let x = 0; x < w.w; x++)
+      for (let z = 0; z < w.d; z++)
+        for (let y = 0; y < w.h; y++) {
+          const wall = x === 0 || z === 0 || x === w.w - 1 || z === w.d - 1 || y === 0;
+          if (wall && y < 6) w.set(x, y, z, Mat.ROCK);
+        }
+    for (let x = 1; x <= 8; x++)
+      for (let z = 1; z <= 8; z++) for (let y = 1; y <= 3; y++) w.set(x, y, z, Mat.WATER);
+    return w;
+  }
+
+  it('still water is still', () => {
+    const w = flatPool();
+    const start = Uint8Array.from(w.cells);
+    run(w, 100);
+    expect(w.cells).toEqual(start);
+  });
+
+  it('a 1-cell bump on a flat pool does not wander', () => {
+    // Position (x,z) of the water cell sitting above the pool surface (y=4).
+    const bumpAt = (w: World): string => {
+      for (let x = 0; x < w.w; x++)
+        for (let z = 0; z < w.d; z++) if (w.get(x, 4, z) === Mat.WATER) return `${x},${z}`;
+      return 'none';
+    };
+    const w = flatPool();
+    w.set(4, 4, 4, Mat.WATER);
+    run(w, 5);
+    const at = bumpAt(w);
+    expect(at).not.toBe('none');
+    run(w, 100);
+    expect(bumpAt(w)).toBe(at);
+  });
+
+  // 1-wide rock channel (x 1..12, z 1) holding a slope-1 staircase of `mat`, heights 6..1.
+  function staircase(mat: number): World {
+    const w = new World(14, 10, 3, 5);
+    for (let x = 0; x < w.w; x++)
+      for (let z = 0; z < w.d; z++)
+        for (let y = 0; y < 8; y++) {
+          const wall = y === 0 || z !== 1 || x === 0 || x === w.w - 1;
+          if (wall) w.set(x, y, z, Mat.ROCK);
+        }
+    for (let i = 0; i < 12; i++) for (let y = 1; y <= Math.max(1, 6 - i); y++) w.set(i + 1, y, 1, mat);
+    return w;
+  }
+
+  function channelRange(w: World): number {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let x = 1; x <= 12; x++) {
+      const hgt = columnHeight(w, x, 1);
+      lo = Math.min(lo, hgt);
+      hi = Math.max(hi, hgt);
+    }
+    return hi - lo;
+  }
+
+  it('a staircase of water levels out', () => {
+    const w = staircase(Mat.WATER);
+    const before = countMat(w, Mat.WATER);
+    run(w, 600);
+    expect(countMat(w, Mat.WATER)).toBe(before);
+    expect(channelRange(w)).toBeLessThanOrEqual(1);
+  });
+
+  it('lava is stiff: the same staircase of lava keeps its slope', () => {
+    const w = staircase(Mat.LAVA);
+    run(w, 600);
+    expect(channelRange(w)).toBe(5);
+  });
+
   it('sand sinks through water', () => {
     const w = withFloor(new World(5, 10, 5, 5));
     for (let x = 1; x <= 3; x++)
