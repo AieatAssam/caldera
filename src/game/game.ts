@@ -2,6 +2,7 @@ import { Mat, PROPS } from '../sim/materials';
 import { hash as worldHash, step as simStep } from '../sim/sim';
 import type { World } from '../sim/world';
 import type { BuildingDef, Level } from './level';
+import { OrderBook } from './orders';
 import { findPath } from './path';
 import { DX, DZ, Terrain } from './terrain';
 
@@ -19,6 +20,9 @@ export interface Villager {
   pathPos: number;
   cooldown: number;
   evacuating: boolean;
+  carrying: number; // Mat id, 0 = nothing
+  task: number; // order task ref (see orders.ts), -1 = none
+  work: number; // ticks left on the current dig or place
 }
 
 export interface Building {
@@ -45,7 +49,7 @@ function woodCells(w: World, def: BuildingDef): Int32Array {
 }
 
 // Nearest walkable column in the ring just outside the footprint (scan order breaks ties).
-function spawnColumn(t: Terrain, def: BuildingDef): { x: number; z: number } {
+export function spawnColumn(t: Terrain, def: BuildingDef): { x: number; z: number } {
   const cx = def.x + def.w / 2;
   const cz = def.z + def.d / 2;
   let best: { x: number; z: number } | null = null;
@@ -95,6 +99,8 @@ export class Game {
   villagers: Villager[] = [];
   buildings: Building[];
   brain: VillagerBrain | null = null;
+  readonly orders: OrderBook;
+  readonly depot: number; // column the charge crews fetch dynamite from
 
   constructor(level: Level) {
     this.level = level;
@@ -105,6 +111,10 @@ export class Game {
       cells: woodCells(level.world, def),
       destroyed: false,
     }));
+    this.orders = new OrderBook(this);
+    this.brain = (g, v) => this.orders.brain(g, v);
+    const first = spawnColumn(this.terrain, level.buildings[0]);
+    this.depot = first.x + first.z * level.world.w;
     let id = 0;
     level.buildings.forEach((def, home) => {
       const s = spawnColumn(this.terrain, def);
@@ -121,6 +131,9 @@ export class Game {
           pathPos: 0,
           cooldown: 0,
           evacuating: false,
+          carrying: 0,
+          task: -1,
+          work: 0,
         });
     });
   }
@@ -148,6 +161,7 @@ export class Game {
     if (this.phase === 'eruption') this.emitVents();
     simStep(this.world);
     this.terrain.refresh();
+    this.orders.update();
     for (const v of this.villagers) this.updateVillager(v);
     for (const b of this.buildings) this.updateBuilding(b);
     this.phaseTick++;
@@ -172,9 +186,15 @@ export class Game {
           v.pathPos,
           v.cooldown,
           +v.evacuating,
+          v.carrying,
+          v.task,
+          v.work,
         ].join(' '),
       );
     for (const b of this.buildings) parts.push(`${+b.destroyed} ${b.cells.join(',')}`);
+    const orderNums: number[] = [];
+    this.orders.hashInto((n) => orderNums.push(n));
+    parts.push(orderNums.join(','));
     return fnv1a(parts.join('|'));
   }
 
@@ -252,7 +272,8 @@ export class Game {
     this.move(v);
   }
 
-  private move(v: Villager): void {
+  // Public so the orders brain can walk villagers along a path it set.
+  move(v: Villager): void {
     const w = this.world;
     const t = this.terrain;
     const safe = this.level.safe;
@@ -296,7 +317,7 @@ export class Game {
   private enter(v: Villager, x: number, z: number): void {
     v.x = x;
     v.z = z;
-    v.cooldown = WALK_TICKS;
+    v.cooldown = this.orders.road[x + z * this.world.w] ? WALK_TICKS / 2 : WALK_TICKS;
   }
 
   private updateBuilding(b: Building): void {
