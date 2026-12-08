@@ -17,3 +17,7 @@
 - **Render data path**: CPU mesher (src/render/mesh.ts) emits 12-byte vertices per 16^3 region, split opaque/translucent; both GPU backends upload the same bytes. Dirty regions found by diffing cells/meta against last frame, so the sim needs no render hooks.
 - **Renderer order**: WebGL2 backend first (headless Chromium can screenshot it), WebGPU second behind the same interface; `?renderer=webgl2|webgpu` forces one.
 - **Conservation test uses inert materials only**: reactions (burn-out to AIR, quenching) change cell counts by design, so the movement-conservation invariant is checked on SAND/WATER/OIL/GAS/ASH/GRAVEL.
+- **Game layer** (src/game): headless `Game` wraps World; one RNG stream (world.rng) so one hash covers everything. Villagers are surface walkers on a column heightmap (4-connected, step height <= 1); no tunnelling AI.
+- **"Village saved"** = >= 60% of building value standing AND >= 60% of villagers alive (evacuees count as alive). Validation uses this for both the no-intervention and solver runs.
+- **Death model**: instant in lava/fire; exposure counter for adjacent lava, gas, submersion; dies at 60.
+- **Phases**: survey (no ticks), prepare (sim + work, auto-advances at prepTicks), eruption (vents emit), over.
