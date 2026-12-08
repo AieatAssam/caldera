@@ -4,10 +4,9 @@ import { settleStructures } from './structural';
 import { BLOCK_SHIFT as BS, type World } from './world';
 
 // Module-local copies: imported bindings can compile to property loads (e.g. under vitest), too slow per cell.
-const { DENSITY, PHASE, STRUCTURAL, VISCOSITY, P_GAS, P_LIQUID, P_POWDER } = M;
+const { DENSITY, PHASE, SINKS, STIFF, STRUCTURAL, VISCOSITY, P_GAS, P_LIQUID, P_POWDER } = M;
 const AIR = M.Mat.AIR;
 const ROCK = M.Mat.ROCK;
-const LAVA = M.Mat.LAVA;
 const BLOCK_SHIFT = BS;
 
 const DX = [1, -1, 0, 0];
@@ -100,7 +99,9 @@ function sideStep(x: number, y: number, z: number, idx: number, i: number): void
   swap(idx, idx + DX[i] + DZ[i] * SX, x, y, z, x + DX[i], y, z + DZ[i]);
 }
 
-// Powder or liquid at idx: down, else a diagonal down whose horizontal neighbour also accepts; then liquid sideways.
+// Powder, liquid or sinking gas at idx: down, else a diagonal down whose horizontal neighbour also accepts; then
+// sideways into air. Sinking gas spreads sideways even on its own kind (it pools in hollows instead of stacking).
+// A non-stiff liquid resting on its own kind searches for a hole instead.
 function fall(x: number, y: number, z: number, idx: number, m: number, ph: number): void {
   if (y > 0) {
     const t = idx - SY;
@@ -122,22 +123,22 @@ function fall(x: number, y: number, z: number, idx: number, m: number, ph: numbe
       return;
     }
   }
-  if (ph !== P_LIQUID) return;
+  if (ph === P_POWDER) return;
   const below = y > 0 ? cells[idx - SY] : ROCK;
   const onTick = W.tick % VISCOSITY[m] === 0;
-  if (below !== m) {
+  if (below !== m || ph === P_GAS) {
     if (airSides(x, z, idx, false) === 0) return;
     W.awakeNext[curBlock] = 1; // can spread sideways (maybe not on this tick)
     if (!onTick) return;
     const mask = airSides(x, z, idx, true);
     if (mask) sideStep(x, y, z, idx, pick(mask));
-  } else if (m !== LAVA && airSides(x, z, idx, false) !== 0) {
+  } else if (ph === P_LIQUID && STIFF[m] === 0 && airSides(x, z, idx, false) !== 0) {
     seekNext[curBlock] = 1;
     if (onTick && ((W.tick + idx) & 1) === 0) seekDrop(x, y, z, idx, m);
   }
 }
 
-// Gas at idx: up, else a diagonal up whose horizontal neighbour is air; then sideways into air.
+// Rising gas at idx: up, else a diagonal up whose horizontal neighbour is air; then sideways into air.
 function rise(x: number, y: number, z: number, idx: number, m: number): void {
   if (y + 1 < H) {
     const t = idx + SY;
@@ -248,8 +249,8 @@ function movePass(w: World, gas: boolean): void {
           const m = cells[idx];
           const ph = PHASE[m];
           if (gas) {
-            if (ph === P_GAS) rise(x, y, z, idx, m);
-          } else if (ph === P_POWDER || ph === P_LIQUID) fall(x, y, z, idx, m, ph);
+            if (ph === P_GAS && SINKS[m] === 0) rise(x, y, z, idx, m);
+          } else if (ph === P_POWDER || ph === P_LIQUID || (ph === P_GAS && SINKS[m] === 1)) fall(x, y, z, idx, m, ph);
         }
       }
     }

@@ -16,6 +16,10 @@ export const COLOR: readonly [number, number, number, number][] = [
   [182, 206, 72, 50], // GAS
   [255, 176, 44, 200], // FIRE
   [142, 142, 142, 255], // GRAVEL
+  [34, 92, 36, 255], // LEAF
+  [66, 46, 30, 255], // MUD
+  [214, 236, 248, 235], // ICE
+  [196, 190, 60, 45], // FUMES
 ];
 
 // Top face of exposed SOIL (see mesh.ts).

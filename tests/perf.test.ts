@@ -92,6 +92,40 @@ function wildfire(): World {
   return w;
 }
 
+// A glacier on rock, lava heating its west face and a meltwater pool on its east face; ash lies around it, so
+// meltwater turns some ash into mud.
+function glacierOnAsh(): World {
+  const w = new World(40, 16, 24, 51);
+  fill(w, 0, 39, 0, 0, 0, 23, Mat.ROCK);
+  fill(w, 4, 30, 1, 1, 4, 20, Mat.ASH);
+  fill(w, 10, 14, 1, 3, 8, 12, Mat.ICE);
+  fill(w, 9, 9, 1, 1, 10, 10, Mat.LAVA);
+  fill(w, 15, 16, 1, 1, 8, 12, Mat.WATER);
+  return w;
+}
+
+// Trees with leaf canopies on soil, a fire lit at one trunk, and fumes dropping into a one-hollow pit in the soil.
+function leafFire(): World {
+  const w = new World(40, 16, 40, 61);
+  fill(w, 0, 39, 0, 1, 0, 39, Mat.ROCK);
+  fill(w, 0, 39, 2, 2, 0, 39, Mat.SOIL);
+  for (const [tx, tz] of [
+    [5, 5],
+    [10, 5],
+    [5, 10],
+    [10, 10],
+    [30, 30],
+    [30, 35],
+  ]) {
+    fill(w, tx, tx, 3, 6, tz, tz, Mat.WOOD);
+    fill(w, tx - 2, tx + 2, 7, 8, tz - 2, tz + 2, Mat.LEAF);
+  }
+  fill(w, 22, 24, 2, 2, 24, 26, Mat.AIR); // the hollow
+  fill(w, 23, 23, 3, 5, 25, 25, Mat.FUMES);
+  fill(w, 6, 6, 3, 3, 5, 5, Mat.FIRE);
+  return w;
+}
+
 describe('sleeping does not change results', () => {
   it('erupting testbed, 1500 ticks', () => {
     sameWithAndWithoutSleep(() => makeTestbed(1), 1500, 100, erupt);
@@ -109,6 +143,14 @@ describe('sleeping does not change results', () => {
 
   it('wildfire', () => {
     sameWithAndWithoutSleep(wildfire, 800, 50);
+  }, 60_000);
+
+  it('glacier melting onto an ash field produces mud', () => {
+    sameWithAndWithoutSleep(glacierOnAsh, 800, 100);
+  }, 60_000);
+
+  it('forest fire through leaf canopies, fumes pooling in a hollow', () => {
+    sameWithAndWithoutSleep(leafFire, 800, 100);
   }, 60_000);
 });
 

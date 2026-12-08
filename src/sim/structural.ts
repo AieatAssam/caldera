@@ -55,6 +55,7 @@ export function explode(w: World, x: number, y: number, z: number, radius: numbe
 function crumble(m: number): number {
   if (m === Mat.ROCK || m === Mat.OBSIDIAN) return Mat.GRAVEL;
   if (m === Mat.SOIL) return Mat.SAND;
+  if (m === Mat.LEAF) return Mat.AIR;
   return m;
 }
 
