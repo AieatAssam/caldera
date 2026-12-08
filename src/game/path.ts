@@ -1,5 +1,9 @@
 import { DX, DZ, type Terrain } from './terrain';
 
+// Whether a search may step from (x0, z0) to the 4-neighbour (x1, z1). Machines pass their own rule.
+export type Step = (t: Terrain, x0: number, z0: number, x1: number, z1: number) => boolean;
+export const stepDefault: Step = (t, x0, z0, x1, z1) => t.canStep(x0, z0, x1, z1);
+
 // Scratch shared by every search. A search owns generation `gen`: seen/done entries from older searches are ignored.
 let gen = 0;
 let seen = new Uint32Array(0);
@@ -90,6 +94,7 @@ export function findPath(
   gx: number,
   gz: number,
   maxNodes = 8192,
+  step: Step = stepDefault,
 ): Int32Array | null {
   if (sx === gx && sz === gz) return new Int32Array(0);
   const W = t.world.w;
@@ -114,7 +119,7 @@ export function findPath(
     for (let k = 0; k < 4; k++) {
       const nx = x + DX[k];
       const nz = z + DZ[k];
-      if (!t.canStep(x, z, nx, nz)) continue;
+      if (!step(t, x, z, nx, nz)) continue;
       const nc = nx + nz * W;
       const ng = g[c] + 1;
       if (seen[nc] === cur && g[nc] <= ng) continue;
@@ -134,6 +139,7 @@ export function findPathToAny(
   sz: number,
   isGoal: (x: number, z: number) => boolean,
   maxNodes = 8192,
+  step: Step = stepDefault,
 ): Int32Array | null {
   if (isGoal(sx, sz)) return new Int32Array(0);
   const W = t.world.w;
@@ -153,7 +159,7 @@ export function findPathToAny(
     for (let k = 0; k < 4; k++) {
       const nx = x + DX[k];
       const nz = z + DZ[k];
-      if (!t.canStep(x, z, nx, nz)) continue;
+      if (!step(t, x, z, nx, nz)) continue;
       const nc = nx + nz * W;
       if (seen[nc] === cur) continue;
       seen[nc] = cur;

@@ -3,6 +3,7 @@ import { hash as worldHash, step as simStep } from '../sim/sim';
 import type { World } from '../sim/world';
 import type { BuildingDef, Level } from './level';
 import { OrderBook } from './orders';
+import { Fleet } from './machines';
 import { findPath } from './path';
 import { DX, DZ, Terrain } from './terrain';
 
@@ -100,6 +101,7 @@ export class Game {
   buildings: Building[];
   brain: VillagerBrain | null = null;
   readonly orders: OrderBook;
+  readonly fleet: Fleet;
   readonly depot: number; // column the charge crews fetch dynamite from
 
   constructor(level: Level) {
@@ -112,6 +114,7 @@ export class Game {
       destroyed: false,
     }));
     this.orders = new OrderBook(this);
+    this.fleet = new Fleet(this);
     this.brain = (g, v) => this.orders.brain(g, v);
     const first = spawnColumn(this.terrain, level.buildings[0]);
     this.depot = first.x + first.z * level.world.w;
@@ -163,6 +166,7 @@ export class Game {
     this.terrain.refresh();
     this.orders.update();
     for (const v of this.villagers) this.updateVillager(v);
+    this.fleet.update();
     for (const b of this.buildings) this.updateBuilding(b);
     this.phaseTick++;
     if (this.phase === 'prepare' && this.phaseTick >= this.level.prepTicks) this.startEruption();
@@ -195,6 +199,9 @@ export class Game {
     const orderNums: number[] = [];
     this.orders.hashInto((n) => orderNums.push(n));
     parts.push(orderNums.join(','));
+    const fleetNums: number[] = [];
+    this.fleet.hashInto((n) => fleetNums.push(n));
+    parts.push(fleetNums.join(','));
     return fnv1a(parts.join('|'));
   }
 

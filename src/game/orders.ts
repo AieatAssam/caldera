@@ -1,23 +1,24 @@
 import { Mat } from '../sim/materials';
 import { explode } from '../sim/structural';
 import type { Game, Villager } from './game';
-import { findPathToAny } from './path';
+import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
 
-export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate';
+export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump';
 
 export type OrderSpec =
   | { kind: 'trench'; x0: number; z0: number; x1: number; z1: number; depth: number; priority?: number }
   | { kind: 'berm'; x0: number; z0: number; x1: number; z1: number; height: number; priority?: number }
   | { kind: 'dam'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'road'; x0: number; z0: number; x1: number; z1: number; priority?: number }
-  | { kind: 'charge'; x: number; z: number; radius: number; priority?: number }
+  | { kind: 'charge'; x: number; z: number; radius: number; depth?: number; priority?: number }
+  | { kind: 'pump'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'evacuate' };
 
 export interface Task {
   col: number; // x + z * world.w
   targetTop: number; // desired terrain.top for the column
-  claimedBy: number; // villager id or -1
+  claimedBy: number; // worker claim id (villager id, or MACHINE_CLAIM_BASE + machine id) or -1
   done: boolean;
 }
 
@@ -31,7 +32,27 @@ export interface Order {
   x: number;
   z: number;
   radius: number;
+  depth: number; // charge: bore depth, 0 = surface charge placed by villagers
+  bored: number; // charge: cells a drill has removed so far
+  boreY: number; // charge: y of the bore bottom, -1 before the drill finishes
+  outlet: number; // pump: outlet column, -1 otherwise
+  liquid: number; // pump: liquid Mat drawn, fixed at the first claim (0 before)
+  pipe: number[]; // pump: columns of the pipe laid so far
+  dry: number; // pump: ticks in a row without source liquid
 }
+
+// What the shared labour code needs from a worker. Villagers and machines both satisfy it.
+export interface Worker {
+  x: number;
+  z: number;
+  path: Int32Array | null;
+  pathPos: number;
+  task: number; // task ref (order id * SLOT + task index), -(column + 2) for a free walk, -1 none
+  work: number;
+}
+
+export type Mode = 'dig' | 'fill';
+export type Reach = 'arrived' | 'moving' | 'lost';
 
 export const PLACE_TICKS = 6;
 export const FUSE_TICKS = 90;
@@ -43,25 +64,29 @@ export const DIG_TICKS: Partial<Record<number, number>> = {
   [Mat.WOOD]: 30,
   [Mat.ROCK]: 80,
 };
+export const PIT_MATS: number[] = [Mat.SOIL, Mat.SAND, Mat.GRAVEL];
+// Machines claim tasks in the same book; their claim ids sit above every villager id.
+export const MACHINE_CLAIM_BASE = 10000;
 
 const RETRY_TICKS = 15;
 // Task refs: order id * SLOT + task index. Free refs (spoil dump or borrow pit) are -(column + 2).
 const SLOT = 65536;
 // Carrying token for dynamite; not a Mat.
 const DYNAMITE = 255;
-const PIT_MATS: number[] = [Mat.SOIL, Mat.SAND, Mat.GRAVEL];
-const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate'];
+const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump'];
 const STATUSES: Order['status'][] = ['open', 'done', 'cancelled'];
-
-type Mode = 'dig' | 'fill';
-type Reach = 'arrived' | 'moving' | 'lost';
 
 function inRange(v: number, lo: number, hi: number): boolean {
   return Number.isInteger(v) && v >= lo && v <= hi;
 }
 
+// Earthworks: the orders that cut or fill the ground and so have dig/fill modes.
+export function isEarth(o: Order): boolean {
+  return o.kind === 'trench' || o.kind === 'berm' || o.kind === 'dam' || o.kind === 'road';
+}
+
 // Integer Bresenham line, made 4-connected by adding the corner column of every diagonal step.
-function lineCols(x0: number, z0: number, x1: number, z1: number, W: number): number[] {
+export function lineCols(x0: number, z0: number, x1: number, z1: number, W: number): number[] {
   const out: number[] = [];
   const dx = Math.abs(x1 - x0);
   const dz = -Math.abs(z1 - z0);
@@ -112,10 +137,21 @@ export class OrderBook {
     const priority = spec.priority ?? 3;
     if (!inRange(priority, 1, 5)) return null;
     if (spec.kind === 'charge') {
-      if (!this.inside(spec.x, spec.z) || !inRange(spec.radius, 1, 5)) return null;
+      const depth = spec.depth ?? 0;
+      if (!this.inside(spec.x, spec.z) || !inRange(depth, 0, 6)) return null;
+      // Surface charges are small; drilled charges may reach radius 5.
+      if (!inRange(spec.radius, 1, depth === 0 ? 2 : 5)) return null;
       const col = spec.x + spec.z * w.w;
       const task = { col, targetTop: t.top[col], claimedBy: -1, done: false };
-      return this.push('charge', priority, [task], spec.x, spec.z, spec.radius);
+      return this.push('charge', priority, [task], spec.x, spec.z, spec.radius, depth, -1);
+    }
+    if (spec.kind === 'pump') {
+      if (!this.inside(spec.x0, spec.z0) || !this.inside(spec.x1, spec.z1)) return null;
+      const c0 = spec.x0 + spec.z0 * w.w;
+      const c1 = spec.x1 + spec.z1 * w.w;
+      if (c0 === c1) return null;
+      const task = { col: c0, targetTop: t.top[c0], claimedBy: -1, done: false };
+      return this.push('pump', priority, [task], spec.x0, spec.z0, 0, 0, c1);
     }
     if (!this.inside(spec.x0, spec.z0) || !this.inside(spec.x1, spec.z1)) return null;
     const c0 = spec.x0 + spec.z0 * w.w;
@@ -164,10 +200,11 @@ export class OrderBook {
     const { world: w, terrain: t, villagers } = this.g;
     for (const v of villagers) if (v.task >= 0 && (!v.alive || v.evacuated || v.evacuating)) this.drop(v);
     for (const o of this.orders) {
-      if (o.status !== 'open') continue;
+      if (o.status !== 'open' || o.kind === 'pump') continue; // pumps finish themselves
       if (o.kind === 'charge') {
         if (o.fuse > 0 && --o.fuse === 0) {
-          explode(w, o.x, t.top[o.tasks[0].col] - 1, o.z, o.radius);
+          const y = o.depth > 0 ? o.boreY : t.top[o.tasks[0].col] - 1;
+          explode(w, o.x, y, o.z, o.radius);
           o.tasks[0].done = true;
           o.status = 'done';
         }
@@ -191,7 +228,7 @@ export class OrderBook {
       this.drop(v);
       return false;
     }
-    if (v.task === -1 && !(v.carrying === 0 ? this.seekWork(v) : this.seekDelivery(v))) return false;
+    if (v.task === -1 && !(v.carrying === 0 ? this.seekWork(v) : this.seekDelivery(v, v.id))) return false;
     return this.run(v);
   }
 
@@ -204,6 +241,14 @@ export class OrderBook {
       mix(o.x);
       mix(o.z);
       mix(o.radius);
+      mix(o.depth);
+      mix(o.bored);
+      mix(o.boreY);
+      mix(o.outlet);
+      mix(o.liquid);
+      mix(o.dry);
+      mix(o.pipe.length);
+      for (const c of o.pipe) mix(c);
       for (const tk of o.tasks) {
         mix(tk.col);
         mix(tk.targetTop);
@@ -214,8 +259,160 @@ export class OrderBook {
     for (const r of this.road) mix(r);
   }
 
-  private push(kind: OrderKind, priority: number, tasks: Task[], x: number, z: number, radius: number): Order {
-    const o: Order = { id: this.orders.length, kind, priority, tasks, status: 'open', fuse: -1, x, z, radius };
+  // --- Shared labour API (villagers and machines). Claim ids are passed in; see MACHINE_CLAIM_BASE. ---
+
+  private due(claim: number): boolean {
+    return (this.g.world.tick + claim) % RETRY_TICKS === 0;
+  }
+
+  // Claims the highest-priority, nearest free task that accept() allows. Returns false when none is reachable.
+  seek(w: Worker, claim: number, accept: (o: Order, tk: Task) => boolean, step: Step = stepDefault): boolean {
+    const open = this.orders
+      .filter((o) => o.status === 'open')
+      .sort((a, b) => b.priority - a.priority || a.id - b.id);
+    for (const o of open) {
+      const hit = this.nearest(w, step, (c) => {
+        const tk = this.lookup(o, c);
+        return tk !== undefined && this.free(o, tk) && accept(o, tk);
+      });
+      if (!hit) continue;
+      const tk = this.lookup(o, hit.col);
+      if (tk) {
+        // Depth-0 charges walk to the depot first, so they take no cached path.
+        this.claimTask(w, claim, o, tk, o.kind === 'charge' && o.depth === 0 ? null : hit.path);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Carrying material: deliver to the nearest fill task, else dump on a spoil column.
+  seekDelivery(w: Worker, claim: number, step: Step = stepDefault): boolean {
+    const fill = this.nearest(w, step, (c) => this.openTask(c, 'fill') !== null);
+    if (fill) {
+      const hit = this.openTask(fill.col, 'fill');
+      if (hit) {
+        this.claimTask(w, claim, hit[0], hit[1], fill.path);
+        return true;
+      }
+    }
+    const z = this.zones();
+    const dump = this.nearest(w, step, (c) => z.spoil[c] === 0 && this.walkable(c));
+    if (!dump) return false;
+    w.task = -(dump.col + 2);
+    w.path = dump.path;
+    w.pathPos = 0;
+    w.work = 0;
+    return true;
+  }
+
+  // Walks to a borrow pit (a free walk, not a task). Fills need material; this is the source.
+  borrowPit(w: Worker, step: Step = stepDefault): boolean {
+    const z = this.zones();
+    const pit = this.nearest(w, step, (c) => z.pit[c] === 0 && this.walkable(c) && PIT_MATS.includes(this.g.terrain.topMat[c]));
+    if (!pit) return false;
+    w.task = -(pit.col + 2);
+    w.path = pit.path;
+    w.pathPos = 0;
+    w.work = 0;
+    return true;
+  }
+
+  // The task a worker holds, or null (also null when the claim has gone stale).
+  bound(w: Worker, claim: number): [Order, Task] | null {
+    if (w.task < 0) return null;
+    const o = this.orders[Math.floor(w.task / SLOT)];
+    const tk = o?.tasks[w.task % SLOT];
+    if (!o || !tk || o.status !== 'open' || tk.done || tk.claimedBy !== claim) return null;
+    return [o, tk];
+  }
+
+  release(w: Worker, claim: number): void {
+    if (w.task >= 0) {
+      const tk = this.taskOf(w.task);
+      if (tk && tk.claimedBy === claim) tk.claimedBy = -1;
+    }
+    w.task = -1;
+    w.work = 0;
+  }
+
+  // Mode of an earthwork task: fill when below target, dig when above and diggable, else none.
+  modeOf(tk: Task): Mode | null {
+    const t = this.g.terrain;
+    const top = t.top[tk.col];
+    if (top < tk.targetTop) return 'fill';
+    if (top > tk.targetTop && DIG_TICKS[t.topMat[tk.col]] !== undefined) return 'dig';
+    return null;
+  }
+
+  // Columns a worker must stand next to to work site: the four neighbours.
+  adjacent(site: number): (x: number, z: number) => boolean {
+    const W = this.g.world.w;
+    const sx = site % W;
+    const sz = Math.floor(site / W);
+    return (x, z) => Math.abs(x - sx) + Math.abs(z - sz) === 1;
+  }
+
+  // Whether a worker or machine stands on column c.
+  occupied(c: number): boolean {
+    const W = this.g.world.w;
+    return (
+      this.g.villagers.some((u) => u.alive && !u.evacuated && u.x + u.z * W === c) ||
+      this.g.fleet.machines.some((m) => m.alive && m.x + m.z * W === c)
+    );
+  }
+
+  // Columns that belong to an open order's task list (machines keep off them).
+  taskCols(): Uint8Array {
+    const out = new Uint8Array(this.g.world.w * this.g.world.d);
+    for (const o of this.orders) if (o.status === 'open') for (const tk of o.tasks) if (!tk.done) out[tk.col] = 1;
+    return out;
+  }
+
+  // Walks one step toward a goal. go() moves the worker along w.path; the step rule is the worker's own.
+  reachWith(w: Worker, goal: (x: number, z: number) => boolean, go: () => void, step: Step = stepDefault): Reach {
+    if (goal(w.x, w.z)) {
+      w.path = null;
+      return 'arrived';
+    }
+    if (!w.path || w.pathPos >= w.path.length) {
+      const p = findPathToAny(this.g.terrain, w.x, w.z, goal, 8192, step);
+      if (!p) return 'lost';
+      w.path = p;
+      w.pathPos = 0;
+    }
+    go();
+    return 'moving';
+  }
+
+  private push(
+    kind: OrderKind,
+    priority: number,
+    tasks: Task[],
+    x: number,
+    z: number,
+    radius: number,
+    depth = 0,
+    outlet = -1,
+  ): Order {
+    const o: Order = {
+      id: this.orders.length,
+      kind,
+      priority,
+      tasks,
+      status: 'open',
+      fuse: -1,
+      x,
+      z,
+      radius,
+      depth,
+      bored: 0,
+      boreY: -1,
+      outlet,
+      liquid: 0,
+      pipe: [],
+      dry: 0,
+    };
     this.orders.push(o);
     this.index.push(new Map(tasks.map((t) => [t.col, t] as const)));
     return o;
@@ -253,39 +450,32 @@ export class OrderBook {
     return out;
   }
 
-  // Mode of a column task: fill when below target, dig when above and diggable, else none.
-  private mode(tk: Task): Mode | null {
-    const t = this.g.terrain;
-    const top = t.top[tk.col];
-    if (top < tk.targetTop) return 'fill';
-    if (top > tk.targetTop && DIG_TICKS[t.topMat[tk.col]] !== undefined) return 'dig';
-    return null;
-  }
-
   private free(o: Order, tk: Task): boolean {
     if (tk.done || tk.claimedBy >= 0) return false;
-    return o.kind === 'charge' ? o.fuse < 0 : this.mode(tk) !== null;
+    if (o.kind === 'charge') return o.fuse < 0;
+    if (o.kind === 'pump') return true;
+    return this.modeOf(tk) !== null;
   }
 
   private openTask(c: number, want: Mode): [Order, Task] | null {
     for (const o of this.orders) {
-      const tk = o.status === 'open' && o.kind !== 'charge' ? this.lookup(o, c) : undefined;
-      if (tk && !tk.done && tk.claimedBy < 0 && this.mode(tk) === want) return [o, tk];
+      const tk = o.status === 'open' && isEarth(o) ? this.lookup(o, c) : undefined;
+      if (tk && !tk.done && tk.claimedBy < 0 && this.modeOf(tk) === want) return [o, tk];
     }
     return null;
   }
 
   // Nearest standing column (by path) next to a column that satisfies ok; ties broken by low top, then index.
-  private nearest(v: Villager, ok: (c: number) => boolean): { col: number; path: Int32Array } | null {
-    const { world: w, terrain: t } = this.g;
-    const path = findPathToAny(t, v.x, v.z, (x, z) => this.around(x + z * w.w).some(ok));
+  private nearest(w: Worker, step: Step, ok: (c: number) => boolean): { col: number; path: Int32Array } | null {
+    const { world: wd, terrain: t } = this.g;
+    const path = findPathToAny(t, w.x, w.z, (x, z) => this.around(x + z * wd.w).some(ok), 8192, step);
     if (!path) return null;
-    const end = path.length ? path[path.length - 1] : v.x + v.z * w.w;
+    const end = path.length ? path[path.length - 1] : w.x + w.z * wd.w;
     let col = -1;
     let key = Infinity;
     for (const c of this.around(end)) {
       if (!ok(c)) continue;
-      const k = t.top[c] * w.w * w.d + c;
+      const k = t.top[c] * wd.w * wd.d + c;
       if (k < key) {
         key = k;
         col = c;
@@ -295,7 +485,7 @@ export class OrderBook {
   }
 
   private zones(): { spoil: Uint8Array; pit: Uint8Array } {
-    const { world: w, buildings, villagers } = this.g;
+    const { world: w, buildings, villagers, fleet } = this.g;
     const spoil = new Uint8Array(w.w * w.d);
     const pit = new Uint8Array(w.w * w.d);
     const box = (arr: Uint8Array, x0: number, z0: number, x1: number, z1: number): void => {
@@ -321,114 +511,50 @@ export class OrderBook {
       spoil[u.x + u.z * w.w] = 1;
       pit[u.x + u.z * w.w] = 1;
     }
+    for (const m of fleet.machines) {
+      if (!m.alive) continue;
+      spoil[m.x + m.z * w.w] = 1;
+      pit[m.x + m.z * w.w] = 1;
+    }
     return { spoil, pit };
   }
 
-  private occupied(c: number): boolean {
-    const w = this.g.world.w;
-    return this.g.villagers.some((u) => u.alive && !u.evacuated && u.x + u.z * w === c);
-  }
-
-  private adjacent(site: number): (x: number, z: number) => boolean {
-    const W = this.g.world.w;
-    const sx = site % W;
-    const sz = Math.floor(site / W);
-    return (x, z) => Math.abs(x - sx) + Math.abs(z - sz) === 1;
-  }
-
   private drop(v: Villager): void {
-    if (v.task >= 0) {
-      const tk = this.taskOf(v.task);
-      if (tk && tk.claimedBy === v.id) tk.claimedBy = -1;
-    }
+    this.release(v, v.id);
     if (v.carrying === DYNAMITE) v.carrying = 0;
-    v.task = -1;
-    v.work = 0;
     if (!v.evacuating) v.path = null;
   }
 
-  private claim(v: Villager, o: Order, tk: Task, path: Int32Array | null): void {
-    tk.claimedBy = v.id;
-    v.task = o.id * SLOT + o.tasks.indexOf(tk);
-    v.path = path;
-    v.pathPos = 0;
-    v.work = 0;
+  private claimTask(w: Worker, claim: number, o: Order, tk: Task, path: Int32Array | null): void {
+    tk.claimedBy = claim;
+    w.task = o.id * SLOT + o.tasks.indexOf(tk);
+    w.path = path;
+    w.pathPos = 0;
+    w.work = 0;
   }
 
   private seekWork(v: Villager): boolean {
-    if ((this.g.world.tick + v.id) % RETRY_TICKS !== 0) return false;
-    const open = this.orders
-      .filter((o) => o.status === 'open')
-      .sort((a, b) => b.priority - a.priority || a.id - b.id);
-    for (const o of open) {
-      const hit = this.nearest(v, (c) => {
-        const tk = this.lookup(o, c);
-        return tk !== undefined && this.free(o, tk);
-      });
-      if (!hit) continue;
-      const tk = this.lookup(o, hit.col);
-      if (tk) {
-        this.claim(v, o, tk, o.kind === 'charge' ? null : hit.path);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // Carrying material: deliver to the nearest fill task, else dump on a spoil column.
-  private seekDelivery(v: Villager): boolean {
-    const fill = this.nearest(v, (c) => this.openTask(c, 'fill') !== null);
-    if (fill) {
-      const hit = this.openTask(fill.col, 'fill');
-      if (hit) {
-        this.claim(v, hit[0], hit[1], fill.path);
-        return true;
-      }
-    }
-    const z = this.zones();
-    const dump = this.nearest(v, (c) => z.spoil[c] === 0 && this.walkable(c));
-    if (!dump) return false;
-    v.task = -(dump.col + 2);
-    v.path = dump.path;
-    v.pathPos = 0;
-    v.work = 0;
-    return true;
+    if (!this.due(v.id)) return false;
+    return this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0));
   }
 
   // Fill task with no material: take over a reachable dig task, else dig a borrow pit.
   private fetch(v: Villager): boolean {
     this.drop(v);
-    const dig = this.nearest(v, (c) => this.openTask(c, 'dig') !== null);
+    const dig = this.nearest(v, stepDefault, (c) => this.openTask(c, 'dig') !== null);
     if (dig) {
       const hit = this.openTask(dig.col, 'dig');
       if (hit) {
-        this.claim(v, hit[0], hit[1], dig.path);
+        this.claimTask(v, v.id, hit[0], hit[1], dig.path);
         return this.run(v);
       }
     }
-    const z = this.zones();
-    const pit = this.nearest(v, (c) => z.pit[c] === 0 && this.walkable(c) && PIT_MATS.includes(this.g.terrain.topMat[c]));
-    if (!pit) return false;
-    v.task = -(pit.col + 2);
-    v.path = pit.path;
-    v.pathPos = 0;
-    v.work = 0;
+    if (!this.borrowPit(v)) return false;
     return this.run(v);
   }
 
   private reach(v: Villager, goal: (x: number, z: number) => boolean): Reach {
-    if (goal(v.x, v.z)) {
-      v.path = null;
-      return 'arrived';
-    }
-    if (!v.path || v.pathPos >= v.path.length) {
-      const p = findPathToAny(this.g.terrain, v.x, v.z, goal);
-      if (!p) return 'lost';
-      v.path = p;
-      v.pathPos = 0;
-    }
-    this.g.move(v);
-    return 'moving';
+    return this.reachWith(v, goal, () => this.g.move(v));
   }
 
   private run(v: Villager): boolean {
@@ -440,7 +566,7 @@ export class OrderBook {
       return false;
     }
     if (o.kind === 'charge') return this.runCharge(v, o, tk);
-    const m = this.mode(tk);
+    const m = this.modeOf(tk);
     if (m === 'fill' && v.carrying === 0) return this.fetch(v);
     if (m === null || (m === 'dig' && v.carrying > 0)) {
       this.drop(v);
