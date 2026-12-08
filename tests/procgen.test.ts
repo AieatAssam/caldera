@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+import { Game } from '../src/game/game';
+import type { Level } from '../src/game/level';
+import { describeLevel, generateLevel, SEA } from '../src/game/procgen';
+import { findPath } from '../src/game/path';
+import { Terrain } from '../src/game/terrain';
+import { Mat } from '../src/sim/materials';
+import type { World } from '../src/sim/world';
+
+const SEEDS = Array.from({ length: 12 }, (_, i) => i + 1);
+const cache = new Map<number, Level>();
+const levelFor = (seed: number): Level => {
+  let level = cache.get(seed);
+  if (!level) {
+    level = generateLevel(seed);
+    cache.set(seed, level);
+  }
+  return level;
+};
+
+const SIM_TIMEOUT = 120_000;
+
+function solidCount(world: World): number {
+  let n = 0;
+  for (const m of [Mat.ROCK, Mat.SOIL, Mat.WOOD]) for (const c of world.cells) if (c === m) n++;
+  return n;
+}
+
+function countOf(world: World, mat: number): number {
+  let n = 0;
+  for (const c of world.cells) if (c === mat) n++;
+  return n;
+}
+
+// Ground height of a footprint column: top of the non-WOOD solid cells.
+function groundTop(world: World, x: number, z: number): number {
+  for (let y = world.h - 1; y >= 0; y--) {
+    const m = world.get(x, y, z);
+    if (m === Mat.ROCK || m === Mat.SOIL || m === Mat.SAND) return y + 1;
+  }
+  return 0;
+}
+
+describe('generateLevel', () => {
+  it.each(SEEDS)('seed %i is deterministic', (seed) => {
+    const a = generateLevel(seed);
+    const b = generateLevel(seed);
+    expect(b.world.cells).toStrictEqual(a.world.cells);
+    expect(b.world.meta).toStrictEqual(a.world.meta);
+    expect(b.vents).toEqual(a.vents);
+    expect(b.buildings).toEqual(a.buildings);
+    expect(b.safe).toEqual(a.safe);
+  });
+
+  it('gives different worlds for neighbouring seeds', () => {
+    for (const seed of SEEDS.slice(0, -1)) {
+      const a = levelFor(seed).world.cells;
+      const b = levelFor(seed + 1).world.cells;
+      expect(a).not.toStrictEqual(b);
+    }
+  });
+
+  it.each(SEEDS)('seed %i has sea on all edges and a sane land area', (seed) => {
+    const { world } = levelFor(seed);
+    expect([world.w, world.h, world.d]).toEqual([64, 40, 64]);
+    for (let i = 0; i < world.w; i++) {
+      for (const z of [0, world.d - 1]) expect(world.get(i, SEA - 1, z)).toBe(Mat.WATER);
+    }
+    for (let k = 0; k < world.d; k++) {
+      for (const x of [0, world.w - 1]) expect(world.get(x, SEA - 1, k)).toBe(Mat.WATER);
+    }
+    const { landColumns } = describeLevel(levelFor(seed));
+    expect(landColumns).toBeGreaterThanOrEqual(600);
+    expect(landColumns).toBeLessThanOrEqual(2600);
+  });
+
+  it.each(SEEDS)('seed %i has one vent in a rock crater, far from the village', (seed) => {
+    const level = levelFor(seed);
+    const { world, vents, buildings } = level;
+    expect(vents).toHaveLength(1);
+    const v = vents[0];
+    expect(world.inBounds(v.x, v.y, v.z)).toBe(true);
+    expect(world.get(v.x, v.y, v.z)).toBe(Mat.AIR);
+    expect(world.get(v.x, v.y - 1, v.z)).toBe(Mat.ROCK);
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ])
+      expect(world.get(v.x + dx, v.y - 1, v.z + dz)).toBe(Mat.ROCK);
+    // Rim: the crater wall is solid at floor height on at least three of the four axes, 2-4 columns out.
+    let rimAxes = 0;
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      for (let k = 2; k <= 4; k++) {
+        if (world.get(v.x + dx * k, v.y, v.z + dz * k) === Mat.ROCK) {
+          rimAxes++;
+          break;
+        }
+      }
+    }
+    expect(rimAxes).toBeGreaterThanOrEqual(3);
+    const cx = buildings.reduce((s, b) => s + b.x + b.w / 2, 0) / buildings.length;
+    const cz = buildings.reduce((s, b) => s + b.z + b.d / 2, 0) / buildings.length;
+    expect(Math.hypot(v.x - cx, v.z - cz)).toBeGreaterThanOrEqual(16);
+  });
+
+  it.each(SEEDS)('seed %i has 4-7 wooden huts on level ground, not overlapping, walkable', (seed) => {
+    const level = levelFor(seed);
+    const { world, buildings } = level;
+    expect(buildings.length).toBeGreaterThanOrEqual(4);
+    expect(buildings.length).toBeLessThanOrEqual(7);
+    const terrain = new Terrain(world);
+    const owner = new Map<number, number>();
+    buildings.forEach((b, k) => {
+      const ground = groundTop(world, b.x, b.z);
+      for (let z = b.z; z < b.z + b.d; z++)
+        for (let x = b.x; x < b.x + b.w; x++) {
+          expect(groundTop(world, x, z)).toBe(ground);
+          expect(world.get(x, ground, z)).toBe(Mat.WOOD);
+          const i = world.idx(x, ground, z);
+          expect(owner.has(i)).toBe(false);
+          owner.set(i, k);
+        }
+      let walkableNeighbour = false;
+      for (let z = b.z - 1; z <= b.z + b.d; z++)
+        for (let x = b.x - 1; x <= b.x + b.w; x++) {
+          const inside = x >= b.x && x < b.x + b.w && z >= b.z && z < b.z + b.d;
+          if (!inside && terrain.walkable(x, z)) walkableNeighbour = true;
+        }
+      expect(walkableNeighbour).toBe(true);
+    });
+  });
+
+  it.each(SEEDS)('seed %i builds a Game with one villager per resident', (seed) => {
+    const level = levelFor(seed);
+    const game = new Game(level);
+    const residents = level.buildings.reduce((s, b) => s + b.residents, 0);
+    expect(game.villagers).toHaveLength(residents);
+  });
+
+  it.each(SEEDS)('seed %i: safe point is walkable and reachable from every villager', (seed) => {
+    const level = levelFor(seed);
+    const game = new Game(level);
+    const { safe } = level;
+    expect(game.terrain.walkable(safe.x, safe.z)).toBe(true);
+    for (const v of game.villagers) expect(findPath(game.terrain, v.x, v.z, safe.x, safe.z)).not.toBeNull();
+  });
+
+  it(
+    'has no floating solids after two support intervals',
+    () => {
+      for (const seed of SEEDS) {
+        const level = levelFor(seed);
+        const before = solidCount(level.world);
+        const game = new Game(level);
+        game.startPrepare();
+        for (let i = 0; i < 16; i++) game.step();
+        expect(level.world.chunks).toHaveLength(0);
+        expect(solidCount(level.world)).toBe(before);
+      }
+    },
+    SIM_TIMEOUT,
+  );
+
+  it.each(SEEDS)('seed %i: gully runs non-increasing from the vent to the village, ending 8 below the floor', (seed) => {
+    const level = levelFor(seed);
+    const { world, vents, buildings } = level;
+    const v = vents[0];
+    const cx = buildings.reduce((s, b) => s + b.x + b.w / 2, 0) / buildings.length;
+    const cz = buildings.reduce((s, b) => s + b.z + b.d / 2, 0) / buildings.length;
+    const n = Math.ceil(Math.hypot(cx - v.x, cz - v.z) * 4);
+    const tops: number[] = [];
+    for (let i = 0; i <= n; i++) {
+      const x = Math.round(v.x + ((cx - v.x) * i) / n);
+      const z = Math.round(v.z + ((cz - v.z) * i) / n);
+      const top = groundTop(world, x, z);
+      if (tops.length === 0 || tops[tops.length - 1] !== top) tops.push(top);
+    }
+    for (let k = 1; k < tops.length; k++) expect(tops[k]).toBeLessThanOrEqual(tops[k - 1]);
+    expect(tops[tops.length - 1]).toBeLessThanOrEqual(v.y - 8);
+  });
+});
+
+describe('generateLevel calm prepare', () => {
+  it(
+    'keeps the water still during a calm prepare phase (seed 1)',
+    () => {
+      const game = new Game(levelFor(1));
+      game.startPrepare();
+      const before = countOf(game.world, Mat.WATER);
+      for (let i = 0; i < 60; i++) game.step();
+      expect(countOf(game.world, Mat.WATER)).toBe(before);
+    },
+    SIM_TIMEOUT,
+  );
+});
