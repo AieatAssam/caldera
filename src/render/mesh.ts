@@ -1,6 +1,6 @@
 import { Mat } from '../sim/materials';
 import type { World } from '../sim/world';
-import { COLOR, EMISSIVE, isTranslucent } from './palette';
+import { COLOR, EMISSIVE, GRASS, isTranslucent } from './palette';
 
 // Vertex: x,y,z (byte 0-2), normal index (3), rgba (4-7), emissive (8), padding (9-11).
 export const VERTEX_BYTES = 12;
@@ -39,17 +39,18 @@ class Sink {
   private out = new Uint8Array(1 << 16);
   n = 0;
 
-  quad(x: number, y: number, z: number, face: number, m: number, meta: number): void {
+  quad(x: number, y: number, z: number, face: number, m: number, meta: number, grass = false): void {
     if (this.n + 6 * VERTEX_BYTES > this.out.length) {
       const grown = new Uint8Array(this.out.length * 2);
       grown.set(this.out);
       this.out = grown;
     }
     const c = COLOR[m];
+    const rgb = grass ? GRASS : c;
     const j = jitter(x, y, z);
-    const r = Math.round(c[0] * j);
-    const g = Math.round(c[1] * j);
-    const b = Math.round(c[2] * j);
+    const r = Math.round(rgb[0] * j);
+    const g = Math.round(rgb[1] * j);
+    const b = Math.round(rgb[2] * j);
     const e = (m === Mat.WOOD || m === Mat.OIL) && meta > 0 ? 160 : EMISSIVE[m];
     const corners = CORNERS[face];
     const out = this.out;
@@ -109,7 +110,8 @@ export function meshRegion(w: World, rx: number, ry: number, rz: number): Region
           const nb = neighbour(w, x + DX[f], y + DY[f], z + DZ[f]);
           // Translucent faces only show against air; opaque faces show against air or translucent.
           const open = nb === Mat.AIR || (!trans && isTranslucent(nb));
-          if (open) sink.quad(x, y, z, f, m, w.meta[i]);
+          // Exposed SOIL shows grass on its top face only.
+          if (open) sink.quad(x, y, z, f, m, w.meta[i], f === 2 && m === Mat.SOIL && nb === Mat.AIR);
         }
       }
   return { opaque: opaqueSink.bytes(), translucent: translucentSink.bytes() };

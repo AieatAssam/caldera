@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
-import { COLOR } from '../src/render/palette';
+import { COLOR, GRASS } from '../src/render/palette';
 import { VERTEX_BYTES, meshChunks, meshRegion, WorldMesher } from '../src/render/mesh';
 
 const FACE_BYTES = 6 * VERTEX_BYTES;
@@ -176,6 +176,42 @@ describe('meshRegion winding and attributes', () => {
       expect(v.b).toBeLessThanOrEqual(B);
     }
     expect(new Set(vs.map((v) => v.r)).size).toBeGreaterThan(1);
+  });
+});
+
+describe('grass on exposed soil', () => {
+  const inRange = (v: V, C: readonly number[]): boolean =>
+    v.r >= Math.floor(C[0] * 0.9) && v.r <= C[0] &&
+    v.g >= Math.floor(C[1] * 0.9) && v.g <= C[1] &&
+    v.b >= Math.floor(C[2] * 0.9) && v.b <= C[2];
+
+  it('exposed SOIL: top face is grass, side faces stay soil', () => {
+    const w = new World(16, 16, 16, 1);
+    w.set(5, 5, 5, Mat.SOIL);
+    const vs = verts(meshRegion(w, 0, 0, 0).opaque);
+    const tops = vs.filter((v) => v.n === 2);
+    expect(tops.length).toBe(6);
+    expect(tops.every((v) => inRange(v, GRASS))).toBe(true);
+    const sides = vs.filter((v) => v.n === 0 || v.n === 1 || v.n === 4 || v.n === 5);
+    expect(sides.length).toBe(24);
+    expect(sides.every((v) => inRange(v, COLOR[Mat.SOIL]))).toBe(true);
+  });
+
+  it('SOIL with ROCK or WATER directly above has no green face', () => {
+    const rock = new World(16, 16, 16, 1);
+    rock.set(5, 5, 5, Mat.SOIL);
+    rock.set(5, 6, 5, Mat.ROCK);
+    const rockVs = verts(meshRegion(rock, 0, 0, 0).opaque);
+    expect(rockVs.some((v) => v.n === 2 && inRange(v, GRASS))).toBe(false);
+
+    const water = new World(16, 16, 16, 1);
+    water.set(5, 5, 5, Mat.SOIL);
+    water.set(5, 6, 5, Mat.WATER);
+    const m = meshRegion(water, 0, 0, 0);
+    const soilTop = verts(m.opaque).filter((v) => v.n === 2 && v.y === 6);
+    expect(soilTop.length).toBe(6);
+    expect(soilTop.every((v) => inRange(v, COLOR[Mat.SOIL]))).toBe(true);
+    expect(verts(m.translucent).some((v) => inRange(v, GRASS))).toBe(false);
   });
 });
 

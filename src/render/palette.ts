@@ -10,13 +10,16 @@ export const COLOR: readonly [number, number, number, number][] = [
   [255, 104, 24, 255], // LAVA
   [240, 242, 246, 70], // STEAM
   [30, 22, 40, 255], // OBSIDIAN
-  [139, 94, 54, 255], // WOOD
+  [88, 46, 26, 255], // WOOD
   [176, 176, 172, 255], // ASH
   [28, 22, 14, 220], // OIL
   [182, 206, 72, 50], // GAS
   [255, 176, 44, 200], // FIRE
   [142, 142, 142, 255], // GRAVEL
 ];
+
+// Top face of exposed SOIL (see mesh.ts).
+export const GRASS: readonly [number, number, number] = [96, 140, 64];
 
 export const EMISSIVE: readonly number[] = COLOR.map((_, m) =>
   m === Mat.LAVA || m === Mat.FIRE ? 255 : 0,
