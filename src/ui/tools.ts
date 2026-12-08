@@ -1,13 +1,22 @@
 // Order tools: which tool is active, its parameters, and the press/drag gestures that turn into OrderSpecs.
+import { Mat } from '../sim/materials';
 import type { Game, Phase } from '../game/game';
+import { estimateCost } from '../game/economy';
 import { lineCols, type OrderSpec } from '../game/orders';
 import type { OrderColourKind } from '../render/overlay';
 
-export type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate';
-export type ParamName = 'depth' | 'height' | 'radius' | 'priority';
+export type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'pump' | 'charge' | 'evacuate';
+// bore is a charge's drill depth (0 = surface charge); radius is the blast radius, capped by bore.
+export type ParamName = 'depth' | 'height' | 'radius' | 'priority' | 'bore';
 export interface Column {
   x: number;
   z: number;
+}
+
+// Readout under the rail: what the tool would cost, or why it cannot be placed.
+export interface Readout {
+  text: string;
+  tone: 'ok' | 'warn' | 'bad';
 }
 
 export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean }[] = [
@@ -16,6 +25,7 @@ export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean }[]
   { id: 'berm', label: 'Berm', emergency: false },
   { id: 'dam', label: 'Dam', emergency: false },
   { id: 'road', label: 'Road', emergency: false },
+  { id: 'pump', label: 'Pump', emergency: false },
   { id: 'charge', label: 'Charge', emergency: true },
   { id: 'evacuate', label: 'Evacuate', emergency: true },
 ];
@@ -25,11 +35,24 @@ export const PARAM_RANGE: Record<ParamName, readonly [number, number]> = {
   height: [1, 6],
   radius: [1, 5],
   priority: [1, 5],
+  bore: [0, 6],
 };
 
-// Parameter each tool shows in its stepper; priority applies to every order tool.
-export const TOOL_PARAM: Partial<Record<ToolId, ParamName>> = { trench: 'depth', berm: 'height', charge: 'radius' };
-export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'charge'];
+export const PARAM_LABEL: Record<ParamName, string> = {
+  depth: 'DEPTH',
+  height: 'HEIGHT',
+  radius: 'RADIUS',
+  priority: 'PRIORITY',
+  bore: 'DEPTH',
+};
+
+// Steppers each tool shows, in order; priority applies to every order tool and is shown separately.
+export const TOOL_PARAMS: Partial<Record<ToolId, readonly ParamName[]>> = {
+  trench: ['depth'],
+  berm: ['height'],
+  charge: ['bore', 'radius'],
+};
+export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'pump', 'charge'];
 const CONFIRM_MS = 3000;
 
 export function toolAllowed(tool: ToolId, phase: Phase): boolean {
@@ -49,8 +72,10 @@ export function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column,
       return { kind: 'dam', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'road':
       return { kind: 'road', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
+    case 'pump':
+      return { kind: 'pump', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'charge':
-      return { kind: 'charge', x: a.x, z: a.z, radius: p.radius, priority: p.priority };
+      return { kind: 'charge', x: a.x, z: a.z, radius: p.radius, depth: p.bore, priority: p.priority };
     case 'evacuate':
       return { kind: 'evacuate' };
     case 'pan':
@@ -62,14 +87,15 @@ export interface ToolHost {
   game: Game;
   // Column under a client-pixel position, or null when the ray misses the world.
   pick(clientX: number, clientY: number): Column | null;
-  // Adds the order to the game and reports a rejection to the player.
   submit(spec: OrderSpec): void;
+  // A press the tool refuses before it reaches the order book.
+  reject(message: string): void;
   now(): number;
 }
 
 export class Tools {
   active: ToolId = 'pan';
-  readonly params: Record<ParamName, number> = { depth: 2, height: 1, radius: 2, priority: 3 };
+  readonly params: Record<ParamName, number> = { depth: 2, height: 1, radius: 2, priority: 3, bore: 0 };
   hover: Column | null = null;
   private drag: { a: Column; b: Column } | null = null;
   private armedAt: number | null = null;
@@ -99,9 +125,16 @@ export class Tools {
     return this.armedAt !== null && this.host.now() - this.armedAt < CONFIRM_MS;
   }
 
+  // Limits of a stepper. A surface charge (bore 0) is capped at radius 2; a drilled one reaches radius 5.
+  range(name: ParamName): readonly [number, number] {
+    if (name === 'radius') return [1, this.params.bore === 0 ? 2 : 5];
+    return PARAM_RANGE[name];
+  }
+
   adjust(name: ParamName, delta: number): void {
-    const [lo, hi] = PARAM_RANGE[name];
+    const [lo, hi] = this.range(name);
     this.params[name] = Math.min(hi, Math.max(lo, this.params[name] + delta));
+    if (name === 'bore') this.params.radius = Math.min(this.params.radius, this.range('radius')[1]);
   }
 
   // Called every frame: a tool the phase no longer allows falls back to Pan.
@@ -122,6 +155,24 @@ export class Tools {
   previewKind(): OrderColourKind | null {
     if (this.active === 'pan' || this.active === 'evacuate') return null;
     return this.active;
+  }
+
+  // Cost and validity of what the tool would place now: the drag line, or the hovered column for Charge.
+  readout(): Readout | null {
+    const spec = this.previewSpec();
+    if (!spec) return null;
+    const { game } = this.host;
+    const cols = spec.kind === 'charge' ? 1 : this.previewColumns().length;
+    const problem = this.problem(spec);
+    if (problem) return { text: problem, tone: 'bad' };
+    const cost = estimateCost(game, spec);
+    if (cost < 0) return { text: 'invalid', tone: 'bad' };
+    const colsText = `${cols} ${cols === 1 ? 'col' : 'cols'}`;
+    if (spec.kind === 'charge' && (spec.depth ?? 0) > 0 && !this.hired('drill'))
+      return { text: 'needs a drill rig hired', tone: 'warn' };
+    if (spec.kind === 'pump' && !this.hired('pump')) return { text: 'needs a pump hired', tone: 'warn' };
+    if (cost > game.remaining) return { text: `${cost} · ${colsText} · cannot afford`, tone: 'bad' };
+    return { text: `est. ${cost} · ${colsText}`, tone: 'ok' };
   }
 
   // Returns true when the tool consumed the press, so the camera does not pan.
@@ -155,7 +206,7 @@ export class Tools {
     this.submit(a, at);
   }
 
-  // Escape cancels a drag; digits 1-7 press the tools in rail order.
+  // Escape cancels a drag; digits 1-8 press the tools in rail order.
   key(e: KeyboardEvent): boolean {
     if (e.key === 'Escape' && this.drag) {
       this.drag = null;
@@ -169,8 +220,30 @@ export class Tools {
     return false;
   }
 
+  // The spec the current gesture would submit, for the readout: a drag line, or a Charge under the cursor.
+  private previewSpec(): OrderSpec | null {
+    if (this.drag) return orderSpec(this.active, this.params, this.drag.a, this.drag.b);
+    if (this.active === 'charge' && this.hover) return orderSpec(this.active, this.params, this.hover, this.hover);
+    return null;
+  }
+
+  // Reasons the UI refuses a spec before the game sees it. Pumps draw from water only.
+  private problem(spec: OrderSpec): string | null {
+    const { game } = this.host;
+    if (spec.kind === 'pump' && game.terrain.topMat[spec.x0 + spec.z0 * game.world.w] !== Mat.WATER)
+      return 'suction must be on water';
+    return null;
+  }
+
+  private hired(kind: 'drill' | 'pump'): boolean {
+    return this.host.game.fleet.machines.some((m) => m.alive && m.kind === kind);
+  }
+
   private submit(a: Column, b: Column): void {
     const spec = orderSpec(this.active, this.params, a, b);
-    if (spec) this.host.submit(spec);
+    if (!spec) return;
+    const problem = this.problem(spec);
+    if (problem) this.host.reject(problem);
+    else this.host.submit(spec);
   }
 }

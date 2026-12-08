@@ -1,8 +1,10 @@
 // Plain DOM HUD over the canvas. Static markup is built once; per-frame updates patch text and attributes in place,
-// and the order list is rebuilt only when an order is added, cancelled, re-prioritised or fused.
+// and the order list and fleet rows are rebuilt only when an order or machine is added, cancelled, re-prioritised or fused.
 import type { Game } from '../game/game';
-import type { Order } from '../game/orders';
-import { ORDER_TOOLS, PARAM_RANGE, TOOLS, TOOL_PARAM, toolAllowed, type Tools } from './tools';
+import { COSTS, scoreOf } from '../game/economy';
+import { MACHINES, type MachineKind } from '../game/machines';
+import { isEarth, type Order, type OrderSpec } from '../game/orders';
+import { ORDER_TOOLS, PARAM_LABEL, TOOLS, TOOL_PARAMS, toolAllowed, type Readout, type Tools } from './tools';
 
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -26,7 +28,16 @@ const KIND_NAME: Record<Order['kind'], string> = {
   pump: 'Pump',
   evacuate: 'Evacuate',
 };
+const MACHINE_NAME: Record<MachineKind, string> = {
+  excavator: 'Excavator',
+  bulldozer: 'Bulldozer',
+  drill: 'Drill rig',
+  pump: 'Pump',
+};
+const MACHINE_KINDS: readonly MachineKind[] = ['excavator', 'bulldozer', 'drill', 'pump'];
+const LOW_BUDGET_SHARE = 0.2;
 const FLASH_MS = 1600;
+const NO_ROUTE = 'no drivable route: build a road';
 
 function el<T extends HTMLElement>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
@@ -47,10 +58,37 @@ function button(label: string, attrs: Record<string, string> = {}): HTMLButtonEl
   return b;
 }
 
+// The order's key parameter as shown on its row, from the spec it was placed with.
+function keyParam(spec: OrderSpec | undefined): string {
+  if (!spec) return '';
+  switch (spec.kind) {
+    case 'trench':
+      return `depth ${spec.depth}`;
+    case 'berm':
+      return `height ${spec.height}`;
+    case 'charge':
+      return spec.depth ? `radius ${spec.radius} · depth ${spec.depth}` : `radius ${spec.radius}`;
+    default:
+      return '';
+  }
+}
+
+// The rejection reason, if the order book exposes one (`lastRejection`); otherwise null.
+function rejectionReason(orders: object): string | null {
+  if (!('lastRejection' in orders) || typeof orders.lastRejection !== 'string') return null;
+  return orders.lastRejection;
+}
+
 const railButtons = TOOLS.map(
   (t, i) =>
     `<button type="button" data-tool="${t.id}" title="${t.label} (key ${i + 1})" aria-pressed="false">` +
     `<span class="key" aria-hidden="true">${i + 1}</span><span class="label">${t.label}</span></button>`,
+).join('');
+
+const hireButtons = MACHINE_KINDS.map(
+  (k) =>
+    `<button type="button" data-hire="${k}" data-price="${MACHINES[k].hire}" aria-label="Hire ${MACHINE_NAME[k].toLowerCase()}">` +
+    `${MACHINE_NAME[k]} <span class="num">${MACHINES[k].hire}</span></button>`,
 ).join('');
 
 const MARKUP = `
@@ -62,19 +100,32 @@ const MARKUP = `
   <div class="stat"><span class="lbl">Evacuated</span><span class="val num" id="evacuated"></span></div>
   <div class="stat"><span class="lbl">Dead</span><span class="val num" id="dead"></span></div>
   <div class="stat"><span class="lbl">Buildings</span><span class="val num" id="buildings"></span></div>
+  <div class="stat" id="budget-stat"><span class="lbl">Budget</span><span class="val num" id="budget"></span></div>
 </header>
-<nav class="rail" aria-label="Order tools">
-  <div class="rail-tools">${railButtons}</div>
-  <p class="note" id="rail-note"></p>
-  <div class="stepper" id="step-param" hidden>
-    <span class="lbl" id="param-label"></span>
-    <span class="step-ctl"><button type="button" id="param-dec" aria-label="Decrease parameter">-</button><span class="num" id="param-val"></span><button type="button" id="param-inc" aria-label="Increase parameter">+</button></span>
-  </div>
-  <div class="stepper" id="step-priority" hidden>
-    <span class="lbl">Priority</span>
-    <span class="step-ctl"><button type="button" id="prio-dec" aria-label="Decrease new order priority">-</button><span class="num" id="prio-val"></span><button type="button" id="prio-inc" aria-label="Increase new order priority">+</button></span>
-  </div>
-</nav>
+<div class="left">
+  <nav class="rail" aria-label="Order tools">
+    <div class="rail-tools">${railButtons}</div>
+    <p class="note" id="rail-note"></p>
+    <div class="stepper" id="step-0" hidden>
+      <span class="lbl"></span>
+      <span class="step-ctl"><button type="button" class="dec">-</button><span class="num"></span><button type="button" class="inc">+</button></span>
+    </div>
+    <div class="stepper" id="step-1" hidden>
+      <span class="lbl"></span>
+      <span class="step-ctl"><button type="button" class="dec">-</button><span class="num"></span><button type="button" class="inc">+</button></span>
+    </div>
+    <div class="stepper" id="step-priority" hidden>
+      <span class="lbl">Priority</span>
+      <span class="step-ctl"><button type="button" id="prio-dec" aria-label="Decrease new order priority">-</button><span class="num" id="prio-val"></span><button type="button" id="prio-inc" aria-label="Increase new order priority">+</button></span>
+    </div>
+    <p class="cost" id="cost" hidden></p>
+  </nav>
+  <section class="plant" id="plant" aria-label="Plant">
+    <h2 class="lbl">Plant</h2>
+    <div class="hire">${hireButtons}</div>
+    <ul class="fleet" id="fleet"></ul>
+  </section>
+</div>
 <aside class="orders" aria-label="Orders">
   <h2 class="lbl">Orders</h2>
   <ol id="order-list"></ol>
@@ -101,11 +152,11 @@ const MARKUP = `
 <section class="end" id="end" hidden aria-live="polite">
   <h1 id="end-title"></h1>
   <table>
-    <tr><th>Villagers alive</th><td class="num" id="end-alive"></td></tr>
-    <tr><th>Evacuated</th><td class="num" id="end-evac"></td></tr>
-    <tr><th>Dead</th><td class="num" id="end-dead"></td></tr>
-    <tr><th>Buildings standing</th><td class="num" id="end-bld"></td></tr>
-    <tr><th>Value saved</th><td class="num" id="end-value"></td></tr>
+    <tr><th>Villagers saved</th><td class="num" id="sc-saved"></td></tr>
+    <tr><th>Casualties</th><td class="num" id="sc-casualties"></td></tr>
+    <tr><th>Building value</th><td class="num" id="sc-building"></td></tr>
+    <tr><th>Unspent budget</th><td class="num" id="sc-unspent"></td></tr>
+    <tr><th>Total score</th><td class="num" id="sc-total"></td></tr>
   </table>
   <div class="end-actions">
     <button type="button" id="retry">Retry seed</button>
@@ -120,6 +171,14 @@ interface OrderRow {
   prio: HTMLSpanElement;
 }
 
+interface FleetRow {
+  item: HTMLLIElement;
+  state: HTMLSpanElement;
+  hint: HTMLSpanElement;
+  bar: HTMLProgressElement;
+  refuel: HTMLButtonElement;
+}
+
 export class Hud {
   private readonly game: Game;
   private readonly tools: Tools;
@@ -127,6 +186,8 @@ export class Hud {
   private readonly root: HTMLElement;
   private readonly toolButtons = new Map<string, HTMLButtonElement>();
   private readonly rows = new Map<number, OrderRow>();
+  private readonly fleetRows = new Map<number, FleetRow>();
+  private readonly specs = new Map<number, OrderSpec>();
   private listKey = '';
   private flashTimer = 0;
 
@@ -148,10 +209,21 @@ export class Hud {
     }, FLASH_MS);
   }
 
+  // Remembers the spec an order was placed with, for its row's key parameter.
+  record(id: number, spec: OrderSpec): void {
+    this.specs.set(id, spec);
+  }
+
+  // The rejection reason from the order book when it reports one, else the generic text.
+  rejected(): string {
+    return rejectionReason(this.game.orders) ?? 'Order rejected';
+  }
+
   update(): void {
     this.tools.sync();
     this.updateTopBar();
     this.updateRail();
+    this.updatePlant();
     this.updateOrders();
     this.updatePhaseBar();
     const { phase } = this.game;
@@ -165,15 +237,18 @@ export class Hud {
     for (const t of TOOLS) {
       this.toolButtons.get(t.id)?.addEventListener('click', () => tools.press(t.id));
     }
-    const step = (id: string, fn: (delta: number) => void): void => {
-      el(root, `#${id}-dec`).addEventListener('click', () => fn(-1));
-      el(root, `#${id}-inc`).addEventListener('click', () => fn(1));
-    };
-    step('param', (d) => {
-      const name = TOOL_PARAM[tools.active];
-      if (name) tools.adjust(name, d);
-    });
-    step('prio', (d) => tools.adjust('priority', d));
+    for (const slot of [0, 1]) {
+      const box = el(root, `#step-${slot}`);
+      el(box, '.dec').addEventListener('click', () => this.stepParam(slot, -1));
+      el(box, '.inc').addEventListener('click', () => this.stepParam(slot, 1));
+    }
+    el(root, '#prio-dec').addEventListener('click', () => tools.adjust('priority', -1));
+    el(root, '#prio-inc').addEventListener('click', () => tools.adjust('priority', 1));
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hire]'))
+      b.addEventListener('click', () => {
+        const kind = b.dataset.hire as MachineKind;
+        if (!game.fleet.hire(kind)) this.flash('No drivable route from the depot');
+      });
     el(root, '#begin').addEventListener('click', () => {
       session.paused = false;
       game.startPrepare();
@@ -203,6 +278,12 @@ export class Hud {
     });
   }
 
+  // Steps the parameter in stepper slot `slot` of the active tool.
+  private stepParam(slot: number, delta: number): void {
+    const name = TOOL_PARAMS[this.tools.active]?.[slot];
+    if (name) this.tools.adjust(name, delta);
+  }
+
   private liveOrders(): Order[] {
     return this.game.orders.orders.filter((o) => o.status !== 'cancelled');
   }
@@ -220,6 +301,23 @@ export class Hud {
     el(root, '#dead').textContent = String(game.dead);
     const standing = game.buildings.filter((b) => !b.destroyed).length;
     el(root, '#buildings').textContent = `${standing} / ${game.buildings.length}`;
+    this.updateBudget();
+  }
+
+  private updateBudget(): void {
+    const { game, root } = this;
+    const stat = el(root, '#budget-stat');
+    const out = el(root, '#budget');
+    if (game.budget === 0) {
+      stat.dataset.state = 'unlimited';
+      out.textContent = 'UNLIMITED';
+    } else if (game.broke) {
+      stat.dataset.state = 'broke';
+      out.textContent = 'OUT OF FUNDS';
+    } else {
+      stat.dataset.state = game.remaining < LOW_BUDGET_SHARE * game.budget ? 'low' : 'ok';
+      out.textContent = `${game.remaining} / ${game.budget}`;
+    }
   }
 
   private updateRail(): void {
@@ -239,19 +337,102 @@ export class Hud {
     el(root, '#rail-note').textContent =
       phase === 'eruption' ? 'Emergency orders only' : phase === 'over' ? 'Orders closed' : '';
 
-    const param = TOOL_PARAM[tools.active];
-    const stepper = el(root, '#step-param');
-    stepper.hidden = param === undefined;
-    if (param) {
-      const [lo, hi] = PARAM_RANGE[param];
-      el(root, '#param-label').textContent = param.toUpperCase();
-      el(root, '#param-val').textContent = String(tools.params[param]);
-      el<HTMLButtonElement>(root, '#param-dec').disabled = tools.params[param] <= lo;
-      el<HTMLButtonElement>(root, '#param-inc').disabled = tools.params[param] >= hi;
+    const names = TOOL_PARAMS[tools.active] ?? [];
+    for (let slot = 0; slot < 2; slot++) {
+      const box = el(root, `#step-${slot}`);
+      const name = names[slot];
+      box.hidden = name === undefined;
+      if (name === undefined) continue;
+      const [lo, hi] = tools.range(name);
+      const value = tools.params[name];
+      const label = PARAM_LABEL[name].toLowerCase();
+      el(box, '.lbl').textContent = PARAM_LABEL[name];
+      el(box, '.num').textContent = String(value);
+      const dec = el<HTMLButtonElement>(box, '.dec');
+      const inc = el<HTMLButtonElement>(box, '.inc');
+      dec.disabled = value <= lo;
+      inc.disabled = value >= hi;
+      dec.setAttribute('aria-label', `Decrease ${label}`);
+      inc.setAttribute('aria-label', `Increase ${label}`);
     }
     const isOrderTool = ORDER_TOOLS.includes(tools.active);
     el(root, '#step-priority').hidden = !isOrderTool;
     el(root, '#prio-val').textContent = String(tools.params.priority);
+
+    this.updateCost(tools.readout());
+  }
+
+  private updateCost(readout: Readout | null): void {
+    const cost = el(this.root, '#cost');
+    cost.hidden = readout === null;
+    if (!readout) return;
+    cost.textContent = readout.text;
+    cost.dataset.tone = readout.tone;
+  }
+
+  private updatePlant(): void {
+    const { game, root } = this;
+    const plant = el(root, '#plant');
+    const setup = game.phase === 'survey' || game.phase === 'prepare';
+    plant.hidden = !setup;
+    if (!setup) return;
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hire]')) {
+      const price = Number(b.dataset.price);
+      b.disabled = !game.canAfford(price);
+    }
+    const fleet = el(root, '#fleet');
+    for (const m of game.fleet.machines) {
+      if (this.fleetRows.has(m.id)) continue;
+      const item = document.createElement('li');
+      const head = document.createElement('div');
+      head.className = 'row-head';
+      const name = document.createElement('span');
+      name.className = 'kind';
+      name.textContent = MACHINE_NAME[m.kind];
+      const state = document.createElement('span');
+      state.className = 'num';
+      head.append(name, state);
+      const bar = document.createElement('progress');
+      bar.className = 'bar';
+      bar.max = MACHINES[m.kind].fuelTank;
+      const foot = document.createElement('div');
+      foot.className = 'row-head';
+      const refuel = button('Refuel');
+      refuel.className = 'refuel';
+      refuel.addEventListener('click', () => {
+        if (!game.fleet.refuel(m.id)) this.flash('Cannot afford fuel');
+      });
+      const hint = document.createElement('p');
+      hint.className = 'hint-line';
+      foot.append(refuel);
+      item.append(head, bar, foot, hint);
+      fleet.append(item);
+      this.fleetRows.set(m.id, { item, state, hint, bar, refuel });
+    }
+    for (const m of game.fleet.machines) {
+      const row = this.fleetRows.get(m.id);
+      if (!row) continue;
+      const idle = m.alive && m.fuel > 0 && m.task === -1;
+      const stateText = !m.alive ? 'destroyed' : m.fuel <= 0 ? 'out of fuel' : m.task === -1 ? 'idle' : 'working';
+      row.item.dataset.state = stateText;
+      row.state.textContent = stateText;
+      row.bar.value = Math.max(0, m.fuel);
+      row.hint.textContent = idle && this.hasOpenWork(m.kind) ? NO_ROUTE : '';
+      const cost = (MACHINES[m.kind].fuelTank - m.fuel) * COSTS.fuelPerUnit;
+      row.refuel.textContent = `Refuel ${cost}`;
+      row.refuel.disabled = !m.alive || cost <= 0 || !game.canAfford(cost);
+    }
+  }
+
+  // Whether open work exists that this kind of machine could take. Machines re-seek every tick, so an idle machine
+  // with such work is idle because none of it is reachable. The fleet's drive rule is private, so this is the proxy.
+  private hasOpenWork(kind: MachineKind): boolean {
+    const { orders } = this.game;
+    const open = orders.orders.filter((o) => o.status === 'open');
+    if (kind === 'pump') return open.some((o) => o.kind === 'pump');
+    if (kind === 'drill') return open.some((o) => o.kind === 'charge' && o.depth > 0 && o.fuse < 0);
+    const want = kind === 'excavator' ? 'dig' : 'fill';
+    return open.some((o) => isEarth(o) && o.tasks.some((tk) => !tk.done && tk.claimedBy < 0 && orders.modeOf(tk) === want));
   }
 
   private updateOrders(): void {
@@ -299,6 +480,13 @@ export class Hud {
     const name = document.createElement('span');
     name.className = 'kind';
     name.textContent = KIND_NAME[o.kind];
+    const param = keyParam(this.specs.get(o.id));
+    if (param) {
+      const dim = document.createElement('span');
+      dim.className = 'param';
+      dim.textContent = ` ${param}`;
+      name.append(dim);
+    }
     const count = document.createElement('span');
     count.className = 'count num';
     const prio = document.createElement('span');
@@ -345,12 +533,13 @@ export class Hud {
   private updateEnd(): void {
     const { game, root } = this;
     const end = el(root, '#end');
+    const score = scoreOf(game);
     end.dataset.result = game.saved ? 'saved' : 'lost';
     el(root, '#end-title').textContent = game.saved ? 'VILLAGE SAVED' : 'VILLAGE LOST';
-    el(root, '#end-alive').textContent = String(game.alive);
-    el(root, '#end-evac').textContent = String(game.evacuated);
-    el(root, '#end-dead').textContent = String(game.dead);
-    el(root, '#end-bld').textContent = `${game.buildings.filter((b) => !b.destroyed).length} / ${game.buildings.length}`;
-    el(root, '#end-value').textContent = `${game.buildingValueStanding} / ${game.buildingValueTotal}`;
+    el(root, '#sc-saved').textContent = String(score.villagersSaved);
+    el(root, '#sc-casualties').textContent = String(score.casualties);
+    el(root, '#sc-building').textContent = String(score.buildingValue);
+    el(root, '#sc-unspent').textContent = String(score.unspent);
+    el(root, '#sc-total').textContent = String(score.total);
   }
 }

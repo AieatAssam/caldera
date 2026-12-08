@@ -67,6 +67,20 @@ describe('Camera picking ray', () => {
     p.forEach((v, k) => expect(v).toBeCloseTo(c.target[k], 6));
   });
 
+  it('rays agree with viewProj when the projection has an NDC offset', () => {
+    const c = new Camera();
+    c.quarter = 1;
+    c.offset = [0.3, -0.2];
+    const aspect = 4 / 3;
+    const m = c.viewProj(aspect);
+    for (const [nx, ny] of [[-0.8, 0.6], [0.3, -0.9]]) {
+      const { origin, dir } = c.ray(nx, ny, aspect);
+      const q = project(m, origin.map((v, k) => v + dir[k] * 7) as [number, number, number]);
+      expect(q[0]).toBeCloseTo(nx, 6);
+      expect(q[1]).toBeCloseTo(ny, 6);
+    }
+  });
+
   it('rays agree with viewProj: projecting a ray point returns the NDC it was cast from', () => {
     const c = new Camera();
     c.quarter = 3;
@@ -80,17 +94,40 @@ describe('Camera picking ray', () => {
     }
   });
 
-  it('fitHeight makes the points span the given fraction of the view height', () => {
-    const c = new Camera();
+  it('fitPoints keeps all 8 corners of the land box inside a 0.88 NDC span for 16:9 and 4:3, at every yaw', () => {
+    const lo: [number, number, number] = [18, 0, 14];
+    const hi: [number, number, number] = [46, 22, 50];
+    const corners: [number, number, number][] = [];
+    for (const x of [lo[0], hi[0]]) for (const y of [lo[1], hi[1]]) for (const z of [lo[2], hi[2]]) corners.push([x, y, z]);
+    for (const aspect of [16 / 9, 4 / 3])
+      for (let quarter = 0; quarter < 4; quarter++) {
+        const c = new Camera();
+        c.quarter = quarter;
+        c.fitPoints(corners, [0, 0], [1.76, 1.76], aspect);
+        const m = c.viewProj(aspect);
+        for (const p of corners) {
+          const [nx, ny] = project(m, p);
+          // Float32 projection: allow a millionth of rounding past the span.
+          expect(Math.abs(nx)).toBeLessThanOrEqual(0.88 + 1e-6);
+          expect(Math.abs(ny)).toBeLessThanOrEqual(0.88 + 1e-6);
+        }
+      }
+  });
+
+  it('fitPoints centres the projected bounds on the requested NDC point', () => {
     const pts: [number, number, number][] = [
-      [20, 0, 20],
-      [44, 0, 20],
-      [20, 12, 44],
-      [44, 12, 44],
+      [18, 0, 14],
+      [46, 0, 14],
+      [18, 22, 50],
+      [46, 22, 50],
     ];
-    c.fitHeight(pts, 0.8);
-    const m = c.viewProj(1);
-    const ys = pts.map((p) => project(m, p)[1]);
-    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(1.6, 6);
+    const c = new Camera();
+    c.fitPoints(pts, [0.25, -0.3], [1.2, 1.2], 16 / 9);
+    const m = c.viewProj(16 / 9);
+    const ndc = pts.map((p) => project(m, p));
+    const cx = (Math.min(...ndc.map((q) => q[0])) + Math.max(...ndc.map((q) => q[0]))) / 2;
+    const cy = (Math.min(...ndc.map((q) => q[1])) + Math.max(...ndc.map((q) => q[1]))) / 2;
+    expect(cx).toBeCloseTo(0.25, 6);
+    expect(cy).toBeCloseTo(-0.3, 6);
   });
 });

@@ -5,6 +5,7 @@ import type { World } from '../sim/world';
 import type { Game } from '../game/game';
 import type { Level } from '../game/level';
 import type { OrderKind } from '../game/orders';
+import type { MachineKind } from '../game/machines';
 import { DX, DZ, type Terrain } from '../game/terrain';
 import type { Ray } from './camera';
 import { CORNERS, TRI, VERTEX_BYTES } from './mesh';
@@ -45,6 +46,18 @@ const TINTS: readonly Rgba[] = [
   [200, 80, 80, 70],
 ];
 const BAND_LEVELS = 3; // elevation tint changes colour every 3 height levels
+const MACHINE_BODY: Rgba = [242, 196, 40, 255]; // safety yellow
+const PIPE: Rgba = [58, 60, 64, 255];
+const ROAD: Rgba = [226, 222, 198, 90];
+
+// Each machine is a yellow body cell with a dark cab cell on top, plus one attachment cube on a neighbouring
+// column (dx, dz) at height dy. The cab and attachment colour is what tells the kinds apart.
+const MACHINE_LOOK: Record<MachineKind, { cab: Rgba; dx: number; dz: number; dy: number }> = {
+  excavator: { cab: [38, 52, 72, 255], dx: 1, dz: 0, dy: 1 },
+  bulldozer: { cab: [92, 58, 22, 255], dx: 0, dz: 1, dy: 0 },
+  drill: { cab: [70, 40, 96, 255], dx: -1, dz: 0, dy: 1 },
+  pump: { cab: [24, 84, 74, 255], dx: 0, dz: -1, dy: 0 },
+};
 
 // Every cube is six faces; a vertex is position bytes, face index, rgba, emissive, padding.
 export function cubeBytes(cubes: readonly Cube[]): Uint8Array {
@@ -90,6 +103,55 @@ export function villagerCubes(g: Game): Cube[] {
     out.push({ x: v.x, y, z: v.z, rgba: body, emissive: 0 });
     out.push({ x: v.x, y: y + 1, z: v.z, rgba: SKIN, emissive: 0 });
   }
+  return out;
+}
+
+// Greyed-out paint for a machine with no fuel: its luminance, dimmed.
+function greyed(c: Rgba): Rgba {
+  const lum = Math.round((0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) * 0.7);
+  return [lum, lum, lum, c[3]];
+}
+
+// Hired, living machines: a two-cell yellow body with its cab on top and one attachment cube beside it. Out of fuel
+// they are greyed. Destroyed machines draw nothing.
+export function machineCubes(g: Game): Cube[] {
+  const { terrain: t, world: w } = g;
+  const W = w.w;
+  const out: Cube[] = [];
+  for (const m of g.fleet.machines) {
+    if (!m.alive) continue;
+    const look = MACHINE_LOOK[m.kind];
+    const paint = (c: Rgba): Rgba => (m.fuel <= 0 ? greyed(c) : c);
+    const y = t.top[m.x + m.z * W];
+    out.push({ x: m.x, y, z: m.z, rgba: paint(MACHINE_BODY), emissive: 0 });
+    out.push({ x: m.x, y: y + 1, z: m.z, rgba: paint(look.cab), emissive: 0 });
+    const ax = m.x + look.dx;
+    const az = m.z + look.dz;
+    if (ax < 0 || az < 0 || ax >= W || az >= w.d) continue;
+    const nb = ax + az * W;
+    if (t.topMat[nb] === Mat.WATER) continue;
+    out.push({ x: ax, y: t.top[nb] + look.dy, z: az, rgba: paint(look.cab), emissive: 0 });
+  }
+  return out;
+}
+
+// Dark pipe cubes at ground level on every column a pump order has laid.
+export function pipeCubes(g: Game): Cube[] {
+  const W = g.world.w;
+  const out: Cube[] = [];
+  for (const o of g.orders.orders)
+    if (o.kind === 'pump' && o.status !== 'cancelled')
+      for (const c of o.pipe) out.push({ x: c % W, y: g.terrain.top[c], z: Math.floor(c / W), rgba: PIPE, emissive: 0 });
+  return out;
+}
+
+// Flat pale tint on every finished road column.
+export function roadCubes(g: Game): Cube[] {
+  const W = g.world.w;
+  const out: Cube[] = [];
+  g.orders.road.forEach((on, c) => {
+    if (on) out.push({ x: c % W, y: g.terrain.top[c], z: Math.floor(c / W), rgba: ROAD, emissive: 0 });
+  });
   return out;
 }
 

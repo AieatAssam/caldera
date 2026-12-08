@@ -51,7 +51,7 @@ class Sink {
     const r = Math.round(rgb[0] * j);
     const g = Math.round(rgb[1] * j);
     const b = Math.round(rgb[2] * j);
-    const e = (m === Mat.WOOD || m === Mat.OIL) && meta > 0 ? 160 : EMISSIVE[m];
+    const e = (m === Mat.WOOD || m === Mat.OIL || m === Mat.LEAF) && meta > 0 ? 160 : EMISSIVE[m];
     const corners = CORNERS[face];
     const out = this.out;
     let o = this.n;

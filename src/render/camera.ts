@@ -58,6 +58,8 @@ export class Camera {
   target: [number, number, number] = [32, 12, 32];
   zoom = 96; // world units visible vertically; 96 frames the 64x40x64 island with margin
   quarter = 0; // yaw = 45deg + quarter * 90deg
+  // NDC shift of the whole projection: puts the target off the view centre, so the island can sit in a free area.
+  offset: [number, number] = [0, 0];
   private aspect = 1; // last aspect given to viewProj, used to convert horizontal pan fractions
 
   private yaw(): number {
@@ -89,7 +91,10 @@ export class Camera {
       0, 0, -2 / depth, 0,
       0, 0, -(FAR + NEAR) / depth, 1,
     ];
-    return new Float32Array(mul(proj, view));
+    const m = mul(proj, view);
+    m[12] += this.offset[0]; // the last row is (0,0,0,1), so this shifts clip x and y directly
+    m[13] += this.offset[1];
+    return new Float32Array(m);
   }
 
   // Orthographic ray through NDC point (ndcX, ndcY); aspect is the drawing buffer width / height, as in viewProj.
@@ -97,24 +102,43 @@ export class Camera {
     const { s, u, f } = this.axes();
     const h = this.zoom / 2;
     const t = this.target;
+    const x = ndcX - this.offset[0];
+    const y = ndcY - this.offset[1];
     // Start a full eye distance behind the target so the origin is outside any world box in front of the camera.
     const origin: Vec3 = [0, 1, 2].map(
-      (k) => t[k] + s[k] * ndcX * h * aspect + u[k] * ndcY * h - f[k] * EYE_DISTANCE,
+      (k) => t[k] + s[k] * x * h * aspect + u[k] * y * h - f[k] * EYE_DISTANCE,
     ) as Vec3;
     return { origin, dir: f };
   }
 
-  // Fits the zoom so the points span `fill` of the view height, using the current yaw.
-  fitHeight(points: readonly Vec3[], fill: number): void {
-    const { u } = this.axes();
-    let lo = Infinity;
-    let hi = -Infinity;
+  // Frames a set of points: their projected bounds are centred on NDC `centre`, and span at most `span` (NDC width,
+  // height). Yaw sets the screen axes and the target moves only within the screen plane, so the framing holds at any yaw.
+  fitPoints(points: readonly Vec3[], centre: readonly [number, number], span: readonly [number, number], aspect: number): void {
+    const { s, u } = this.axes();
+    let minA = Infinity;
+    let maxA = -Infinity;
+    let minB = Infinity;
+    let maxB = -Infinity;
+    const c: Vec3 = [0, 0, 0];
     for (const p of points) {
-      const d = dot(u, p);
-      lo = Math.min(lo, d);
-      hi = Math.max(hi, d);
+      const a = dot(s, p);
+      const b = dot(u, p);
+      minA = Math.min(minA, a);
+      maxA = Math.max(maxA, a);
+      minB = Math.min(minB, b);
+      maxB = Math.max(maxB, b);
+      for (let k = 0; k < 3; k++) c[k] += p[k] / points.length;
     }
-    this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (hi - lo) / fill));
+    // The target is the centroid moved in the screen plane until its projection is the middle of the bounds.
+    const dA = (minA + maxA) / 2 - dot(s, c);
+    const dB = (minB + maxB) / 2 - dot(u, c);
+    this.target = [0, 1, 2].map((k) => c[k] + dA * s[k] + dB * u[k]) as Vec3;
+    // NDC half-extent is half-extent / (zoom / 2), x further divided by aspect.
+    this.zoom = Math.min(
+      MAX_ZOOM,
+      Math.max(MIN_ZOOM, Math.max((2 * (maxA - minA)) / (aspect * span[0]), (2 * (maxB - minB)) / span[1])),
+    );
+    this.offset = [centre[0], centre[1]];
   }
 
   // dxScreen, dyScreen: drag as fractions of the viewport (positive dy = down). Content follows the pointer.

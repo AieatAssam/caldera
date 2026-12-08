@@ -3,6 +3,8 @@ import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import { COLOR, GRASS } from '../src/render/palette';
 import { VERTEX_BYTES, meshChunks, meshRegion, WorldMesher } from '../src/render/mesh';
+import { generateLevel } from '../src/game/procgen';
+import { Game } from '../src/game/game';
 
 const FACE_BYTES = 6 * VERTEX_BYTES;
 const NORMALS = [
@@ -151,6 +153,16 @@ describe('meshRegion winding and attributes', () => {
     expect(verts(meshRegion(idle, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
   });
 
+  it('burning LEAF (meta > 0) is emissive 160 like burning WOOD; unlit LEAF is 0', () => {
+    const burning = new World(16, 16, 16, 1);
+    burning.set(5, 5, 5, Mat.LEAF, 40);
+    expect(verts(meshRegion(burning, 0, 0, 0).opaque).every((v) => v.e === 160)).toBe(true);
+
+    const unlit = new World(16, 16, 16, 1);
+    unlit.set(5, 5, 5, Mat.LEAF, 0);
+    expect(verts(meshRegion(unlit, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
+  });
+
   it('translucent alpha comes from the palette', () => {
     const w = new World(16, 16, 16, 1);
     w.set(5, 5, 5, Mat.WATER);
@@ -261,4 +273,33 @@ describe('meshChunks', () => {
     expect(Math.min(...vs.map((v) => v.z))).toBe(2);
     expect(Math.max(...vs.map((v) => v.z))).toBe(3);
   });
+});
+
+describe('WorldMesher over a whole eruption', () => {
+  it('keeps every region equal to a fresh meshing of the world after 2700 ticks of sim', () => {
+    const g = new Game(generateLevel(1));
+    g.startPrepare();
+    g.startEruption();
+    const m = new WorldMesher(g.world);
+    m.update();
+    for (let t = 1; t <= 2700; t++) {
+      g.step();
+      if (t % 3 === 0) m.update();
+    }
+    m.update();
+    const stale: number[] = [];
+    for (let r = 0; r < m.meshes.length; r++) {
+      const rx = r % m.nx;
+      const rz = Math.floor(r / m.nx) % m.nz;
+      const ry = Math.floor(r / (m.nx * m.nz));
+      const fresh = meshRegion(g.world, rx, ry, rz);
+      const same =
+        fresh.opaque.length === m.meshes[r].opaque.length &&
+        fresh.translucent.length === m.meshes[r].translucent.length &&
+        fresh.opaque.every((v, i) => v === m.meshes[r].opaque[i]) &&
+        fresh.translucent.every((v, i) => v === m.meshes[r].translucent[i]);
+      if (!same) stale.push(r);
+    }
+    expect(stale).toEqual([]);
+  }, 60_000);
 });

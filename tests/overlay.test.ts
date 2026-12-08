@@ -5,7 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { Game } from '../src/game/game';
 import { Terrain } from '../src/game/terrain';
 import { Camera, project } from '../src/render/camera';
-import { cubeBytes, flowColumns, ghostCubes, pickColumn, villagerCubes } from '../src/render/overlay';
+import { cubeBytes, flowColumns, ghostCubes, machineCubes, pickColumn, pipeCubes, roadCubes, villagerCubes } from '../src/render/overlay';
 
 const W = 24;
 const H = 16;
@@ -74,6 +74,57 @@ describe('order ghosts', () => {
     expect(ghostCubes(g, 0)[0].emissive).toBe(0);
     o.fuse = 10;
     expect(ghostCubes(g, 0)[0].emissive).toBeGreaterThan(0);
+  });
+});
+
+describe('machines', () => {
+  const YELLOW = [242, 196, 40, 255];
+
+  it('draws a two-cell yellow body with a cab and an attachment per living machine', () => {
+    const g = new Game(gameLevel());
+    const m = g.fleet.hire('excavator');
+    if (!m) throw new Error('no machine route');
+    const cubes = machineCubes(g);
+    expect(cubes).toHaveLength(3);
+    expect(cubes[0]).toMatchObject({ x: m.x, y: 4, z: m.z });
+    expect(cubes[0].rgba).toEqual(YELLOW);
+    expect(cubes[1]).toMatchObject({ x: m.x, y: 5, z: m.z });
+    expect(cubes[1].rgba).not.toEqual(YELLOW);
+  });
+
+  it('greys a machine that is out of fuel and draws nothing for a destroyed one', () => {
+    const g = new Game(gameLevel());
+    const m = g.fleet.hire('bulldozer');
+    if (!m) throw new Error('no machine route');
+    m.fuel = 0;
+    const greyed = machineCubes(g);
+    expect(greyed.every((c) => c.rgba[0] === c.rgba[1] && c.rgba[1] === c.rgba[2])).toBe(true);
+    m.alive = false;
+    expect(machineCubes(g)).toHaveLength(0);
+  });
+
+  it('gives each kind its own cab colour', () => {
+    const cabOf = (kind: 'excavator' | 'bulldozer' | 'drill' | 'pump'): string => {
+      const g = new Game(gameLevel());
+      if (!g.fleet.hire(kind)) throw new Error('no machine route');
+      // Each machine emits its body, then its cab, so the cab is the second cube.
+      return machineCubes(g)[1].rgba.join(',');
+    };
+    const cabs = new Set([cabOf('excavator'), cabOf('bulldozer'), cabOf('drill'), cabOf('pump')]);
+    expect(cabs.size).toBe(4);
+  });
+});
+
+describe('pipes and roads', () => {
+  it('draws a dark cube on each laid pipe column and a pale tint on each road column', () => {
+    const g = new Game(gameLevel());
+    const o = g.orders.add({ kind: 'pump', x0: 10, z0: 10, x1: 14, z1: 10 });
+    if (!o) throw new Error('order rejected');
+    o.pipe.push(11 + 10 * 24, 12 + 10 * 24);
+    expect(pipeCubes(g)).toHaveLength(2);
+    expect(pipeCubes(g)[0]).toMatchObject({ y: 4 });
+    g.orders.road[5 + 5 * 24] = 1;
+    expect(roadCubes(g)).toHaveLength(1);
   });
 });
 

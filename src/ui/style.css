@@ -6,6 +6,7 @@
   --ink: #d4dbe4;
   --dim: #7b8694;
   --amber: #f2a93b;
+  --red: #e0604e;
   --cyan: #5fd6e4;
   --track: #1a222c;
   --fill: #9fb0c2;
@@ -41,6 +42,7 @@ body {
 #ui button,
 #ui .top,
 #ui .rail,
+#ui .plant,
 #ui .orders,
 #ui .phase-bar,
 #ui .end {
@@ -50,6 +52,7 @@ body {
 .panel-box,
 .top,
 .rail,
+.plant,
 .orders,
 .end {
   background: var(--panel);
@@ -61,6 +64,12 @@ body {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--dim);
+}
+
+/* Budget readout turns amber when low or broke */
+.stat[data-state="low"] .val,
+.stat[data-state="broke"] .val {
+  color: var(--amber);
 }
 
 .num {
@@ -117,13 +126,23 @@ button:focus-visible {
   gap: 6px;
 }
 
-/* Tool rail */
-.rail {
+/* Left column: tool rail over the plant panel */
+.left {
   position: absolute;
   left: 12px;
   top: 50px;
-  width: 152px;
+  width: 176px;
+  max-height: calc(100% - 100px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Tool rail */
+.rail {
   padding: 8px;
+  box-sizing: border-box;
 }
 
 .rail-tools {
@@ -164,6 +183,85 @@ button:focus-visible {
   min-height: 1.4em;
   margin: 8px 0 0;
   color: var(--amber);
+  font-size: 11px;
+}
+
+.cost {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.cost[data-tone="warn"] {
+  color: var(--amber);
+}
+
+.cost[data-tone="bad"] {
+  color: var(--red);
+}
+
+.plant {
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+.plant h2 {
+  margin: 0 0 6px;
+  font-weight: 400;
+}
+
+.hire {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.hire button {
+  padding: 4px 6px;
+  text-align: left;
+  font-size: 11px;
+}
+
+.fleet {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.fleet li {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.fleet li[data-state="out of fuel"] .kind,
+.fleet li[data-state="destroyed"] .kind {
+  color: var(--dim);
+}
+
+.fleet .bar {
+  margin-top: 4px;
+}
+
+.fleet .row-head {
+  margin-top: 4px;
+}
+
+.fleet .hint-line {
+  min-height: 0;
+  margin: 4px 0 0;
+  color: var(--amber);
+  font-size: 10px;
+}
+
+.fleet .hint-line:empty {
+  display: none;
+}
+
+.fleet .refuel {
+  padding: 1px 6px;
   font-size: 11px;
 }
 
@@ -235,6 +333,11 @@ button:focus-visible {
 
 .row-head .kind {
   flex: 1;
+}
+
+.row-head .param {
+  color: var(--dim);
+  font-size: 11px;
 }
 
 .row-head .cancel {

@@ -1,7 +1,8 @@
 import { Mat } from './sim/materials';
 import { generateLevel } from './game/procgen';
 import { Game, type Phase } from './game/game';
-import { Camera, project } from './render/camera';
+import { scoreOf } from './game/economy';
+import { Camera, project, type Vec3 } from './render/camera';
 import { meshChunks, WorldMesher } from './render/mesh';
 import {
   beaconCubes,
@@ -11,8 +12,11 @@ import {
   elevationCubes,
   flowCubes,
   ghostCubes,
+  machineCubes,
   pickColumn,
+  pipeCubes,
   previewCubes,
+  roadCubes,
   villagerCubes,
   type Cube,
 } from './render/overlay';
@@ -21,11 +25,16 @@ import { createRenderer } from './render/renderer';
 import { Hud, SPEEDS, type Session, type Speed } from './ui/hud';
 import { Tools, type Column } from './ui/tools';
 
-
 const TICK_MS = 1000 / 30;
 const MAX_STEPS_PER_FRAME = 8;
-const FIT_FILL = 0.8; // the island spans this share of the view height at start
+// The island fills this share of the free area (the viewport minus HUD panels): a 6 % margin each side.
+const FIT_SPAN = 0.88;
 const NO_BYTES: Uint8Array = new Uint8Array(0);
+
+interface Point {
+  readonly x: number;
+  readonly z: number;
+}
 
 interface CalderaDebug {
   readonly tick: number;
@@ -41,7 +50,14 @@ interface CalderaDebug {
   readonly orders: number; // non-cancelled orders
   readonly ordersDone: number;
   readonly speed: Speed;
+  readonly budget: number; // 0 = unlimited
+  readonly spent: number;
+  readonly machines: number; // hired machines still alive
+  readonly score: number; // total score; only meaningful once the phase is over
   readonly village: { readonly x: number; readonly z: number };
+  readonly vents: readonly Point[];
+  // The four land columns furthest in -x, +x, -z, +z: the extremes of the framed island.
+  landExtremes(): Point[];
   screenOf(x: number, z: number): [number, number]; // CSS pixels, top face centre of the column
   topAt(x: number, z: number): number;
   isWalkable(x: number, z: number): boolean;
@@ -92,8 +108,6 @@ async function main(): Promise<void> {
   const mesher = new WorldMesher(world);
   const smoke = new Smoke();
   const camera = new Camera();
-  camera.target = [world.w / 2, 8, world.d / 2];
-  camera.fitHeight(landCorners(game), FIT_FILL);
 
   const aspect = (): number => canvas.width / canvas.height;
   const clientToNdc = (clientX: number, clientY: number): [number, number] => {
@@ -110,13 +124,37 @@ async function main(): Promise<void> {
     game,
     pick,
     submit: (spec) => {
-      if (!game.orders.add(spec)) hud.flash('Order rejected');
+      const order = game.orders.add(spec);
+      if (order) hud.record(order.id, spec);
+      else hud.flash(hud.rejected());
     },
+    reject: (message) => hud.flash(message),
     now: () => performance.now(),
   });
   const uiRoot = document.getElementById('ui') as HTMLElement;
   uiRoot.hidden = !hudParam;
   const hud = new Hud(uiRoot, game, tools, session);
+
+  const village = {
+    x: Math.round(game.buildings.reduce((s, b) => s + b.def.x + b.def.w / 2, 0) / game.buildings.length),
+    z: Math.round(game.buildings.reduce((s, b) => s + b.def.z + b.def.d / 2, 0) / game.buildings.length),
+  };
+  // Start facing the quarter where the village is nearest the camera, so the volcano does not hide it.
+  camera.quarter = nearestQuarter(game, village);
+  // Fits the island into the part of the viewport the HUD leaves free. Re-run on F.
+  const fitCamera = (): void => {
+    const a = freeArea();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const ndcX = (px: number): number => (px / vw) * 2 - 1;
+    const ndcY = (py: number): number => 1 - (py / vh) * 2;
+    camera.fitPoints(
+      framePoints(game),
+      [(ndcX(a.left) + ndcX(a.right)) / 2, (ndcY(a.top) + ndcY(a.bottom)) / 2],
+      [(ndcX(a.right) - ndcX(a.left)) * FIT_SPAN, (ndcY(a.top) - ndcY(a.bottom)) * FIT_SPAN],
+      vw / vh,
+    );
+  };
 
   let frames = 0;
   let acc = 0;
@@ -125,10 +163,6 @@ async function main(): Promise<void> {
   const screenOf = (x: number, z: number): [number, number] => {
     const [nx, ny] = project(lastViewProj, [x + 0.5, terrain.top[x + z * W], z + 0.5]);
     return [((nx + 1) / 2) * canvas.clientWidth, ((1 - ny) / 2) * canvas.clientHeight];
-  };
-  const village = {
-    x: Math.round(game.buildings.reduce((s, b) => s + b.def.x + b.def.w / 2, 0) / game.buildings.length),
-    z: Math.round(game.buildings.reduce((s, b) => s + b.def.z + b.def.d / 2, 0) / game.buildings.length),
   };
 
   window.__caldera = {
@@ -167,7 +201,21 @@ async function main(): Promise<void> {
     get speed() {
       return session.speed;
     },
+    get budget() {
+      return game.budget;
+    },
+    get spent() {
+      return game.spent;
+    },
+    get machines() {
+      return game.fleet.machines.filter((m) => m.alive).length;
+    },
+    get score() {
+      return scoreOf(game).total;
+    },
     village,
+    vents: level.vents.map((v) => ({ x: v.x, z: v.z })),
+    landExtremes: () => landExtremes(game),
     screenOf,
     topAt: (x, z) => terrain.top[x + z * W],
     isWalkable: (x, z) => terrain.walkable(x, z),
@@ -179,6 +227,9 @@ async function main(): Promise<void> {
   };
   window.addEventListener('resize', resize);
   resize();
+  // The HUD and canvas are laid out now, so the free area can be read from the panels.
+  fitCamera();
+  lastViewProj = camera.viewProj(aspect());
 
   // Survey overlays depend only on the terrain, which does not change in survey: built once per toggle.
   let overlayKey = '';
@@ -224,6 +275,7 @@ async function main(): Promise<void> {
   window.addEventListener('keydown', (e) => {
     if (e.code === 'KeyQ') camera.rotate(-1);
     else if (e.code === 'KeyE') camera.rotate(1);
+    else if (e.code === 'KeyF') fitCamera();
     else if (e.code === 'Space') {
       // Space must not also press the focused rail or phase button.
       e.preventDefault();
@@ -249,10 +301,15 @@ async function main(): Promise<void> {
 
     for (const r of mesher.update()) renderer.uploadRegion(r, mesher.meshes[r]);
     tools.sync();
-    const opaque: Cube[] = [...villagerCubes(game), ...beaconCubes(level, terrain)];
+    const opaque: Cube[] = [
+      ...villagerCubes(game),
+      ...beaconCubes(level, terrain),
+      ...machineCubes(game),
+      ...pipeCubes(game),
+    ];
     renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque)]));
 
-    const translucent: Cube[] = [...ghostCubes(game, now / 1000)];
+    const translucent: Cube[] = [...ghostCubes(game, now / 1000), ...roadCubes(game)];
     const kind = tools.previewKind();
     if (kind) {
       translucent.push(...previewCubes(terrain, kind, tools.previewColumns()));
@@ -270,17 +327,83 @@ async function main(): Promise<void> {
   requestAnimationFrame(frame);
 }
 
-// Corners of every land column, for fitting the camera to the island.
-function landCorners(game: Game): [number, number, number][] {
-  const { terrain, world } = game;
-  const out: [number, number, number][] = [];
-  for (let z = 0; z < world.d; z++)
-    for (let x = 0; x < world.w; x++) {
-      const c = x + z * world.w;
-      if (terrain.topMat[c] === Mat.WATER) continue;
-      for (const dx of [0, 1]) for (const dz of [0, 1]) out.push([x + dx, terrain.top[c], z + dz]);
-    }
+// The part of the viewport no HUD panel covers, in CSS pixels. Elements without a layout box (hidden ones, or every
+// panel when ?hud=0) do not shrink it.
+function freeArea(): { left: number; top: number; right: number; bottom: number } {
+  const area = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const box = (selector: string): DOMRect | null => {
+    const r = document.querySelector(selector)?.getBoundingClientRect();
+    return r && r.width > 0 && r.height > 0 ? r : null;
+  };
+  const top = box('#ui .top');
+  if (top) area.top = top.bottom;
+  const left = box('#ui .left');
+  if (left) area.left = left.right;
+  const orders = box('#ui .orders');
+  if (orders) area.right = orders.left;
+  const phase = box('#ui .phase-bar');
+  if (phase) area.bottom = phase.top;
+  const hint = box('#ui .hint');
+  if (hint) area.bottom = Math.min(area.bottom, hint.top);
+  return area;
+}
+
+// Grid indices of the land columns (the sea is left out).
+function landColumns(game: Game): number[] {
+  const out: number[] = [];
+  for (let c = 0; c < game.terrain.top.length; c++) if (game.terrain.topMat[c] !== Mat.WATER) out.push(c);
   return out;
+}
+
+// The camera quarter whose eye side points most towards the village from the summit.
+function nearestQuarter(game: Game, village: Point): number {
+  const { terrain, world } = game;
+  const W = world.w;
+  let summit = 0;
+  for (let c = 1; c < terrain.top.length; c++) if (terrain.top[c] > terrain.top[summit]) summit = c;
+  const sx = summit % W;
+  const sz = Math.floor(summit / W);
+  let best = 0;
+  let bestScore = -Infinity;
+  for (let q = 0; q < 4; q++) {
+    // Same yaw as Camera: the eye sits along (sin yaw, cos yaw) from the target.
+    const yaw = Math.PI / 4 + (q * Math.PI) / 2;
+    const score = (village.x - sx) * Math.sin(yaw) + (village.z - sz) * Math.cos(yaw);
+    if (score > bestScore) {
+      bestScore = score;
+      best = q;
+    }
+  }
+  return best;
+}
+
+// Corners of every column's top face, plus the footprint at ground level: the island with its volcano and the sea ring.
+function framePoints(game: Game): Vec3[] {
+  const { terrain, world } = game;
+  const W = world.w;
+  const out: Vec3[] = [
+    [0, 0, 0],
+    [world.w, 0, 0],
+    [0, 0, world.d],
+    [world.w, 0, world.d],
+  ];
+  for (let c = 0; c < terrain.top.length; c++) {
+    const x = c % W;
+    const z = Math.floor(c / W);
+    for (const dx of [0, 1]) for (const dz of [0, 1]) out.push([x + dx, terrain.top[c], z + dz]);
+  }
+  return out;
+}
+
+// The land columns furthest in -x, +x, -z and +z.
+function landExtremes(game: Game): Point[] {
+  const W = game.world.w;
+  const cols = landColumns(game);
+  const x = (c: number): number => c % W;
+  const z = (c: number): number => Math.floor(c / W);
+  const minBy = (key: (c: number) => number): number => cols.reduce((best, c) => (key(c) < key(best) ? c : best));
+  const maxBy = (key: (c: number) => number): number => cols.reduce((best, c) => (key(c) > key(best) ? c : best));
+  return [minBy(x), maxBy(x), minBy(z), maxBy(z)].map((c) => ({ x: x(c), z: z(c) }));
 }
 
 void main();
