@@ -17,13 +17,13 @@ WebGPU + WebGL2 fallback, isometric voxel mesh, emissive lava, smoke, heat haze,
 ## M3 orders and villagers — doing (G1 game core done; G2 orders/labour done; G3 UI + play loop doing)
 Orders (trench, berm, dam, charge, evacuate, road), pathfinding, hauling, labour queue, deaths.
 
-## M4 machinery — doing (headless fleet doing; machine UI todo)
+## M4 machinery — doing (headless fleet done; machine UI todo)
 Excavator, bulldozer, drill rig, pumps/pipes, dynamite; fuel, hire, drivable access.
 
-## M5 procgen + solver + validation — doing (P1 generator done; sim perf escalated to Opus: 20 ms/step -> target <= 2.5; solver + validation todo)
+## M5 procgen + solver + validation — doing (P1 generator done; sim perf done by Opus: ~20 -> ~0.5 ms/step; solver + validation todo)
 Seed -> island; no-intervention loses; solver saves within B; 50-seed solver test.
 
-## M6 economy, score, unlocks — todo
-## M7 hazards, biomes, modifiers — todo
+## M6 economy, score, unlocks — doing (E1 economy core + score doing; meta/unlocks/daily UI todo)
+## M7 hazards, biomes, modifiers — doing (S2 materials LEAF/MUD/ICE/FUMES done; hazards, biomes, modifiers todo)
 ## M8 polish, tutorial, perf, deploy — todo
 GitHub repo + Pages via Actions: done early, https://aieatassam.github.io/caldera/ (CI runs typecheck, unit, e2e, then deploys).
