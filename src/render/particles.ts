@@ -1,0 +1,138 @@
+import { Mat } from '../sim/materials';
+import { Rng } from '../sim/rng';
+import type { World } from '../sim/world';
+import { VERTEX_BYTES } from './mesh';
+
+// Cosmetic voxel smoke. Reads the world only and draws from its own RNG, so the sim's stream and hash are untouched.
+// ponytail: uniform sampling of the whole grid; hot cells are sparse, so this is many cheap samples. Scan hot cells from the sim if this shows up in profiles.
+const SAMPLES_PER_TICK = 6000;
+const SPAWN_LAVA = 0.5;
+const SPAWN_BURNING = 0.5;
+const RISE_EVERY = 3; // ticks per cell
+const DRIFT_ONE_IN = 4; // rise steps that also drift sideways
+const LIFE_MIN = 40;
+const LIFE_SPAN = 51; // lives 40..90 ticks
+const CUBE_BYTES = 6 * 6 * VERTEX_BYTES;
+
+// Face corners in mesh.ts order (+x,-x,+y,-y,+z,-z); each face is two triangles seen from outside.
+const CORNERS: readonly number[][] = [
+  [1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
+  [0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0],
+  [0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0],
+  [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1],
+  [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
+  [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0],
+];
+const TRI = [0, 1, 2, 0, 2, 3];
+
+interface Puff {
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  life: number;
+}
+
+// Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a].
+export function puffColour(age: number, life: number): [number, number, number, number] {
+  const t = Math.min(1, age / life);
+  const lerp = (from: number, to: number): number => Math.round(from + (to - from) * t);
+  const grey = lerp(70, 150);
+  return [grey, grey, grey, lerp(130, 15)];
+}
+
+function hotChance(w: World, i: number): number {
+  const m = w.cells[i];
+  if (m === Mat.LAVA) return SPAWN_LAVA;
+  if (m === Mat.FIRE || ((m === Mat.WOOD || m === Mat.OIL) && w.meta[i] > 0)) return SPAWN_BURNING;
+  return 0;
+}
+
+export class Smoke {
+  readonly maxPuffs: number;
+  private puffs: Puff[] = [];
+  private rng = new Rng(0x5a0e);
+
+  constructor(maxPuffs = 1500) {
+    this.maxPuffs = maxPuffs;
+  }
+
+  get count(): number {
+    return this.puffs.length;
+  }
+
+  // Call once per sim tick.
+  update(w: World): void {
+    this.advance(w);
+    this.spawn(w);
+  }
+
+  // 12-byte vertices (mesh.ts layout), 36 per puff, emissive 0.
+  vertices(): Uint8Array {
+    const out = new Uint8Array(this.puffs.length * CUBE_BYTES);
+    let o = 0;
+    for (const p of this.puffs) {
+      const [r, g, b, a] = puffColour(p.age, p.life);
+      for (let f = 0; f < 6; f++)
+        for (const k of TRI) {
+          out[o] = p.x + CORNERS[f][k * 3];
+          out[o + 1] = p.y + CORNERS[f][k * 3 + 1];
+          out[o + 2] = p.z + CORNERS[f][k * 3 + 2];
+          out[o + 3] = f;
+          out[o + 4] = r;
+          out[o + 5] = g;
+          out[o + 6] = b;
+          out[o + 7] = a;
+          o += VERTEX_BYTES;
+        }
+    }
+    return out;
+  }
+
+  private advance(w: World): void {
+    let n = 0;
+    for (const p of this.puffs) {
+      p.age++;
+      if (p.age < p.life && this.rise(w, p)) this.puffs[n++] = p;
+    }
+    this.puffs.length = n;
+  }
+
+  // Returns false when the puff has to die (blocked, or it left the world).
+  private rise(w: World, p: Puff): boolean {
+    if (p.age % RISE_EVERY !== 0) return true;
+    let dx = 0;
+    let dz = 0;
+    if (this.rng.int(DRIFT_ONE_IN) === 0) {
+      dx = this.rng.int(3) - 1;
+      dz = this.rng.int(3) - 1;
+    }
+    const x = p.x + dx;
+    const y = p.y + 1;
+    const z = p.z + dz;
+    if (!w.inBounds(x, y, z) || w.cells[w.idx(x, y, z)] !== Mat.AIR) return false;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    return true;
+  }
+
+  private spawn(w: World): void {
+    const n = w.cells.length;
+    const layer = w.w * w.d;
+    for (let s = 0; s < SAMPLES_PER_TICK && this.puffs.length < this.maxPuffs; s++) {
+      const i = this.rng.int(n);
+      const chance = hotChance(w, i);
+      if (chance === 0 || this.rng.float() >= chance) continue;
+      const above = i + layer;
+      if (above >= n || w.cells[above] !== Mat.AIR) continue;
+      this.puffs.push({
+        x: i % w.w,
+        y: Math.floor(i / layer) + 1,
+        z: Math.floor(i / w.w) % w.d,
+        age: 0,
+        life: LIFE_MIN + this.rng.int(LIFE_SPAN),
+      });
+    }
+  }
+}

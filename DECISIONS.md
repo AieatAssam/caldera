@@ -21,3 +21,4 @@
 - **"Village saved"** = >= 60% of building value standing AND >= 60% of villagers alive (evacuees count as alive). Validation uses this for both the no-intervention and solver runs.
 - **Death model**: instant in lava/fire; exposure counter for adjacent lava, gas, submersion; dies at 60.
 - **Phases**: survey (no ticks), prepare (sim + work, auto-advances at prepTicks), eruption (vents emit), over.
+- **Liquid levelling**: water/oil resting on their own liquid only move sideways toward a hole found by a bounded surface BFS (96 nodes), so calm pools are static yet staircases level out. Lava resting on lava never moves sideways: it mounds at slope 1 (stiff flows). First attempt (no sideways on own liquid for all liquids) froze pools into staircases.

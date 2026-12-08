@@ -6,6 +6,8 @@ export interface Renderer {
   resize(width: number, height: number): void; // drawing-buffer pixels
   uploadRegion(index: number, mesh: RegionMesh): void; // replace GPU buffers for that region (positions are world coordinates)
   uploadChunks(vertices: Uint8Array): void; // falling chunks, replaced every frame
+  uploadParticles(vertices: Uint8Array): void; // smoke puffs, replaced every frame, drawn translucent
+  setEffects(on: boolean): void; // glow, heat haze and vignette; off draws the plain scene
   draw(viewProj: Float32Array, timeSec: number): void; // column-major 4x4
 }
 
