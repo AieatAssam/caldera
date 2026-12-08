@@ -161,7 +161,8 @@ describe('movement', () => {
     const w = new World(12, 12, 12, 21);
     for (let x = 0; x < w.w; x++)
       for (let z = 0; z < w.d; z++) w.set(x, 0, z, Mat.ROCK);
-    const movable = [Mat.SAND, Mat.WATER, Mat.LAVA, Mat.STEAM, Mat.OIL, Mat.GAS, Mat.ASH];
+    // Inert mix only: lava/steam/fire react (burn-out and quenching change counts by design).
+    const movable = [Mat.SAND, Mat.WATER, Mat.OIL, Mat.GAS, Mat.ASH, Mat.GRAVEL];
     for (let x = 0; x < w.w; x++)
       for (let y = 1; y < w.h; y++)
         for (let z = 0; z < w.d; z++)

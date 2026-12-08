@@ -16,3 +16,4 @@
 - **Support**: flood fill every 8 ticks from structural cells at y=0 or resting on powder; landing chunks overwrite fluid (small mass loss accepted).
 - **Render data path**: CPU mesher (src/render/mesh.ts) emits 12-byte vertices per 16^3 region, split opaque/translucent; both GPU backends upload the same bytes. Dirty regions found by diffing cells/meta against last frame, so the sim needs no render hooks.
 - **Renderer order**: WebGL2 backend first (headless Chromium can screenshot it), WebGPU second behind the same interface; `?renderer=webgl2|webgpu` forces one.
+- **Conservation test uses inert materials only**: reactions (burn-out to AIR, quenching) change cell counts by design, so the movement-conservation invariant is checked on SAND/WATER/OIL/GAS/ASH/GRAVEL.
