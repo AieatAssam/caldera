@@ -1,5 +1,6 @@
 import type { RegionMesh } from './mesh';
 import { createWebGL2Renderer } from './webgl2';
+import { createWebGPURenderer } from './webgpu';
 
 export interface Renderer {
   readonly kind: 'webgl2' | 'webgpu';
@@ -11,7 +12,10 @@ export interface Renderer {
   draw(viewProj: Float32Array, timeSec: number): void; // column-major 4x4
 }
 
+// WebGPU capability checks run before getContext, since a canvas can only hand out one context type.
 export async function createRenderer(canvas: HTMLCanvasElement, prefer?: 'webgl2' | 'webgpu'): Promise<Renderer> {
-  if (prefer === 'webgpu') console.warn('WebGPU backend is not built yet; using WebGL2');
-  return createWebGL2Renderer(canvas);
+  const gpu = prefer === 'webgl2' ? null : await createWebGPURenderer(canvas);
+  const renderer = gpu ?? createWebGL2Renderer(canvas);
+  console.info(`renderer: ${renderer.kind}`);
+  return renderer;
 }

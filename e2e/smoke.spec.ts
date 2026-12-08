@@ -131,3 +131,144 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
   expect(errors).toEqual([]);
   expect(on).toBeGreaterThanOrEqual(off * 1.3);
 });
+
+const SHOT_WEBGPU = 'e2e/screenshots/m2-webgpu.png';
+const SHOT_WEBGL2_REF = 'e2e/screenshots/m2-webgl2-ref.png';
+const SETTLE_TICK = 200;
+
+// Loads a page, waits for the frozen world to settle for 30 more frames, and returns the backend that rendered.
+async function capture(page: Page, query: string, path: string): Promise<string> {
+  await page.goto(`/?${query}&seed=1&stopAt=${SETTLE_TICK}`);
+  await page.waitForFunction(
+    (tick: number) => {
+      const c = (window as unknown as { __caldera?: Debug }).__caldera;
+      return c !== undefined && c.tick >= tick;
+    },
+    SETTLE_TICK,
+    { timeout: 90_000 },
+  );
+  const frames = (await readDebug(page)).frames;
+  await page.waitForFunction(
+    (target: number) => (window as unknown as { __caldera: Debug }).__caldera.frames >= target,
+    frames + 30,
+    { timeout: 60_000 },
+  );
+  mkdirSync(dirname(path), { recursive: true });
+  await page.screenshot({ path });
+  return (await readDebug(page)).renderer;
+}
+
+const pngDataUrl = (path: string): string => `data:image/png;base64,${readFileSync(path).toString('base64')}`;
+
+// Counts distinct colours, lava-orange pixels and water-blue pixels in a PNG.
+const frameStats = (page: Page, url: string): Promise<{ colours: number; lava: number; water: number }> =>
+  page.evaluate(async (src: string) => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('no 2d context');
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, img.width, img.height).data;
+    const colours = new Set<number>();
+    let lava = 0;
+    let water = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const r = px[i];
+      const g = px[i + 1];
+      const b = px[i + 2];
+      colours.add((r << 16) | (g << 8) | b);
+      if (r > 200 && g >= 60 && g <= 190 && b < 90) lava++;
+      if (b > r + 30 && b > g) water++;
+    }
+    return { colours: colours.size, lava, water };
+  }, url);
+
+// Mean absolute per-channel difference (0..255) of two PNGs, both downscaled to 64x36.
+const meanDiff64x36 = (page: Page, a: string, b: string): Promise<number> =>
+  page.evaluate(
+    async ({ urlA, urlB }: { urlA: string; urlB: string }) => {
+      const small = async (src: string): Promise<Uint8ClampedArray> => {
+        const img = new Image();
+        img.src = src;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 36;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no 2d context');
+        ctx.drawImage(img, 0, 0, 64, 36);
+        return ctx.getImageData(0, 0, 64, 36).data;
+      };
+      const pa = await small(urlA);
+      const pb = await small(urlB);
+      let sum = 0;
+      for (let i = 0; i < pa.length; i++) {
+        if (i % 4 === 3) continue;
+        sum += Math.abs(pa[i] - pb[i]);
+      }
+      return sum / ((pa.length / 4) * 3);
+    },
+    { urlA: a, urlB: b },
+  );
+
+test('WebGPU backend renders the same scene', async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    // The app serves no favicon; headless Chromium requests it and logs the 404.
+    if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
+  });
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  const renderer = await capture(page, 'renderer=webgpu', SHOT_WEBGPU);
+  if (renderer !== 'webgpu') {
+    if (process.env.REQUIRE_WEBGPU === '1') expect(renderer).toBe('webgpu');
+    testInfo.annotations.push({ type: 'fallback', description: 'WebGPU unavailable; WebGL2 fallback verified' });
+  }
+
+  const stats = await frameStats(page, pngDataUrl(SHOT_WEBGPU));
+  expect(errors).toEqual([]);
+  expect(stats.colours).toBeGreaterThan(200);
+  expect(stats.lava).toBeGreaterThanOrEqual(50);
+  expect(stats.water).toBeGreaterThanOrEqual(500);
+
+  if (renderer === 'webgpu') {
+    expect(await capture(page, 'renderer=webgl2', SHOT_WEBGL2_REF)).toBe('webgl2');
+    expect(errors).toEqual([]);
+    const diff = await meanDiff64x36(page, pngDataUrl(SHOT_WEBGPU), pngDataUrl(SHOT_WEBGL2_REF));
+    expect(diff).toBeLessThan(12);
+  }
+});
+
+test('falls back to WebGL2 when WebGPU is missing', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'gpu', { value: undefined });
+  });
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    // The app serves no favicon; headless Chromium requests it and logs the 404.
+    if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
+  });
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  await page.goto('/?seed=1');
+  await page.waitForFunction(
+    () => {
+      const c = (window as unknown as { __caldera?: Debug }).__caldera;
+      return c !== undefined && c.frames > 30 && c.tick > 60;
+    },
+    undefined,
+    { timeout: 60_000 },
+  );
+  expect((await readDebug(page)).renderer).toBe('webgl2');
+
+  const shot = (await page.screenshot()).toString('base64');
+  const stats = await frameStats(page, `data:image/png;base64,${shot}`);
+  expect(errors).toEqual([]);
+  expect(stats.colours).toBeGreaterThan(200);
+  expect(stats.lava).toBeGreaterThanOrEqual(50);
+  expect(stats.water).toBeGreaterThanOrEqual(500);
+});
