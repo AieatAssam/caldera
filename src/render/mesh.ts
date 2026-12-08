@@ -12,7 +12,7 @@ export interface RegionMesh {
 }
 
 // Face order +x,-x,+y,-y,+z,-z. Each face is two CCW triangles (0,1,2) and (0,2,3) seen from outside.
-const CORNERS: readonly number[][] = [
+export const CORNERS: readonly number[][] = [
   [1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
   [0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0],
   [0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0],
@@ -20,7 +20,7 @@ const CORNERS: readonly number[][] = [
   [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
   [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0],
 ];
-const TRI = [0, 1, 2, 0, 2, 3];
+export const TRI = [0, 1, 2, 0, 2, 3];
 const DX = [1, -1, 0, 0, 0, 0];
 const DY = [0, 0, 1, -1, 0, 0];
 const DZ = [0, 0, 0, 0, 1, -1];

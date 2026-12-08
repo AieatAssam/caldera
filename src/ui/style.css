@@ -1,0 +1,354 @@
+/* Field-instrument HUD: near-black slate panels, hairline borders, one amber accent (hazards, active tools),
+   cyan for safety and evacuation. No gradients, shadows, rounded pills or emoji. */
+:root {
+  --panel: #0c1117;
+  --line: #242d39;
+  --ink: #d4dbe4;
+  --dim: #7b8694;
+  --amber: #f2a93b;
+  --cyan: #5fd6e4;
+  --track: #1a222c;
+  --fill: #9fb0c2;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0b0f15;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#game {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+#ui {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+#ui button,
+#ui .top,
+#ui .rail,
+#ui .orders,
+#ui .phase-bar,
+#ui .end {
+  pointer-events: auto;
+}
+
+.panel-box,
+.top,
+.rail,
+.orders,
+.end {
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.lbl {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: #121922;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: #3a4656;
+}
+
+button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Top bar */
+.top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 14px;
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+
+.stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+/* Tool rail */
+.rail {
+  position: absolute;
+  left: 12px;
+  top: 50px;
+  width: 152px;
+  padding: 8px;
+}
+
+.rail-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rail-tools button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+}
+
+.rail-tools button:hover:not(:disabled) {
+  background: #121922;
+  border-color: var(--line);
+}
+
+.rail-tools button[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.key {
+  width: 12px;
+  color: var(--dim);
+  text-align: center;
+}
+
+.note {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  color: var(--amber);
+  font-size: 11px;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.step-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.step-ctl button {
+  width: 22px;
+  padding: 2px 0;
+  text-align: center;
+}
+
+.step-ctl .num {
+  min-width: 18px;
+  text-align: center;
+}
+
+/* Order list */
+.orders {
+  position: absolute;
+  right: 12px;
+  top: 50px;
+  width: 264px;
+  max-height: calc(100% - 140px);
+  overflow-y: auto;
+  padding: 8px 10px;
+  box-sizing: border-box;
+}
+
+.orders h2 {
+  margin: 0 0 4px;
+  font-weight: 400;
+}
+
+.orders ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.orders li {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+
+.orders li.empty {
+  color: var(--dim);
+  border-top: 0;
+}
+
+.row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row-head .kind {
+  flex: 1;
+}
+
+.row-head .cancel {
+  padding: 1px 6px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.row-head .prio {
+  min-width: 12px;
+  text-align: center;
+}
+
+progress.bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 6px;
+  appearance: none;
+  border: 0;
+  background: var(--track);
+}
+
+progress.bar::-webkit-progress-bar {
+  background: var(--track);
+}
+
+progress.bar::-webkit-progress-value {
+  background: var(--fill);
+}
+
+progress.bar::-moz-progress-bar {
+  background: var(--fill);
+}
+
+.flash {
+  min-height: 1.4em;
+  margin: 6px 0 0;
+  color: var(--amber);
+}
+
+/* Hint and phase control */
+.hint {
+  position: absolute;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  color: var(--dim);
+}
+
+.phase-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  padding: 6px;
+  white-space: nowrap;
+}
+
+.phase-bar .group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.phase-bar button[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+/* End screen */
+.end {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 340px;
+  padding: 18px 20px;
+  box-sizing: border-box;
+}
+
+.end h1 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  color: var(--amber);
+}
+
+.end[data-result="saved"] h1 {
+  color: var(--cyan);
+}
+
+.end table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.end th,
+.end td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 400;
+}
+
+.end td {
+  text-align: right;
+}
+
+.end-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}

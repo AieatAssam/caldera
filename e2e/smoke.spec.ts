@@ -24,7 +24,7 @@ test('island renders with WebGL2 and is not blank', async ({ page }) => {
   });
   page.on('pageerror', (err) => errors.push(err.message));
 
-  await page.goto('/?renderer=webgl2&seed=1');
+  await page.goto('/?renderer=webgl2&seed=1&phase=eruption');
   await page.waitForFunction(
     () => {
       const c = (window as unknown as { __caldera?: Debug }).__caldera;
@@ -87,7 +87,7 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
   page.on('pageerror', (err) => errors.push(err.message));
 
   const capture = async (query: string, path: string): Promise<void> => {
-    await page.goto(`/?renderer=webgl2&seed=1&stopAt=${STOP_TICK}${query}`);
+    await page.goto(`/?renderer=webgl2&seed=1&phase=eruption&stopAt=${STOP_TICK}${query}`);
     await page.waitForFunction(
       (tick: number) => {
         const c = (window as unknown as { __caldera?: Debug }).__caldera;
@@ -120,7 +120,8 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
         const r = px[i];
         const g = px[i + 1];
         const b = px[i + 2];
-        if (r > 120 && r > g + 30 && g > b) warm++;
+        // Warm against cool: fx glow turns orange lava yellow-white, which an orange-only test misses.
+        if (r > 120 && r > b + 60) warm++;
       }
       return warm;
     }, dataUrl);
@@ -138,7 +139,7 @@ const SETTLE_TICK = 200;
 
 // Loads a page, waits for the frozen world to settle for 30 more frames, and returns the backend that rendered.
 async function capture(page: Page, query: string, path: string): Promise<string> {
-  await page.goto(`/?${query}&seed=1&stopAt=${SETTLE_TICK}`);
+  await page.goto(`/?${query}&seed=1&phase=eruption&stopAt=${SETTLE_TICK}`);
   await page.waitForFunction(
     (tick: number) => {
       const c = (window as unknown as { __caldera?: Debug }).__caldera;
@@ -254,7 +255,7 @@ test('falls back to WebGL2 when WebGPU is missing', async ({ page }) => {
   });
   page.on('pageerror', (err) => errors.push(err.message));
 
-  await page.goto('/?seed=1');
+  await page.goto('/?seed=1&phase=eruption');
   await page.waitForFunction(
     () => {
       const c = (window as unknown as { __caldera?: Debug }).__caldera;

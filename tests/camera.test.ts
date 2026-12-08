@@ -1,12 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Camera } from '../src/render/camera';
-
-// Column-major 4x4 times vec4 (w assumed 1 for orthographic).
-function project(m: Float32Array, p: number[]): number[] {
-  const out = [0, 0, 0];
-  for (let r = 0; r < 3; r++) out[r] = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
-  return out;
-}
+import { Camera, project } from '../src/render/camera';
 
 describe('Camera', () => {
   it('projects the target to NDC (0,0)', () => {
@@ -62,5 +55,42 @@ describe('Camera', () => {
     c.pan(0.1, -0.05);
     expect(c.target[1]).toBe(y0);
     expect(c.target[0] !== x0 || c.target[2] !== z0).toBe(true);
+  });
+});
+
+describe('Camera picking ray', () => {
+  it('the centre ray passes through the target', () => {
+    const c = new Camera();
+    const { origin, dir } = c.ray(0, 0, 1.5);
+    // The origin sits one eye distance behind the target, so stepping forward reaches it.
+    const p = origin.map((v, k) => v + dir[k] * 100);
+    p.forEach((v, k) => expect(v).toBeCloseTo(c.target[k], 6));
+  });
+
+  it('rays agree with viewProj: projecting a ray point returns the NDC it was cast from', () => {
+    const c = new Camera();
+    c.quarter = 3;
+    const aspect = 16 / 9;
+    const m = c.viewProj(aspect);
+    for (const [nx, ny] of [[-0.8, 0.6], [0.3, -0.9], [0.99, 0.99]]) {
+      const { origin, dir } = c.ray(nx, ny, aspect);
+      const q = project(m, origin.map((v, k) => v + dir[k] * 7) as [number, number, number]);
+      expect(q[0]).toBeCloseTo(nx, 6);
+      expect(q[1]).toBeCloseTo(ny, 6);
+    }
+  });
+
+  it('fitHeight makes the points span the given fraction of the view height', () => {
+    const c = new Camera();
+    const pts: [number, number, number][] = [
+      [20, 0, 20],
+      [44, 0, 20],
+      [20, 12, 44],
+      [44, 12, 44],
+    ];
+    c.fitHeight(pts, 0.8);
+    const m = c.viewProj(1);
+    const ys = pts.map((p) => project(m, p)[1]);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(1.6, 6);
   });
 });
