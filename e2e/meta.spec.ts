@@ -155,6 +155,8 @@ test('a campaign win pays out once, banks it, and unlocks level 2', async ({ pag
   expect(await page.evaluate(() => window.__caldera.bank)).toBe(earned);
   await expect(page.locator('#end-earned')).toHaveText(`Earned ${earned} · bank ${earned}`);
   await expect(page.locator('#end-par')).toContainText(/under par by|over par by|at par/);
+  // The counter is shown only on a lost level.
+  await expect(page.locator('#end-counter')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Next level', exact: true })).toBeVisible();
   await page.screenshot({ path: `${SHOT}/m6-win.png` });
 

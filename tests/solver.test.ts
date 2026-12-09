@@ -115,7 +115,8 @@ describe('validated level list', () => {
           `mean casualties ${(dead / SEEDS_CHECKED).toFixed(2)}\n`,
       );
     },
-    480_000,
+    // ~5.5 min locally (budget 8); GitHub's runners take about twice as long.
+    1_500_000,
   );
 });
 

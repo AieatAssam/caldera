@@ -7,6 +7,9 @@ import { solve } from '../src/game/solver';
 describe('tutorial steps', () => {
   it('has five steps with text and a predicate', () => {
     expect(tutorialSteps).toHaveLength(5);
+    // The berm advice matches the lava counter: height 2, about 3 columns out, on the volcano side.
+    expect(tutorialSteps[1].text).toContain('HEIGHT to 2');
+    expect(tutorialSteps[1].text).toContain('facing the volcano');
     for (const s of tutorialSteps) {
       expect(s.text.length).toBeGreaterThan(20);
       expect(typeof s.done).toBe('function');

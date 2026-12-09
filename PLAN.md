@@ -20,10 +20,10 @@ Orders (trench, berm, dam, charge, evacuate, road), pathfinding, hauling, labour
 ## M4 machinery — done
 Excavator, bulldozer, drill rig, pumps/pipes, dynamite; fuel, hire, drivable access.
 
-## M5 procgen + solver + validation — done (60 validated levels; 50-seed solver test ~210 s; lava hazard only so far, variants re-validated in M7)
+## M5 procgen + solver + validation — done (128x56x128 world; 60-level validated campaign; first 50 re-proved in tests)
 Seed -> island; no-intervention loses; solver saves within B; 50-seed solver test.
 
-## M6 economy, score, unlocks — doing (economy, score, meta logic done; shop/level select/daily UI + loadout wiring todo)
-## M7 hazards, biomes, modifiers — doing (materials done; B1 mechanics doing; B2 solver/validation across variants todo; UI todo)
-## M8 polish, tutorial, perf, deploy — todo
+## M6 economy, score, unlocks — done (menu, campaign, daily, workshop, loadout, forecast, payout)
+## M7 hazards, biomes, modifiers — done (counters proven by solver; flood, ashfall, rain, night are pressure only: see DECISIONS)
+## M8 polish, tutorial, perf, deploy — done (houses, people, smooth terrain, night, tutorial, README, Pages deploy)
 GitHub repo + Pages via Actions: done early, https://aieatassam.github.io/caldera/ (CI runs typecheck, unit, e2e, then deploys).

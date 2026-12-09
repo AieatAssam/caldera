@@ -2,6 +2,7 @@ import { Mat } from '../sim/materials';
 import { Rng } from '../sim/rng';
 import type { World } from '../sim/world';
 import { VERTEX_BYTES } from './mesh';
+import { box, Geometry, IDENTITY } from './geometry';
 
 // Cosmetic voxel smoke. Reads the world only and draws from its own RNG, so the sim's stream and hash are untouched.
 // ponytail: uniform sampling of the whole grid; hot cells are sparse, so this is many cheap samples. Scan hot cells from the sim if this shows up in profiles.
@@ -134,5 +135,68 @@ export class Smoke {
         life: LIFE_MIN + this.rng.int(LIFE_SPAN),
       });
     }
+  }
+}
+
+// Cosmetic falling particles (rain streaks, ash flecks). They step by frame time, so they keep falling while the sim is
+// paused, and draw from a private RNG like Smoke.
+interface FallSpec {
+  count: number;
+  x0: number; // columns they fall within, inclusive
+  z0: number;
+  x1: number;
+  z1: number;
+  top: number; // height they fall from
+  speed: number; // units per second
+  drift: number; // sideways units per second
+  half: readonly [number, number, number]; // half extents of one particle: x, y, z
+  rgba: readonly number[];
+  seed: number;
+}
+
+export class Fall {
+  private readonly spec: FallSpec;
+  private readonly rng: Rng;
+  private readonly pos: Float64Array; // x, y, z per particle
+  private readonly geo = new Geometry();
+
+  constructor(spec: FallSpec) {
+    this.spec = spec;
+    this.rng = new Rng(spec.seed);
+    this.pos = new Float64Array(spec.count * 3);
+    for (let i = 0; i < spec.count; i++) {
+      this.respawn(i);
+      this.pos[i * 3 + 1] = this.rng.float() * spec.top;
+    }
+  }
+
+  private respawn(i: number): void {
+    const s = this.spec;
+    this.pos[i * 3] = s.x0 + this.rng.float() * (s.x1 - s.x0 + 1);
+    this.pos[i * 3 + 1] = s.top;
+    this.pos[i * 3 + 2] = s.z0 + this.rng.float() * (s.z1 - s.z0 + 1);
+  }
+
+  // Advances every particle by dtSec; those that reach the ground start again at the top.
+  update(dtSec: number): void {
+    const s = this.spec;
+    for (let i = 0; i < s.count; i++) {
+      this.pos[i * 3] += s.drift * dtSec * (this.rng.float() - 0.5) * 2;
+      this.pos[i * 3 + 2] += s.drift * dtSec * (this.rng.float() - 0.5) * 2;
+      this.pos[i * 3 + 1] -= s.speed * dtSec;
+      if (this.pos[i * 3 + 1] < 0) this.respawn(i);
+    }
+  }
+
+  vertices(): Uint8Array {
+    const { half, rgba } = this.spec;
+    this.geo.n = 0;
+    for (let i = 0; i < this.spec.count; i++) {
+      const x = this.pos[i * 3];
+      const y = this.pos[i * 3 + 1];
+      const z = this.pos[i * 3 + 2];
+      box(this.geo, [x - half[0], y - half[1], z - half[2]], [x + half[0], y + half[1], z + half[2]], IDENTITY, rgba);
+    }
+    return this.geo.bytes();
   }
 }

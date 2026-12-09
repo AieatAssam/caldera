@@ -2,7 +2,8 @@ import { Mat } from './sim/materials';
 import { generateLevel } from './game/procgen';
 import { Game, type GameOptions, type Phase } from './game/game';
 import { scoreOf } from './game/economy';
-import { LEVEL_COUNT, validatedLevel } from './game/levels';
+import { LEVELS, LEVEL_COUNT, validatedLevel } from './game/levels';
+import { ASH_RADIUS, RAIN_RADIUS } from './game/hazards';
 import { dailyIndex } from './game/meta';
 import { applyPlan, solve, type Plan } from './game/solver';
 import type { Level } from './game/level';
@@ -17,6 +18,7 @@ import {
   flowCubes,
   ghostCubes,
   machineBytes,
+  markerCubes,
   pickColumn,
   pipeCubes,
   previewCubes,
@@ -24,7 +26,7 @@ import {
   type Cube,
 } from './render/overlay';
 import { villagerBytes } from './render/people';
-import { Smoke } from './render/particles';
+import { Fall, Smoke } from './render/particles';
 import { createRenderer } from './render/renderer';
 import { Hud, SPEEDS, type Session, type Speed } from './ui/hud';
 import { Tools, type Column } from './ui/tools';
@@ -37,6 +39,9 @@ import { Coach } from './ui/coach';
 
 const TICK_MS = 1000 / 30;
 const MAX_STEPS_PER_FRAME = 8;
+// A quake shakes the camera target for SHAKE_MS, by up to SHAKE_AMP world units (none with reduced motion).
+const SHAKE_MS = 700;
+const SHAKE_AMP = 0.35;
 // The island fills this share of the free area (the viewport minus HUD panels): a 6 % margin each side.
 const FIT_SPAN = 0.88;
 // World units visible vertically in the opening close view: at 720 px a villager (1.54 units tall) is about 41 px.
@@ -77,6 +82,10 @@ interface CalderaDebug {
   readonly village: { readonly x: number; readonly z: number };
   readonly zoom: number; // visible height in world units; a smaller number is closer
   readonly vents: readonly Point[];
+  // Every campaign entry's options and counter (the plan that beats it, '' for a plain wall).
+  readonly campaign: readonly { readonly index: number; readonly hazards: readonly string[]; readonly modifiers: readonly string[]; readonly counter: string }[];
+  readonly labels: readonly string[]; // text of the survey labels currently shown
+  readonly shaking: boolean; // the camera is shaking from a quake
   readonly machineCells: () => Point[]; // columns of the living machines
   // The four land columns furthest in -x, +x, -z, +z: the extremes of the framed island.
   landExtremes(): Point[];
@@ -188,7 +197,8 @@ async function main(): Promise<void> {
   uiRoot.hidden = !playing;
   const mode =
     run?.kind === 'daily' ? 'DAILY' : run?.kind === 'campaign' ? `LEVEL ${run.index + 1}` : run?.kind === 'tutorial' ? 'TUTORIAL' : 'PRACTICE';
-  const hud = new Hud(uiRoot, { game, tools, session, caps, forecast, mode });
+  const counter = run?.kind === 'campaign' ? LEVELS[run.index].counter : null;
+  const hud = new Hud(uiRoot, { game, tools, session, caps, forecast, mode, counter });
   // The tutorial's coach panel is added after the HUD, which rebuilds the root's markup.
   const coach =
     run?.kind === 'tutorial' ? new Coach(appendElement(uiRoot, 'coach'), game, () => location.assign(location.pathname)) : null;
@@ -202,6 +212,42 @@ async function main(): Promise<void> {
     x: Math.round(game.buildings.reduce((s, b) => s + b.def.x + b.def.w / 2, 0) / game.buildings.length),
     z: Math.round(game.buildings.reduce((s, b) => s + b.def.z + b.def.d / 2, 0) / game.buildings.length),
   };
+  // Weather that is drawn, not simulated: rain streaks in preparation and eruption, ash flecks in the eruption.
+  const rain = level.modifiers?.includes('rain')
+    ? new Fall({
+        count: 320,
+        x0: village.x - RAIN_RADIUS,
+        z0: village.z - RAIN_RADIUS,
+        x1: village.x + RAIN_RADIUS,
+        z1: village.z + RAIN_RADIUS,
+        top: 24,
+        speed: 26,
+        drift: 0.6,
+        half: [0.02, 0.4, 0.02],
+        rgba: [170, 190, 210, 190],
+        seed: 0x7a1e,
+      })
+    : null;
+  const ash = level.hazards?.includes('ashfall')
+    ? new Fall({
+        count: 260,
+        x0: Math.max(0, level.vents[0].x - ASH_RADIUS),
+        z0: Math.max(0, level.vents[0].z - ASH_RADIUS),
+        x1: Math.min(W - 1, level.vents[0].x + ASH_RADIUS),
+        z1: Math.min(world.d - 1, level.vents[0].z + ASH_RADIUS),
+        top: 18,
+        speed: 1.6,
+        drift: 0.8,
+        half: [0.05, 0.05, 0.05],
+        rgba: [190, 190, 186, 230],
+        seed: 0xa511,
+      })
+    : null;
+  const quakeTick = level.quakeTick;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let shakeUntil = 0;
+  let shaken = false;
+
   // Start facing the quarter from which the villagers stand in front of their houses rather than behind them.
   camera.quarter = visibleQuarter(game);
   // Fits the island into the part of the viewport the HUD leaves free. Re-run on F.
@@ -228,6 +274,16 @@ async function main(): Promise<void> {
     camera.zoom = FOCUS_ZOOM;
   };
 
+  // Survey labels for the vents and the fumarole, placed over their columns each frame.
+  const labelRoot = appendElement(uiRoot, 'map-labels');
+  const mapLabels = mapLabelsOf(level).map((m) => {
+    const el = document.createElement('div');
+    el.className = 'map-label';
+    el.textContent = m.text;
+    labelRoot.append(el);
+    return { ...m, el };
+  });
+
   let frames = 0;
   let acc = 0;
   let last = performance.now();
@@ -248,6 +304,13 @@ async function main(): Promise<void> {
       return [...store.current.unlocked];
     },
     level: run?.kind === 'campaign' || run?.kind === 'daily' ? run.index : null,
+    campaign: LEVELS.map((e, index) => ({ index, hazards: [...e.hazards], modifiers: [...e.modifiers], counter: e.counter })),
+    get labels() {
+      return mapLabels.filter((m) => !m.el.hidden).map((m) => m.text);
+    },
+    get shaking() {
+      return performance.now() < shakeUntil;
+    },
     isDaily: run?.kind === 'daily',
     get forecastCount() {
       return forecast.count;
@@ -339,7 +402,7 @@ async function main(): Promise<void> {
     const key = `${session.elevation}${session.flow}${forecast.revision}`;
     if (key !== overlayKey) {
       overlayKey = key;
-      const cubes: Cube[] = [];
+      const cubes: Cube[] = [...markerCubes(level, terrain)];
       if (session.elevation) cubes.push(...elevationCubes(terrain));
       if (session.flow) cubes.push(...flowCubes(level, terrain));
       cubes.push(...forecast.cubes());
@@ -408,16 +471,32 @@ async function main(): Promise<void> {
       }
       acc = Math.min(acc, 2 * TICK_MS); // drop backlog beyond two ticks instead of spiralling
     }
+    if (quakeTick !== undefined && !shaken && game.phase === 'eruption' && game.phaseTick >= quakeTick) {
+      shaken = true;
+      if (!reducedMotion) shakeUntil = now + SHAKE_MS;
+    }
     if (run && !settled && game.phase === 'over') {
       settled = true;
       hud.showEnd(settle(run, game, level, store));
       fitCamera();
     }
 
+    const weatherOn = game.phase === 'prepare' || game.phase === 'eruption';
+    const frameSec = Math.min(dt, 100) / 1000;
+    if (rain && weatherOn) rain.update(frameSec);
+    if (ash && game.phase === 'eruption') ash.update(frameSec);
+    for (const m of mapLabels) {
+      m.el.hidden = !playing || game.phase !== 'survey';
+      if (m.el.hidden) continue;
+      const [px, py] = screenOf(m.x, m.z);
+      m.el.style.left = `${px}px`;
+      m.el.style.top = `${py}px`;
+    }
+
     for (const r of mesher.update()) renderer.uploadRegion(r, mesher.meshes[r]);
     tools.sync();
     coach?.update();
-    renderer.setLighting({ fx, night, windowsLit: night || game.phase === 'eruption' });
+    renderer.setLighting({ fx, night, rain: rain !== null && weatherOn, windowsLit: night || game.phase === 'eruption' });
     const opaque: Cube[] = [...beaconCubes(level, terrain), ...pipeCubes(game)];
     renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque), machineBytes(game), villagerBytes(game, now / 1000)]));
 
@@ -428,9 +507,19 @@ async function main(): Promise<void> {
       if (tools.hover) translucent.push(...cursorCubes(terrain, tools.hover.x + tools.hover.z * W));
     }
     const overlays = game.phase === 'survey' ? surveyBytes() : NO_BYTES;
-    renderer.uploadParticles(concatBytes([smoke.vertices(), overlays, cubeBytes(translucent)]));
+    const falling: Uint8Array[] = [];
+    if (rain && weatherOn) falling.push(rain.vertices());
+    if (ash && game.phase === 'eruption') falling.push(ash.vertices());
+    renderer.uploadParticles(concatBytes([smoke.vertices(), overlays, cubeBytes(translucent), ...falling]));
 
+    // The quake's shake offsets the target for this draw only, so panning and the labels keep the true view.
+    const rest = camera.target;
+    if (now < shakeUntil) {
+      const k = ((shakeUntil - now) / SHAKE_MS) * SHAKE_AMP;
+      camera.target = [rest[0] + k * Math.sin(now * 0.08), rest[1] + k * Math.cos(now * 0.11), rest[2] + k * Math.sin(now * 0.13)];
+    }
     lastViewProj = camera.viewProj(aspect());
+    camera.target = rest;
     renderer.draw(lastViewProj, now / 1000);
     hud.update();
     frames++;
@@ -441,6 +530,13 @@ async function main(): Promise<void> {
 
 // The tutorial plays the first validated level.
 const TUTORIAL_LEVEL = 0;
+
+// Survey labels: the main vent, the second vent and the fumarole.
+function mapLabelsOf(level: Level): { x: number; z: number; text: string }[] {
+  const out = level.vents.map((v, i) => ({ x: v.x, z: v.z, text: i === 0 ? 'vent' : 'second vent' }));
+  if (level.fumarole) out.push({ x: level.fumarole.x, z: level.fumarole.z, text: 'fumarole' });
+  return out;
+}
 
 // An element appended to the HUD root, after the markup the HUD built.
 function appendElement(root: HTMLElement, className: string): HTMLElement {

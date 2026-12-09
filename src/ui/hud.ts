@@ -52,20 +52,36 @@ const HAZARD_NAME: Record<Hazard, string> = {
   gas: 'GAS',
 };
 const HAZARD_HINT: Record<Hazard, string> = {
-  lava: 'Lava creeps downhill from the vent and fills hollows. Berms and trenches wall it off.',
-  lahar: 'Mud pours down ash-covered slopes and glacier caps. Dams and berms hold it back.',
-  flood: 'A walled lake bursts into the valley. Trenches drain the water; dams keep it out.',
-  ashfall: 'Ash falls over the island and piles up on roofs. Evacuate before the roofs give way.',
-  wildfire: 'Burning bombs set wood and scrub alight. A Firebreak (cleared strip) stops the spread.',
-  gas: 'Heavy fumes pool in hollows and poison anyone standing in them. Keep villagers on high ground.',
+  lava: 'Lava: berm a wall 2 high about 3 columns out on the side facing the volcano.',
+  lahar: 'Lahar: the ice in the gully slumps to mud early in the eruption; build the wall one higher, or close it into a ring.',
+  flood: 'Flood: the reservoir bursts and water wells up near the houses on its side; walls will not stop it, keep budget slack.',
+  ashfall: 'Ashfall: ash piles on roofs and ground; keep slack.',
+  wildfire: 'Wildfire: dry grass rings the village; clear a firebreak ring 1-2 columns out from the houses, inside your lava wall.',
+  gas: 'Gas: a fumarole in the street opens before the eruption; evacuate early, before it vents.',
 };
 const MODIFIER_NAME: Record<Modifier, string> = { secondVent: 'SECOND VENT', quake: 'QUAKE', rain: 'RAIN', night: 'NIGHT' };
 const MODIFIER_HINT: Record<Modifier, string> = {
-  secondVent: 'A second vent opens on the far side of the crater.',
-  quake: 'A quake at a set time shakes loose rock and stumbles villagers.',
-  rain: 'Rain adds water through preparation and the eruption; trenches drain it.',
-  night: 'At night villagers walk slower, so warn them earlier.',
+  secondVent: 'Second vent: a fissure opens beside the village; wall that flank as well.',
+  quake: 'Quake: the quake cracks the wall nearest the volcano; build a second wall a few columns further out.',
+  rain: 'Rain: wet ground slows work; keep slack.',
+  night: 'Night: villagers walk slower; start earthworks early.',
 };
+// The lava wall every campaign counter is measured against, and the plain-words form of each counter tag (levels.json).
+const BASE_WALL = 'a wall 2 high about 3 columns out on the volcano side';
+const COUNTER_WORDS: Record<string, string> = {
+  firebreak: 'a firebreak ring 1-2 columns out from the houses',
+  'early evacuation': 'leaving before the fumarole vents',
+  'flank wall': 'a wall along the second vent flank',
+  'double wall': 'a second wall a few columns further out',
+  'high wall': 'the wall raised one higher',
+  'ring wall': 'the wall closed into a ring',
+};
+
+// The end-screen line for a lost campaign level: what the level's counter does, in words.
+function counterLine(counter: string): string {
+  const tags = counter === '' ? [] : counter.split(' + ');
+  return `What works here: ${[BASE_WALL, ...tags.map((t) => COUNTER_WORDS[t] ?? t)].join(', plus ')}.`;
+}
 
 // The level's biome, hazards and modifiers as one line of chips. A level with no variation metadata is jungle with lava.
 export function briefingChips(biome: Biome | undefined, hazards: readonly Hazard[] | undefined, modifiers: readonly Modifier[] | undefined): string[] {
@@ -219,6 +235,7 @@ const MARKUP = `
   </table>
   <p class="end-line num" id="end-earned"></p>
   <p class="end-line" id="end-par"></p>
+  <p class="end-line" id="end-counter" hidden></p>
   <p class="end-line" id="end-note"></p>
   <div class="end-actions">
     <button type="button" id="retry"></button>
@@ -249,6 +266,7 @@ export interface HudDeps {
   caps: Caps;
   forecast: ForecastView;
   mode: string; // top-bar label of the run: DAILY, LEVEL n or PRACTICE
+  counter: string | null; // the campaign level's counter ('' for a plain wall); null on other routes
 }
 
 // Par comparison in words: the solver's cost is the par; spending less is under par.
@@ -264,6 +282,7 @@ export class Hud {
   private readonly caps: Caps;
   private readonly forecast: ForecastView;
   private readonly mode: string;
+  private readonly counter: string | null;
   private readonly root: HTMLElement;
   private nextHref: string | null = null;
   private readonly toolButtons = new Map<string, HTMLButtonElement>();
@@ -281,6 +300,7 @@ export class Hud {
     this.caps = deps.caps;
     this.forecast = deps.forecast;
     this.mode = deps.mode;
+    this.counter = deps.counter;
     root.innerHTML = MARKUP;
     const { level } = deps.game;
     el(root, '#chips').textContent = briefingChips(level.biome, level.hazards, level.modifiers).join(' · ');
@@ -665,6 +685,10 @@ export class Hud {
     el(root, '#sc-total').textContent = String(score.total);
     el(root, '#end-earned').textContent = practice || tutorial ? '' : `Earned ${result.earned} · bank ${result.bank}`;
     el(root, '#end-par').textContent = result.par === null ? '' : parLine(game.spent, result.par);
+    const lost = !game.saved && result.mode === 'campaign' ? this.counter : null;
+    const counterEl = el(root, '#end-counter');
+    counterEl.hidden = lost === null;
+    counterEl.textContent = lost === null ? '' : counterLine(lost);
     const note = practice
       ? 'Practice run: nothing is banked.'
       : tutorial

@@ -1,7 +1,7 @@
 import { Mat } from '../sim/materials';
 import type { World } from '../sim/world';
 import type { Building } from '../game/game';
-import { COLOR, EMISSIVE, GRASS, isTranslucent } from './palette';
+import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
 import { CORNERS, Geometry } from './geometry';
 import { emitHouse } from './houses';
 
@@ -33,7 +33,7 @@ const FAN = [0, 2, 3, 1];
 // cluster shares one corner height, the mean of its tops, and a larger gap is a cut drawn as a vertical wall.
 const GROUND = new Uint8Array(256);
 const GAP = new Uint8Array(256);
-for (const m of [Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat.ICE, Mat.OBSIDIAN]) {
+for (const m of [Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat.ICE, Mat.OBSIDIAN, Mat.LAVA]) {
   GROUND[m] = 1;
   GAP[m] = 1;
 }
@@ -90,7 +90,8 @@ export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = 
       const i = col + y * layer;
       const m = n === 0 ? Mat.AIR : cells[i];
       mat[col] = m;
-      const jit = jitter(x, y, z);
+      // Ice is one smooth sheet: per-column tint would show as a diamond pattern on its bright surface.
+      const jit = m === Mat.ICE ? 1 : jitter(x, y, z);
       const grass = m === Mat.SOIL && (y + 1 >= w.h || LIQUID[cells[i + layer]] === 0);
       const c = COLOR[m];
       const t = grass ? GRASS : c;
@@ -194,7 +195,7 @@ export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = 
         }
         const o0 = (cols[a] * 5 + ks[a]) * 3;
         // A little colour variation per lattice corner keeps large slopes from reading as flat paint.
-        const grain = 0.5 + 0.5 * jitter(px, 0, pz);
+        const grain = mat[cols[a]] === Mat.ICE ? 1 : 0.5 + 0.5 * jitter(px, 0, pz);
         light(rgb, o0, nx, ny, nz, mix, 0, mix, 3, members, shade[cols[a] * 4 + ks[a]] * grain);
         for (let b = a + 1; b < n; b++) {
           if (corner[cols[b] * 4 + ks[b]] !== h) continue;
@@ -319,6 +320,7 @@ class Mesher {
   private readonly centre: Float32Array;
   private readonly rgb: Float32Array;
   private readonly cut: Float32Array;
+  private readonly mat: Uint8Array;
   private readonly buildings: readonly Building[];
   private readonly W: number;
   private readonly D: number;
@@ -338,6 +340,7 @@ class Mesher {
     this.centre = scene.centre;
     this.rgb = scene.rgb;
     this.cut = scene.cut;
+    this.mat = scene.mat;
     this.buildings = scene.buildings;
     this.W = w.w;
     this.D = w.d;
@@ -373,19 +376,21 @@ class Mesher {
     const h0 = corner[c4];
     if (g === 0 && h0 === 0 && corner[c4 + 1] === 0 && corner[c4 + 2] === 0 && corner[c4 + 3] === 0) return;
     const m = this.centre[col];
+    // Ground that is lava is a glowing sheet: its surface and walls carry the emissive value.
+    const e = EMISSIVE[this.mat[col]];
     if (h0 === m && corner[c4 + 1] === m && corner[c4 + 2] === m && corner[c4 + 3] === m) {
       for (let s = 0; s < 4; s++) this.fanVertex(col, x, z, FAN[s], s);
-      out.quadRgb(this.corners, 2, this.colours, 255, 0);
+      out.quadRgb(this.corners, 2, this.colours, 255, e);
     } else {
       this.fanVertex(col, x, z, CENTRE, 0);
       this.fanVertex(col, x, z, FAN[0], 1);
       this.fanVertex(col, x, z, FAN[1], 2);
       this.fanVertex(col, x, z, FAN[2], 3);
-      out.quadRgb(this.corners, 2, this.colours, 255, 0);
+      out.quadRgb(this.corners, 2, this.colours, 255, e);
       this.fanVertex(col, x, z, FAN[2], 1);
       this.fanVertex(col, x, z, FAN[3], 2);
       this.fanVertex(col, x, z, FAN[0], 3);
-      out.quadRgb(this.corners, 2, this.colours, 255, 0);
+      out.quadRgb(this.corners, 2, this.colours, 255, e);
     }
     const cut = this.cut;
     this.rgba[0] = cut[col * 3];
@@ -413,7 +418,7 @@ class Mesher {
         this.corners[v * 3 + 1] = h;
         this.corners[v * 3 + 2] = z + oz;
       }
-      if (open) out.quad(this.corners, f, this.rgba, 0);
+      if (open) out.quad(this.corners, f, this.rgba, e);
     }
   }
 
@@ -470,13 +475,15 @@ class Mesher {
           const trans = TRANSLUCENT[m] === 1;
           const out = trans ? translucentSink : opaqueSink;
           const jit = jitter(x, y, z);
-          const rgb = COLOR[m];
+          // Ground-level LEAF on soil or sand is dry grass: a straw slab DRY_GRASS_HEIGHT high.
+          const dry = m === Mat.LEAF && y === ground[col] && y > 0 && (cells[i - layer] === Mat.SOIL || cells[i - layer] === Mat.SAND);
+          const rgb = dry ? DRY_GRASS : COLOR[m];
           this.rgba[0] = rgb[0] * jit;
           this.rgba[1] = rgb[1] * jit;
           this.rgba[2] = rgb[2] * jit;
           this.rgba[3] = rgb[3];
           const above = y + 1 < H ? cells[i + layer] : Mat.AIR;
-          const liquidTop = LIQUID[m] === 1 && above === Mat.AIR ? LIQUID_TOP : 1;
+          const liquidTop = dry ? DRY_GRASS_HEIGHT : LIQUID[m] === 1 && above === Mat.AIR ? LIQUID_TOP : 1;
           for (let f = 0; f < 6; f++) {
             const cx = x + DX[f];
             const cy = y + DY[f];

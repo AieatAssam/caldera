@@ -225,6 +225,21 @@ export function beaconCubes(level: Level, t: Terrain): Cube[] {
   return [0, 1, 2].map((k) => ({ x: level.safe.x, y: y + k, z: level.safe.z, rgba: BEACON, emissive: 255 }));
 }
 
+// Survey markers: a short emissive column on the main vent and on the second vent (the same style), and a lower one on
+// the fumarole in the village street. Labels are drawn by the HUD over these columns.
+const VENT_MARK: Rgba = [255, 60, 40, 255];
+const FUMAROLE_MARK: Rgba = [150, 196, 52, 255];
+export function markerCubes(level: Level, t: Terrain): Cube[] {
+  const W = t.world.w;
+  const column = (x: number, z: number, rgba: Rgba, height: number): Cube[] => {
+    const y = t.top[x + z * W];
+    return Array.from({ length: height }, (_, k) => ({ x, y: y + k, z, rgba, emissive: 255 }));
+  };
+  const out = level.vents.flatMap((v) => column(v.x, v.z, VENT_MARK, 3));
+  if (level.fumarole) out.push(...column(level.fumarole.x, level.fumarole.z, FUMAROLE_MARK, 2));
+  return out;
+}
+
 // Translucent tint on every land column, banded by height.
 export function elevationCubes(t: Terrain): Cube[] {
   const W = t.world.w;

@@ -18,7 +18,7 @@ export const tutorialSteps: readonly TutorialStep[] = [
     done: (g) => g.phase !== 'survey',
   },
   {
-    text: 'Order a berm: pick Berm (key 3) and drag a wall between the vent and the village.',
+    text: 'Order a berm: pick Berm (key 3), raise HEIGHT to 2 with +, and drag a wall about 3 columns out from the houses, on the side facing the volcano.',
     done: (g) => bermOrders(g).length > 0,
   },
   {

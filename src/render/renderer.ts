@@ -3,10 +3,12 @@ import { createWebGL2Renderer } from './webgl2';
 import { createWebGPURenderer } from './webgpu';
 
 // Per-frame lighting: fx adds glow, heat haze and vignette (off draws the plain scene); night dims and cools the sun
-// and sky and strengthens the glow; windowsLit makes house windows emissive (night and eruption) instead of dark glass.
+// and sky and strengthens the glow; rain dims and cools it a little less; windowsLit makes house windows emissive
+// (night and eruption) instead of dark glass.
 export interface Lighting {
   readonly fx: boolean;
   readonly night: boolean;
+  readonly rain: boolean;
   readonly windowsLit: boolean;
 }
 

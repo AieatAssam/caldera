@@ -11,6 +11,10 @@ export interface Debug {
   level: number | null; // campaign or daily level index
   isDaily: boolean;
   forecastCount: number; // columns the Forecast overlay marks; 0 while off
+  // Every campaign entry: the options it is generated with and its counter ('' for a plain wall).
+  campaign: { index: number; hazards: string[]; modifiers: string[]; counter: string }[];
+  labels: string[]; // text of the survey labels shown now
+  shaking: boolean; // the camera is shaking from a quake
 }
 
 declare global {

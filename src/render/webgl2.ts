@@ -41,6 +41,7 @@ in float vDerived;
 in float vWindow;
 uniform float uTime;
 uniform float uNight;
+uniform float uRain;
 uniform float uWindowsLit;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
@@ -51,7 +52,7 @@ void main() {
   float up = vDerived > 0.5 || n.y > 0.0 ? 1.0 : 0.45;
   float light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
   // Night: a dim, cool sun and sky. Emissive surfaces keep their colour and get a little more gain.
-  vec3 tint = mix(vec3(1.0), vec3(0.4, 0.48, 0.66), uNight);
+  vec3 tint = mix(vec3(1.0), vec3(0.4, 0.48, 0.66), uNight) * mix(vec3(1.0), vec3(0.78, 0.82, 0.9), uRain);
   vec3 base = vColor.rgb;
   float emissive = vEmissive;
   if (vWindow > 0.5) {
@@ -210,6 +211,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const uViewProj = gl.getUniformLocation(program, 'uViewProj');
   const uTime = gl.getUniformLocation(program, 'uTime');
   const uNight = gl.getUniformLocation(program, 'uNight');
+  const uRain = gl.getUniformLocation(program, 'uRain');
   const uWindowsLit = gl.getUniformLocation(program, 'uWindowsLit');
   const aPos = gl.getAttribLocation(program, 'aPos');
   const aNormal = gl.getAttribLocation(program, 'aNormal');
@@ -271,7 +273,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const BOTH = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
   const LIT_ONLY = [gl.COLOR_ATTACHMENT0];
 
-  let lighting: Lighting = { fx: true, night: false, windowsLit: false };
+  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
   let targets: Targets | null = null;
 
   const clearScene = (fx: boolean): void => {
@@ -349,6 +351,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
       gl.uniformMatrix4fv(uViewProj, false, viewProj);
       gl.uniform1f(uTime, timeSec);
       gl.uniform1f(uNight, lighting.night ? 1 : 0);
+      gl.uniform1f(uRain, lighting.rain ? 1 : 0);
       gl.uniform1f(uWindowsLit, lighting.windowsLit ? 1 : 0);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);

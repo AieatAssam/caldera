@@ -19,11 +19,14 @@ export const COLOR: readonly [number, number, number, number][] = [
   [34, 92, 36, 255], // LEAF
   [66, 46, 30, 255], // MUD
   [214, 236, 248, 235], // ICE
-  [196, 190, 60, 45], // FUMES
+  [150, 196, 52, 110], // FUMES
 ];
 
 // Top face of exposed SOIL (see mesh.ts).
 export const GRASS: readonly [number, number, number] = [96, 140, 64];
+// LEAF lying on the ground (a wildfire level's dry grass): a thin straw-coloured slab, not a dark canopy cube.
+export const DRY_GRASS: readonly [number, number, number, number] = [190, 160, 74, 255];
+export const DRY_GRASS_HEIGHT = 0.3;
 
 export const EMISSIVE: readonly number[] = COLOR.map((_, m) =>
   m === Mat.LAVA || m === Mat.FIRE ? 255 : 0,

@@ -11,6 +11,10 @@ struct Scene {
   aspect: f32,
   night: f32,
   windowsLit: f32,
+  rain: f32,
+  pad0: f32,
+  pad1: f32,
+  pad2: f32,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var samp: sampler;
@@ -63,7 +67,7 @@ fn lit(v: VsOut) -> vec4f {
   let n = select(v.normal, derived, v.derived > 0.5);
   let up = select(0.45, 1.0, v.derived > 0.5 || n.y > 0.0);
   let light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
-  let tint = mix(vec3f(1.0), vec3f(0.4, 0.48, 0.66), scene.night);
+  let tint = mix(vec3f(1.0), vec3f(0.4, 0.48, 0.66), scene.night) * mix(vec3f(1.0), vec3f(0.78, 0.82, 0.9), scene.rain);
   var base = v.color.rgb;
   if (v.window > 0.5) {
     base = mix(vec3f(0.13, 0.16, 0.22), base, scene.windowsLit);
@@ -138,7 +142,7 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
 const SAMPLES = 4;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth24plus';
 const SCENE_FORMAT: GPUTextureFormat = 'rgba8unorm';
-const UNIFORM_FLOATS = 20; // mat4 viewProj, time, aspect, night, windowsLit
+const UNIFORM_FLOATS = 24; // mat4 viewProj, time, aspect, night, windowsLit, rain, 3 pad (a 16-byte multiple)
 const NIGHT_SKY: GPUColor = { r: 0x08 / 255, g: 0x0b / 255, b: 0x16 / 255, a: 1 };
 const SKY: GPUColor = { r: 0x1b / 255, g: 0x23 / 255, b: 0x30 / 255, a: 1 };
 const ALPHA: GPUBlendComponent = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' };
@@ -300,7 +304,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
   const regions = new Map<number, RegionBuffers>();
   const chunks = dynamicBuffer();
   const particles = dynamicBuffer();
-  let lighting: Lighting = { fx: true, night: false, windowsLit: false };
+  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
   let targets: Targets | null = null;
 
   const drawStatic = (pass: GPURenderPassEncoder, b: VertexBuffer | null): void => {
@@ -380,6 +384,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
       uniforms[17] = canvas.width / canvas.height;
       uniforms[18] = lighting.night ? 1 : 0;
       uniforms[19] = lighting.windowsLit ? 1 : 0;
+      uniforms[20] = lighting.rain ? 1 : 0;
       device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
       const t = targets;

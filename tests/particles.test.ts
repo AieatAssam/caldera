@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
-import { Smoke, puffColour } from '../src/render/particles';
+import { Fall, Smoke, puffColour } from '../src/render/particles';
 import { VERTEX_BYTES } from '../src/render/mesh';
 
 // Ground of rock at y=0, a lava pool one cell deep on y=1 (8x8 in the middle), air elsewhere.
@@ -114,3 +114,27 @@ describe('Smoke', () => {
     }
   });
 });
+
+describe('Fall', () => {
+  const spec = { count: 40, x0: 0, z0: 0, x1: 9, z1: 9, top: 20, speed: 10, drift: 0.5, half: [0.1, 0.4, 0.1] as const, rgba: [1, 2, 3, 4], seed: 7 };
+  const BYTES = spec.count * 36 * VERTEX_BYTES;
+
+  it('draws one box per particle and moves with frame time, not with sim ticks', () => {
+    const f = new Fall(spec);
+    const before = f.vertices();
+    expect(before.length).toBe(BYTES);
+    f.update(0.5);
+    expect(f.vertices()).not.toEqual(before);
+  });
+
+  it('is deterministic for a seed and keeps its count when particles reach the ground', () => {
+    const a = new Fall(spec);
+    const b = new Fall(spec);
+    a.update(0.3);
+    b.update(0.3);
+    expect(a.vertices()).toEqual(b.vertices());
+    a.update(100);
+    expect(a.vertices().length).toBe(BYTES);
+  });
+});
+

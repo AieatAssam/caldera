@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
-import { COLOR, GRASS } from '../src/render/palette';
+import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, GRASS } from '../src/render/palette';
 import { VERTEX_BYTES, meshChunks, meshRegion, sceneOf, WorldMesher } from '../src/render/mesh';
 import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
@@ -243,6 +243,39 @@ describe('grass on exposed soil', () => {
     expect(soilTop.length).toBe(6);
     expect(soilTop.every((v) => inRange(v, COLOR[Mat.SOIL]))).toBe(true);
     expect(verts(m.translucent).some((v) => inRange(v, GRASS))).toBe(false);
+  });
+});
+
+describe('hazard surfaces', () => {
+  it('LEAF lying on soil is a straw slab DRY_GRASS_HEIGHT high; LEAF in the air is a full canopy cube', () => {
+    const grass = new World(16, 16, 16, 1);
+    grass.set(5, 0, 5, Mat.SOIL);
+    grass.set(5, 1, 5, Mat.LEAF);
+    const slab = exact(meshRegion(grass, 0, 0, 0).opaque).filter((v) => v.x >= 5 && v.x <= 6 && v.z >= 5 && v.z <= 6 && v.y > 1);
+    expect(slab.length).toBeGreaterThan(0);
+    expect(Math.max(...slab.map((v) => v.y))).toBeCloseTo(1 + DRY_GRASS_HEIGHT, 1);
+    const top = slab.filter((v) => v.n === 2);
+    expect(top.length).toBe(6);
+    // Colour jitter keeps each channel within 90..100 % of the palette value.
+    const near = (v: V): boolean => [v.r, v.g, v.b].every((c, k) => c <= DRY_GRASS[k] && c >= Math.floor(DRY_GRASS[k] * 0.9));
+    expect(top.every(near)).toBe(true);
+
+    const canopy = new World(16, 16, 16, 1);
+    canopy.set(5, 3, 5, Mat.LEAF);
+    const cube = exact(meshRegion(canopy, 0, 0, 0).opaque);
+    expect(Math.max(...cube.map((v) => v.y))).toBeCloseTo(4, 2);
+  });
+
+  it('LAVA on ground is a glowing surface that shares its corners with the ground around it', () => {
+    const w = new World(16, 16, 16, 1);
+    for (let x = 4; x <= 6; x++) for (let z = 4; z <= 6; z++) w.set(x, 0, z, Mat.SOIL);
+    w.set(5, 1, 5, Mat.LAVA);
+    const vs = exact(meshRegion(w, 0, 0, 0).opaque).filter((v) => v.e === 255);
+    expect(vs.length).toBeGreaterThan(0);
+    // The lava column's centre sits at its top; its corners are averaged with the lower soil beside it, so the sheet
+    // slopes into the ground instead of standing as a flat-topped cube.
+    expect(Math.max(...vs.map((v) => v.y))).toBeCloseTo(2, 2);
+    expect(Math.min(...vs.map((v) => v.y))).toBeLessThan(1.99);
   });
 });
 

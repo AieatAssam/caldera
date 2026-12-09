@@ -1,0 +1,127 @@
+# CALDERA
+
+A voxel disaster-engineering game. A volcano wakes above a village on an island. You have one preparation phase to
+dig, wall and route the island's ground, and the eruption plays out on the terrain you left. You win by keeping the
+village standing and its people alive.
+
+Live build: https://aieatassam.github.io/caldera/
+
+## How to play
+
+A level runs through four phases:
+
+1. **Survey.** The island is shown with the vent (red marker), the village and the safe point. Place orders or open the
+   Elevation and Flow overlays. The briefing chips at the top name the biome, hazards and modifiers, and the hint strip
+   says what each one calls for.
+2. **Preparation.** Villagers carry out your orders. Speed is 1x, 2x or 4x, or pause. Trigger the eruption early if you
+   are ready.
+3. **Eruption.** Lava, bombs, ash and hazards play out in real time at 1x. Only emergency orders (Charge, Evacuate) can
+   be placed; orders placed earlier keep being worked.
+4. **Over.** The end screen shows whether the village was saved, the score and the par comparison. A lost campaign
+   level also says what works there.
+
+### Orders
+
+Each order tool is one drag (or one press for Charge and Evacuate):
+
+- **Trench** digs a channel; **Berm** raises a wall (HEIGHT 1-6); **Dam** holds water back; **Road** makes ground
+  drivable for machines; **Firebreak** clears vegetation so fire cannot cross; **Pump** draws water from a pipe run.
+- **Charge** places explosives (RADIUS, and DEPTH for a drilled charge).
+- **Evacuate** walks everyone to the safe point. It is allowed in any phase before the eruption ends.
+
+Every order has a priority (1-5). Villagers take the highest-priority open work first. Wages are charged from the level
+budget as each dig or placement starts, so an unlimited budget (practice) costs nothing.
+
+### Machines
+
+Machines are unlocked in the Workshop with banked score, then hired per level from the Plant panel during survey or
+preparation. Each burns fuel on active ticks only, and needs drivable access (a road or level ground).
+
+- **Excavator** digs. **Bulldozer** fills. **Drill rig** sets buried charges. **Pump** moves water along a laid pipe.
+
+### Hazards and their counters
+
+Each campaign level names the measure that beats it (the solver's proven plan). It is not shown before play; a lost level
+reveals it on the end screen.
+
+| Hazard | What it does | What works |
+|---|---|---|
+| Lava | Creeps downhill from the vent | A berm 2 high about 3 columns out, on the volcano side |
+| Wildfire | Dry grass around the village burns | A firebreak ring 1-2 columns out from the houses, inside the lava wall |
+| Gas | A fumarole opens in the street before the eruption | Evacuate early, before it vents |
+| Lahar | Ice in the gully slumps to mud early in the eruption | One wall higher, or the wall closed into a ring |
+| Flood | The reservoir bursts and water wells up by the houses | Walls will not stop it; keep budget slack |
+| Ashfall | Ash piles on roofs and ground | Keep budget slack |
+
+| Modifier | What it does | What works |
+|---|---|---|
+| Second vent | A fissure opens beside the village | A wall along that flank too |
+| Quake | Cracks the wall nearest the volcano, shakes the camera | A second wall a few columns further out |
+| Rain | Wets the ground and slows work | Keep budget slack |
+| Night | Villagers walk slower | Start earthworks early |
+
+### Campaign, daily and practice
+
+- **Campaign** is 60 validated levels in order. Each one is solvable with the starting loadout; the first is unlocked on a
+  fresh profile. Score improvements over a level's previous best are banked (no farming).
+- **Daily** is one level chosen by the date; the same level for everyone that day.
+- **Practice** plays a raw generated seed with any options, and banks nothing.
+- **Tutorial** walks through one level with a coach panel. It banks nothing.
+
+## Controls
+
+- **Mouse:** click or drag on the island with the active order tool. With Pan selected, drag to move the camera.
+- **Wheel:** zoom. **Q / E:** rotate the view. **F:** fit the whole island to the free area.
+- **1-9:** select tools by the number shown in the rail. **Escape:** cancel a drag.
+- **Space:** pause or resume preparation and eruption.
+- **Evacuate:** press once, then again within 3 s to confirm.
+
+## URL parameters
+
+Parameters are read from the query string. Game screens are chosen by URL; no parameters is the title menu.
+
+| Parameter | Effect |
+|---|---|
+| `level=N` | Campaign level N (0-based index into the list). Not gated by unlocks. |
+| `daily=YYYY-MM-DD` | The daily level for that date. |
+| `seed=N` | Practice level from a raw seed. Combines with `biome=`, `hazards=a,b` and `modifiers=a,b`. |
+| `biome=` | With `seed`: jungle, glacier, desert or farmland. |
+| `hazards=` | With `seed`: comma list of lava, lahar, flood, ashfall, wildfire, gas. |
+| `modifiers=` | With `seed`: comma list of secondVent, quake, rain, night. |
+| `tutorial=1` | The tutorial. |
+| `renderer=` | `webgl2` or `webgpu`; default is WebGPU where available, else WebGL2. |
+| `fx=0` | Turns off the glow, heat haze and vignette pass. |
+| `speed=` | Starting preparation speed: 1, 2 or 4. |
+| `zoom=N` | Visible height of the view in world units (smaller is closer). |
+| `look=` | `village`, or `x,y,z` to set the camera target. |
+| `stopAt=N` | Freezes the sim at tick N while still rendering (screenshots). |
+| `phase=eruption` | With `seed`: starts the eruption at once. |
+| `autoplan=1` | With `level` or `tutorial`: plays the solver's plan. A test and demo hook. |
+
+`?biome`, `?hazards` and `?modifiers` have no effect on campaign or daily levels, which are fixed by `levels.json`.
+
+## Commands
+
+- `npm run dev`: Vite dev server.
+- `npm run build`: typecheck and production build into `dist/`.
+- `npm test`: unit and integration tests (vitest). The 50-seed solver test takes several minutes.
+- `npm run e2e`: browser tests (Playwright, software WebGL2). `REQUIRE_WEBGPU=1 npx playwright test --project=webgpu-gpu`
+  runs the WebGPU checks on a machine with a real GPU.
+- `npm run levels`: re-solves and validates the seeds, rewriting `src/game/levels.json`. Takes more than ten minutes.
+
+## Architecture
+
+- **`src/sim`**: the cellular world. Materials (`materials.ts`), per-cell reactions (`reactions.ts`), structural support
+  and falling chunks (`structural.ts`), the tick (`sim.ts`), the world grid and a state hash (`world.ts`, `rng.ts`).
+  Deterministic: one seeded RNG, no wall-clock reads.
+- **`src/game`**: the headless game over the sim. Procedural levels (`procgen.ts`), the terrain columns (`terrain.ts`),
+  orders and labour (`orders.ts`, `path.ts`), machines (`machines.ts`), hazards (`hazards.ts`), the solver and validation
+  (`solver.ts`, `validate.ts`), the validated campaign list (`levels.ts`, `levels.json`), economy, meta progression and
+  the tutorial steps. Nothing here touches the DOM.
+- **`src/render`**: the isometric view. A CPU mesher (`mesh.ts`) turns cells into 16-voxel regions; WebGPU and WebGL2
+  backends (`webgpu.ts`, `webgl2.ts`) draw them behind one interface (`renderer.ts`). Cosmetic overlays (`overlay.ts`),
+  villagers (`people.ts`), smoke, rain and ash (`particles.ts`), houses (`houses.ts`) and the camera (`camera.ts`).
+- **`src/ui`**: a plain DOM HUD over the canvas (`hud.ts`, `style.css`), order tools and gestures (`tools.ts`), the title
+  menu, workshop and campaign list (`menu.ts`, `shop.ts`), the tutorial coach, URL routing (`route.ts`), and profile
+  storage (`progress.ts`).
+- **`src/main.ts`**: wires the game, renderer and HUD together and runs the frame loop.
