@@ -9,6 +9,14 @@ import { ORDER_TOOLS, PARAM_LABEL, TOOLS, TOOL_PARAMS, toolAllowed, type Readout
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
 
+function isSpeed(n: number): n is Speed {
+  return SPEEDS.some((s) => s === n);
+}
+
+function isMachineKind(v: string | undefined): v is MachineKind {
+  return v !== undefined && Object.hasOwn(MACHINES, v);
+}
+
 // UI state the HUD and the frame loop share.
 export interface Session {
   speed: Speed;
@@ -246,7 +254,8 @@ export class Hud {
     el(root, '#prio-inc').addEventListener('click', () => tools.adjust('priority', 1));
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hire]'))
       b.addEventListener('click', () => {
-        const kind = b.dataset.hire as MachineKind;
+        const kind = b.dataset.hire;
+        if (!isMachineKind(kind)) return;
         if (!game.fleet.hire(kind)) this.flash('No drivable route from the depot');
       });
     el(root, '#begin').addEventListener('click', () => {
@@ -261,7 +270,9 @@ export class Hud {
     }
     for (const b of root.querySelectorAll<HTMLButtonElement>('button.speed'))
       b.addEventListener('click', () => {
-        session.speed = Number(b.dataset.speed) as Speed;
+        const speed = Number(b.dataset.speed);
+        if (!isSpeed(speed)) return;
+        session.speed = speed;
         session.paused = false;
       });
     el(root, '#tog-elev').addEventListener('click', () => {

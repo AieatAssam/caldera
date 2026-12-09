@@ -4,7 +4,7 @@ import { COLOR, EMISSIVE, GRASS, isTranslucent } from './palette';
 
 // Vertex: x,y,z (byte 0-2), normal index (3), rgba (4-7), emissive (8), padding (9-11).
 export const VERTEX_BYTES = 12;
-export const REGION = 16;
+const REGION = 16;
 
 export interface RegionMesh {
   opaque: Uint8Array; // vertex bytes

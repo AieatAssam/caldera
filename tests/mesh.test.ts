@@ -138,28 +138,34 @@ describe('meshRegion winding and attributes', () => {
   it('LAVA is emissive 255, ROCK 0, burning WOOD (meta 40) 160, idle WOOD 0', () => {
     const lava = new World(16, 16, 16, 1);
     lava.set(5, 5, 5, Mat.LAVA);
+    expect(verts(meshRegion(lava, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(lava, 0, 0, 0).opaque).every((v) => v.e === 255)).toBe(true);
 
     const rock = new World(16, 16, 16, 1);
     rock.set(5, 5, 5, Mat.ROCK);
+    expect(verts(meshRegion(rock, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(rock, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
 
     const wood = new World(16, 16, 16, 1);
     wood.set(5, 5, 5, Mat.WOOD, 40);
+    expect(verts(meshRegion(wood, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(wood, 0, 0, 0).opaque).every((v) => v.e === 160)).toBe(true);
 
     const idle = new World(16, 16, 16, 1);
     idle.set(5, 5, 5, Mat.WOOD, 0);
+    expect(verts(meshRegion(idle, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(idle, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
   });
 
   it('burning LEAF (meta > 0) is emissive 160 like burning WOOD; unlit LEAF is 0', () => {
     const burning = new World(16, 16, 16, 1);
     burning.set(5, 5, 5, Mat.LEAF, 40);
+    expect(verts(meshRegion(burning, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(burning, 0, 0, 0).opaque).every((v) => v.e === 160)).toBe(true);
 
     const unlit = new World(16, 16, 16, 1);
     unlit.set(5, 5, 5, Mat.LEAF, 0);
+    expect(verts(meshRegion(unlit, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(unlit, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
   });
 
@@ -167,6 +173,7 @@ describe('meshRegion winding and attributes', () => {
     const w = new World(16, 16, 16, 1);
     w.set(5, 5, 5, Mat.WATER);
     const vs = verts(meshRegion(w, 0, 0, 0).translucent);
+    expect(vs.length).toBeGreaterThan(0);
     expect(vs.every((v) => v.a === 150)).toBe(true);
   });
 

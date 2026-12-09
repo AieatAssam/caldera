@@ -103,8 +103,14 @@ interface Targets {
   fx: WebGLTexture;
 }
 
+// Throws a clear error where WebGL returned null (lost context, or an unsupported object).
+function must<T>(v: T | null, what: string): T {
+  if (v === null) throw new Error(`webgl2: could not create ${what}`);
+  return v;
+}
+
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const s = gl.createShader(type)!;
+  const s = must(gl.createShader(type), 'shader');
   gl.shaderSource(s, src);
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`shader compile failed: ${gl.getShaderInfoLog(s)}`);
@@ -112,7 +118,7 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
 }
 
 function linkProgram(gl: WebGL2RenderingContext, vert: string, frag: string): WebGLProgram {
-  const p = gl.createProgram()!;
+  const p = must(gl.createProgram(), 'program');
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vert));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, frag));
   gl.linkProgram(p);
@@ -123,10 +129,10 @@ function linkProgram(gl: WebGL2RenderingContext, vert: string, frag: string): We
 function createTargets(gl: WebGL2RenderingContext, width: number, height: number): Targets {
   const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
   const renderbuffers: WebGLRenderbuffer[] = [];
-  const msaa = gl.createFramebuffer()!;
+  const msaa = must(gl.createFramebuffer(), 'framebuffer');
   gl.bindFramebuffer(gl.FRAMEBUFFER, msaa);
   const attach = (attachment: number, format: number): void => {
-    const rb = gl.createRenderbuffer()!;
+    const rb = must(gl.createRenderbuffer(), 'renderbuffer');
     gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
     gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, rb);
@@ -137,10 +143,10 @@ function createTargets(gl: WebGL2RenderingContext, width: number, height: number
   attach(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24);
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('msaa framebuffer incomplete');
 
-  const resolve = gl.createFramebuffer()!;
+  const resolve = must(gl.createFramebuffer(), 'framebuffer');
   gl.bindFramebuffer(gl.FRAMEBUFFER, resolve);
   const texture = (): WebGLTexture => {
-    const t = gl.createTexture()!;
+    const t = must(gl.createTexture(), 'texture');
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -189,17 +195,18 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   gl.uniform1i(pScene, 0);
   gl.uniform1i(pFx, 1);
   gl.useProgram(null);
-  const quadVao = gl.createVertexArray()!;
+  const quadVao = must(gl.createVertexArray(), 'vertex array');
   gl.bindVertexArray(quadVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  const quadVbo = must(gl.createBuffer(), 'buffer');
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
   gl.bufferData(gl.ARRAY_BUFFER, QUAD, gl.STATIC_DRAW);
   gl.enableVertexAttribArray(pPos);
   gl.vertexAttribPointer(pPos, 2, gl.FLOAT, false, 0, 0);
   gl.bindVertexArray(null);
 
   const makeBuffer = (): GpuBuffer => {
-    const vao = gl.createVertexArray()!;
-    const vbo = gl.createBuffer()!;
+    const vao = must(gl.createVertexArray(), 'vertex array');
+    const vbo = must(gl.createBuffer(), 'buffer');
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(aPos);

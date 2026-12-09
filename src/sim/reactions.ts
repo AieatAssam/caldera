@@ -4,25 +4,25 @@ import { BLOCK_SHIFT as BS, type World } from './world';
 const Mat = { ...MatImport }; // module-local copy: imported bindings can compile to property loads (e.g. under vitest)
 const BLOCK_SHIFT = BS;
 
-export const LAVA_COOL_CHANCE = 1 / 600;
-export const WOOD_IGNITE_CHANCE = 1 / 10;
-export const OIL_IGNITE_CHANCE = 1 / 3;
+const LAVA_COOL_CHANCE = 1 / 600;
+const WOOD_IGNITE_CHANCE = 1 / 10;
+const OIL_IGNITE_CHANCE = 1 / 3;
 export const WOOD_BURN_TICKS = 90;
 export const OIL_BURN_TICKS = 40;
 export const GAS_FLASH_TICKS = 6;
 export const FLAME_TICKS = 8;
-export const FLAME_SPREAD_CHANCE = 1 / 2;
-export const STEAM_CONDENSE_CHANCE = 1 / 400;
-export const LEAF_IGNITE_CHANCE = 1 / 4;
+const FLAME_SPREAD_CHANCE = 1 / 2;
+const STEAM_CONDENSE_CHANCE = 1 / 400;
+const LEAF_IGNITE_CHANCE = 1 / 4;
 export const LEAF_BURN_TICKS = 12;
-export const LEAF_ASH_CHANCE = 1 / 6;
-export const ICE_MELT_HOT_CHANCE = 1 / 8;
-export const ICE_MELT_WATER_CHANCE = 1 / 4000;
-export const MUD_FORM_CHANCE = 1 / 3;
-export const MUD_BAKE_CHANCE = 1 / 20;
-export const MUD_DRY_CHANCE = 1 / 1500;
-export const SOAK_CHANCE = 1 / 40;
-export const FUMES_DISSIPATE_CHANCE = 1 / 900;
+const LEAF_ASH_CHANCE = 1 / 6;
+const ICE_MELT_HOT_CHANCE = 1 / 8;
+const ICE_MELT_WATER_CHANCE = 1 / 4000;
+const MUD_FORM_CHANCE = 1 / 3;
+const MUD_BAKE_CHANCE = 1 / 20;
+const MUD_DRY_CHANCE = 1 / 1500;
+const SOAK_CHANCE = 1 / 40;
+const FUMES_DISSIPATE_CHANCE = 1 / 900;
 
 // Rules read the start-of-pass grid and queue changes as (index, mat, meta) triples; the queue is applied at the end.
 // claimed[i] = 1 means cell i already has a change this pass, so no cell changes twice (cleared again on apply).

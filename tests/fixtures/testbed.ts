@@ -1,5 +1,5 @@
-import { Mat } from '../sim/materials';
-import { World } from '../sim/world';
+import { Mat } from '../../src/sim/materials';
+import { World } from '../../src/sim/world';
 
 type Point = readonly [number, number];
 

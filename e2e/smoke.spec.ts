@@ -1,19 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync } from 'node:fs';
+import type { Debug } from './debug';
+import { generateLevel } from '../src/game/procgen';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const SHOT = 'e2e/screenshots/m2-webgl2.png';
 
-interface Debug {
-  tick: number;
-  frames: number;
-  hash: string;
-  renderer: string;
-}
-
 const readDebug = (page: Page): Promise<Debug> =>
   page.evaluate(() => {
-    const c = (window as unknown as { __caldera: Debug }).__caldera;
+    const c = window.__caldera;
     return { tick: c.tick, frames: c.frames, hash: c.hash, renderer: c.renderer };
   });
 
@@ -27,7 +22,7 @@ test('island renders with WebGL2 and is not blank', async ({ page }) => {
   await page.goto('/?renderer=webgl2&seed=1&phase=eruption');
   await page.waitForFunction(
     () => {
-      const c = (window as unknown as { __caldera?: Debug }).__caldera;
+      const c = window.__caldera;
       return c !== undefined && c.frames > 30 && c.tick > 60;
     },
     undefined,
@@ -90,7 +85,7 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
     await page.goto(`/?renderer=webgl2&seed=1&phase=eruption&stopAt=${STOP_TICK}${query}`);
     await page.waitForFunction(
       (tick: number) => {
-        const c = (window as unknown as { __caldera?: Debug }).__caldera;
+        const c = window.__caldera;
         return c !== undefined && c.frames > 30 && c.tick >= tick;
       },
       STOP_TICK,
@@ -142,7 +137,7 @@ async function capture(page: Page, query: string, path: string): Promise<string>
   await page.goto(`/?${query}&seed=1&phase=eruption&stopAt=${SETTLE_TICK}`);
   await page.waitForFunction(
     (tick: number) => {
-      const c = (window as unknown as { __caldera?: Debug }).__caldera;
+      const c = window.__caldera;
       return c !== undefined && c.tick >= tick;
     },
     SETTLE_TICK,
@@ -150,7 +145,7 @@ async function capture(page: Page, query: string, path: string): Promise<string>
   );
   const frames = (await readDebug(page)).frames;
   await page.waitForFunction(
-    (target: number) => (window as unknown as { __caldera: Debug }).__caldera.frames >= target,
+    (target: number) => window.__caldera.frames >= target,
     frames + 30,
     { timeout: 60_000 },
   );
@@ -258,7 +253,7 @@ test('falls back to WebGL2 when WebGPU is missing', async ({ page }) => {
   await page.goto('/?seed=1&phase=eruption');
   await page.waitForFunction(
     () => {
-      const c = (window as unknown as { __caldera?: Debug }).__caldera;
+      const c = window.__caldera;
       return c !== undefined && c.frames > 30 && c.tick > 60;
     },
     undefined,
@@ -272,4 +267,100 @@ test('falls back to WebGL2 when WebGPU is missing', async ({ page }) => {
   expect(stats.colours).toBeGreaterThan(200);
   expect(stats.lava).toBeGreaterThanOrEqual(50);
   expect(stats.water).toBeGreaterThanOrEqual(500);
+});
+
+const HAZE_TICK = 300;
+const HAZE_ZOOM = 24; // world units visible vertically: close enough that the vent's lava and the rock above it fill the frame
+const SHOT_HAZE = 'e2e/screenshots/m2-haze.png';
+
+// Two frames of the frozen world ~400 ms apart, zoomed on the vent, with fx on or off.
+async function hazeFrames(page: Page, fx: boolean, vent: { x: number; y: number; z: number }): Promise<[Buffer, Buffer]> {
+  await page.goto(
+    `/?renderer=webgl2&seed=1&phase=eruption&stopAt=${HAZE_TICK}&fx=${fx ? 1 : 0}&zoom=${HAZE_ZOOM}&look=${vent.x},${vent.y},${vent.z}`,
+  );
+  await page.waitForFunction(
+    (tick: number) => {
+      const c = window.__caldera;
+      return c !== undefined && c.frames > 30 && c.tick >= tick;
+    },
+    HAZE_TICK,
+    { timeout: 90_000 },
+  );
+  const first = await page.screenshot();
+  await page.waitForTimeout(400);
+  const second = await page.screenshot();
+  return [first, second];
+}
+
+// Among rock-grey pixels of frame A with a lava-orange pixel in the same column at most 60 px below, counts those whose
+// colour moves by more than 8 in some channel between A and B.
+const hazeChange = (page: Page, a: Buffer, b: Buffer): Promise<{ candidates: number; changed: number }> =>
+  page.evaluate(
+    async ({ urlA, urlB }: { urlA: string; urlB: string }) => {
+      const load = async (src: string): Promise<{ w: number; h: number; px: Uint8ClampedArray }> => {
+        const img = new Image();
+        img.src = src;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no 2d context');
+        ctx.drawImage(img, 0, 0);
+        return { w: img.width, h: img.height, px: ctx.getImageData(0, 0, img.width, img.height).data };
+      };
+      const A = await load(urlA);
+      const B = await load(urlB);
+      const { w, h } = A;
+      const lava = new Uint8Array(w * h);
+      const rock = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const r = A.px[4 * i];
+        const g = A.px[4 * i + 1];
+        const b = A.px[4 * i + 2];
+        if (r > 200 && g >= 60 && g <= 190 && b < 90) lava[i] = 1;
+        else if (Math.abs(r - g) < 18 && Math.abs(g - b) < 30 && r > 60 && r < 200) rock[i] = 1;
+      }
+      let candidates = 0;
+      let changed = 0;
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!rock[i]) continue;
+          let lavaBelow = false;
+          for (let d = 1; d <= 60 && y + d < h; d++)
+            if (lava[(y + d) * w + x]) {
+              lavaBelow = true;
+              break;
+            }
+          if (!lavaBelow) continue;
+          candidates++;
+          for (let k = 0; k < 3; k++)
+            if (Math.abs(A.px[4 * i + k] - B.px[4 * i + k]) > 8) {
+              changed++;
+              break;
+            }
+        }
+      return { candidates, changed };
+    },
+    { urlA: `data:image/png;base64,${a.toString('base64')}`, urlB: `data:image/png;base64,${b.toString('base64')}` },
+  );
+
+test('heat haze distorts the air above lava', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const vent = generateLevel(1).vents[0];
+
+  const [onA, onB] = await hazeFrames(page, true, vent);
+  mkdirSync(dirname(SHOT_HAZE), { recursive: true });
+  writeFileSync(SHOT_HAZE, onA);
+  const on = await hazeChange(page, onA, onB);
+
+  const [offA, offB] = await hazeFrames(page, false, vent);
+  const off = await hazeChange(page, offA, offB);
+
+  expect(errors).toEqual([]);
+  expect(on.candidates, 'rock-grey pixels above lava in frame').toBeGreaterThan(0);
+  expect(on.changed).toBeGreaterThanOrEqual(300);
+  expect(off.changed).toBeLessThan(30);
 });

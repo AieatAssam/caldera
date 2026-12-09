@@ -6,7 +6,7 @@ import { findPathToAny, type Step } from './path';
 
 export type MachineKind = 'excavator' | 'bulldozer' | 'drill' | 'pump';
 
-export interface MachineSpec {
+interface MachineSpec {
   hire: number;
   fuelTank: number;
   fuelPerTick: number; // while moving or working
@@ -21,7 +21,7 @@ export const MACHINES: Record<MachineKind, MachineSpec> = {
   pump: { hire: 250, fuelTank: 900, fuelPerTick: 1, speedTicks: 5, capacity: 0 },
 };
 
-export const PUMP_TICKS = 6;
+const PUMP_TICKS = 6;
 export const PUMP_DRY_LIMIT = 300; // ticks without source liquid before a pump order is done
 const PIPE_TICKS = 8;
 const BORE_TICKS = 10;

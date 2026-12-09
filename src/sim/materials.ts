@@ -19,8 +19,6 @@ export const Mat = {
   FUMES: 17,
 } as const;
 
-export type MatId = (typeof Mat)[keyof typeof Mat];
-
 export const PROPS: readonly {
   name: string;
   phase: 'empty' | 'static' | 'powder' | 'liquid' | 'gas';
@@ -53,7 +51,7 @@ export const PROPS: readonly {
 ];
 
 // Typed lookup tables for the hot loops (indexed by material id; 256 entries so any byte is safe).
-export const P_EMPTY = 0;
+const P_EMPTY = 0;
 export const P_STATIC = 1;
 export const P_POWDER = 2;
 export const P_LIQUID = 3;

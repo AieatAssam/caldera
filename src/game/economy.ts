@@ -20,7 +20,7 @@ export const CHEAPEST_ACTION = Math.min(
   COSTS.pipePerColumn,
 );
 
-export interface Score {
+interface Score {
   villagersSaved: number;
   casualties: number;
   buildingValue: number;

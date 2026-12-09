@@ -1,7 +1,7 @@
 // Meta-progression: score earned on levels banks into a profile that buys unlocks.
 // Pure and DOM-free. Callers pass the ISO date and a Storage-like object; nothing here reads the clock or Math.random.
 
-export type UnlockKind = 'machine' | 'crew' | 'overlay' | 'explosive' | 'biome';
+type UnlockKind = 'machine' | 'crew' | 'overlay' | 'explosive' | 'biome';
 
 export interface Unlock {
   id: string;
@@ -100,7 +100,7 @@ export function buy(p: Profile, id: string): Profile | null {
   return { ...p, bank: p.bank - u.cost, unlocked: [...p.unlocked, id].sort() };
 }
 
-export interface Loadout {
+interface Loadout {
   machines: ('excavator' | 'bulldozer' | 'drill' | 'pump')[];
   walkMul: number;
   digMul: number;

@@ -84,9 +84,6 @@ async function main(): Promise<void> {
   const stopAtParam = Number(params.get('stopAt') ?? 'Infinity');
   const stopAt = Number.isNaN(stopAtParam) ? Infinity : stopAtParam;
 
-  // ?hud=0 hides the HUD, for pixel checks of the 3D view alone.
-  const hudParam = params.get('hud') !== '0';
-
   const level = generateLevel(seed);
   const game = new Game(level);
   if (params.get('phase') === 'eruption') {
@@ -102,7 +99,9 @@ async function main(): Promise<void> {
   const { world, terrain } = game;
   const W = world.w;
 
-  const canvas = document.getElementById('game') as HTMLCanvasElement;
+  const canvasEl = document.getElementById('game');
+  if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error('caldera: missing #game canvas element in index.html');
+  const canvas = canvasEl;
   const renderer = await createRenderer(canvas, prefer);
   renderer.setEffects(fx);
   const mesher = new WorldMesher(world);
@@ -131,8 +130,8 @@ async function main(): Promise<void> {
     reject: (message) => hud.flash(message),
     now: () => performance.now(),
   });
-  const uiRoot = document.getElementById('ui') as HTMLElement;
-  uiRoot.hidden = !hudParam;
+  const uiRoot = document.getElementById('ui');
+  if (!(uiRoot instanceof HTMLElement)) throw new Error('caldera: missing #ui element in index.html');
   const hud = new Hud(uiRoot, game, tools, session);
 
   const village = {
@@ -229,6 +228,11 @@ async function main(): Promise<void> {
   resize();
   // The HUD and canvas are laid out now, so the free area can be read from the panels.
   fitCamera();
+  // ?zoom=N sets the visible height in world units and ?look=x,y,z the camera target, for close-up checks.
+  const zoom = Number(params.get('zoom'));
+  if (params.has('zoom') && Number.isFinite(zoom)) camera.zoom = zoom;
+  const look = (params.get('look') ?? '').split(',').map(Number);
+  if (look.length === 3 && look.every(Number.isFinite)) camera.target = [look[0], look[1], look[2]];
   lastViewProj = camera.viewProj(aspect());
 
   // Survey overlays depend only on the terrain, which does not change in survey: built once per toggle.
@@ -327,8 +331,8 @@ async function main(): Promise<void> {
   requestAnimationFrame(frame);
 }
 
-// The part of the viewport no HUD panel covers, in CSS pixels. Elements without a layout box (hidden ones, or every
-// panel when ?hud=0) do not shrink it.
+// The part of the viewport no HUD panel covers, in CSS pixels. Elements without a layout box (hidden ones) do not
+// shrink it.
 function freeArea(): { left: number; top: number; right: number; bottom: number } {
   const area = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
   const box = (selector: string): DOMRect | null => {

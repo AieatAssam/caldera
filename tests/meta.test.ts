@@ -229,7 +229,7 @@ describe('daily seeds', () => {
       expect(idx).toBeLessThan(60);
       hit.add(idx);
     }
-    expect(hit.size).toBeGreaterThanOrEqual(30);
+    expect(hit.size).toBeGreaterThanOrEqual(45);
   });
 
   it('dailyIndex rejects a non-positive level count', () => {
@@ -250,7 +250,9 @@ describe('serialization', () => {
     let p = freshProfile();
     p = award(p, levelKey('jungle', 5), 333).profile;
     p = awardDaily(p, '2026-12-08', 120).profile;
-    p = buy(p, 'drill') ?? p;
+    const bought = buy(p, 'drill');
+    if (!bought) throw new Error('drill purchase failed');
+    p = bought;
     expect(parse(serialize(p))).toEqual(p);
   });
 
@@ -295,15 +297,14 @@ describe('serialization', () => {
   });
 });
 
-function memoryStorage(initial: string | null = null): Storage & { raw: () => string | null } {
+function memoryStorage(initial: string | null = null): Storage {
   let value = initial;
   return {
     getItem: (k: string) => (k === STORAGE_KEY ? value : null),
     setItem: (k: string, v: string) => {
       if (k === STORAGE_KEY) value = v;
     },
-    raw: () => value,
-  } as unknown as Storage & { raw: () => string | null };
+  } as unknown as Storage;
 }
 
 describe('load and save', () => {

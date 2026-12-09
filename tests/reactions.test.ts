@@ -185,7 +185,7 @@ describe('reactions', () => {
     expect(countMat(w, Mat.LAVA)).toBeLessThan(lavaStart);
   });
 
-  it('wood fully surrounded by water (next to lava) never burns over 200 ticks', () => {
+  it('wood enclosed by water and rock never burns, with lava in the same pool two cells away, over 200 ticks', () => {
     const w = rockWorld(7, 4, 7, 14);
     fillBox(w, Mat.WATER, 1, 1, 1, 5, 2, 5);
     w.set(3, 1, 3, Mat.WOOD);

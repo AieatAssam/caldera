@@ -5,9 +5,9 @@ import { estimateCost } from '../game/economy';
 import { lineCols, type OrderSpec } from '../game/orders';
 import type { OrderColourKind } from '../render/overlay';
 
-export type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'pump' | 'charge' | 'evacuate';
+type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'pump' | 'charge' | 'evacuate';
 // bore is a charge's drill depth (0 = surface charge); radius is the blast radius, capped by bore.
-export type ParamName = 'depth' | 'height' | 'radius' | 'priority' | 'bore';
+type ParamName = 'depth' | 'height' | 'radius' | 'priority' | 'bore';
 export interface Column {
   x: number;
   z: number;
@@ -30,7 +30,7 @@ export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean }[]
   { id: 'evacuate', label: 'Evacuate', emergency: true },
 ];
 
-export const PARAM_RANGE: Record<ParamName, readonly [number, number]> = {
+const PARAM_RANGE: Record<ParamName, readonly [number, number]> = {
   depth: [1, 6],
   height: [1, 6],
   radius: [1, 5],
@@ -62,7 +62,7 @@ export function toolAllowed(tool: ToolId, phase: Phase): boolean {
   return true;
 }
 
-export function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column, b: Column): OrderSpec | null {
+function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column, b: Column): OrderSpec | null {
   switch (tool) {
     case 'trench':
       return { kind: 'trench', x0: a.x, z0: a.z, x1: b.x, z1: b.z, depth: p.depth, priority: p.priority };
@@ -83,7 +83,7 @@ export function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column,
   }
 }
 
-export interface ToolHost {
+interface ToolHost {
   game: Game;
   // Column under a client-pixel position, or null when the ray misses the world.
   pick(clientX: number, clientY: number): Column | null;

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import './debug';
 import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
 
@@ -190,7 +191,9 @@ test('plays a level from survey to eruption', async ({ page }) => {
   await hire.click();
   await expect.poll(async () => (await read(page)).machines).toBe(1);
   expect((await read(page)).spent).toBe(spentBefore + price);
-  await expect(page.locator('#budget')).toHaveText(/UNLIMITED|OUT OF FUNDS|\d+ \/ \d+/);
+  // Seed 1 is generated with budget 0 (unlimited), so the readout is exactly UNLIMITED.
+  expect(await page.evaluate(() => window.__caldera.budget)).toBe(0);
+  await expect(page.locator('#budget')).toHaveText('UNLIMITED');
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
 
   // Preparation at 4x until the first order completes, or the sim passes tick 1500.

@@ -50,7 +50,9 @@ describe('villagers', () => {
     g.villagers[0].alive = false;
     g.villagers[1].evacuated = true;
     expect(villagerCubes(g)).toHaveLength(4);
-    expect(villagerCubes(g).every((c) => c.y >= 4)).toBe(true);
+    const living = villagerCubes(g);
+    expect(living).toHaveLength(4);
+    expect(living.every((c) => c.y >= 4)).toBe(true);
   });
 });
 
@@ -98,6 +100,7 @@ describe('machines', () => {
     if (!m) throw new Error('no machine route');
     m.fuel = 0;
     const greyed = machineCubes(g);
+    expect(greyed.length).toBeGreaterThan(0);
     expect(greyed.every((c) => c.rgba[0] === c.rgba[1] && c.rgba[1] === c.rgba[2])).toBe(true);
     m.alive = false;
     expect(machineCubes(g)).toHaveLength(0);

@@ -10,7 +10,7 @@ import { DX, DZ, type Terrain } from '../game/terrain';
 import type { Ray } from './camera';
 import { CORNERS, TRI, VERTEX_BYTES } from './mesh';
 
-export type Rgba = readonly [number, number, number, number];
+type Rgba = readonly [number, number, number, number];
 export interface Cube {
   x: number;
   y: number;
@@ -26,10 +26,11 @@ const WORKING: Rgba = [255, 176, 44, 255];
 const CARRYING: Rgba = [125, 90, 58, 255];
 const EVACUATING: Rgba = [60, 220, 230, 255];
 const SKIN: Rgba = [224, 172, 130, 255];
-const BEACON: Rgba = [60, 220, 230, 255];
+const BEACON: Rgba = EVACUATING;
 const FLOW: Rgba = [255, 140, 30, 150];
 const CURSOR: Rgba = [255, 255, 255, 110];
-const GHOST: Record<OrderColourKind, Rgba> = {
+const GHOST: Record<OrderKind, Rgba> = {
+  evacuate: EVACUATING,
   trench: [255, 92, 40, 140],
   berm: [96, 210, 100, 140],
   dam: [96, 210, 100, 140],
@@ -176,7 +177,7 @@ export function ghostCubes(g: Game, timeSec: number): Cube[] {
         continue;
       }
       const y = top < tk.targetTop ? tk.targetTop - 1 : top;
-      out.push({ x, y, z, rgba: GHOST[o.kind as OrderColourKind], emissive: 0 });
+      out.push({ x, y, z, rgba: GHOST[o.kind], emissive: 0 });
     }
   }
   return out;

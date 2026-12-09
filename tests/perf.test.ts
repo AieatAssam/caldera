@@ -4,7 +4,7 @@ import { World } from '../src/sim/world';
 import { hash, step } from '../src/sim/sim';
 import { explode } from '../src/sim/structural';
 import { FLAME_TICKS } from '../src/sim/reactions';
-import { erupt, makeTestbed } from '../src/game/testbed';
+import { erupt, makeTestbed } from './fixtures/testbed';
 
 // Written straight to stdout: vitest's agent reporter hides console.log of passing tests. (No @types/node here.)
 declare const process: { stdout: { write(s: string): void } };
@@ -14,13 +14,15 @@ function fill(w: World, x0: number, x1: number, y0: number, y1: number, z0: numb
     for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) w.set(x, y, z, mat, mat === Mat.FIRE ? FLAME_TICKS : 0);
 }
 
-// Runs a scenario with sleeping on and off and checks the state hash agrees at every checkpoint.
+// Runs a scenario with sleeping on and off and checks the state hash agrees at every checkpoint. Returns the sleeping
+// world at the end; `observe` sees it at every checkpoint.
 function sameWithAndWithoutSleep(
   build: () => World,
   ticks: number,
   every: number,
   events: (w: World) => void = () => {},
-): void {
+  observe: (w: World) => void = () => {},
+): World {
   const on = build();
   const off = build();
   off.sleep = false;
@@ -31,9 +33,27 @@ function sameWithAndWithoutSleep(
       step(w);
     }
     if (on.awakeCount < on.awake.length) slept = true;
-    if (t % every === 0) expect(hash(on), `tick ${t}`).toBe(hash(off));
+    if (t % every === 0) {
+      expect(hash(on), `tick ${t}`).toBe(hash(off));
+      observe(on);
+    }
   }
   expect(slept, 'sleeping actually skipped some blocks').toBe(true);
+  return on;
+}
+
+function count(w: World, mat: number): number {
+  let n = 0;
+  for (const c of w.cells) if (c === mat) n++;
+  return n;
+}
+
+// Counts `mat` cells inside the box [x0,x1] x [y0,y1] x [z0,z1].
+function countIn(w: World, mat: number, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): number {
+  let n = 0;
+  for (let x = x0; x <= x1; x++)
+    for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) if (w.get(x, y, z) === mat) n++;
+  return n;
 }
 
 function damBurst(): World {
@@ -63,6 +83,7 @@ function demolition(): World {
   fill(w, 20, 26, 1, 6, 20, 26, Mat.SOIL); // a soil mound with a wooden hut
   fill(w, 21, 25, 7, 9, 21, 25, Mat.WOOD);
   fill(w, 2, 8, 1, 3, 20, 28, Mat.WATER);
+  fill(w, 9, 13, 1, 14, 21, 25, Mat.ROCK); // a rock block with a sealed cavity
   fill(w, 10, 12, 12, 13, 22, 24, Mat.GAS);
   return w;
 }
@@ -138,19 +159,34 @@ describe('sleeping does not change results', () => {
   }, 60_000);
 
   it('explosions with falling chunks and a gas flash', () => {
-    sameWithAndWithoutSleep(demolition, 400, 10, demolitionEvents);
+    let maxChunks = 0;
+    const end = sameWithAndWithoutSleep(demolition, 400, 10, demolitionEvents, (w) => {
+      maxChunks = Math.max(maxChunks, w.chunks.length);
+    });
+    expect(maxChunks, 'chunks were detached and falling at some checkpoint').toBeGreaterThan(0);
+    expect(count(end, Mat.GAS), 'the gas flash consumed all gas').toBe(0);
   }, 60_000);
 
   it('wildfire', () => {
-    sameWithAndWithoutSleep(wildfire, 800, 50);
+    const before = wildfire();
+    const end = sameWithAndWithoutSleep(wildfire, 800, 50);
+    expect(count(end, Mat.WOOD), 'wood burned').toBeLessThan(count(before, Mat.WOOD));
+    expect(count(end, Mat.ASH), 'ash left behind').toBeGreaterThan(count(before, Mat.ASH));
   }, 60_000);
 
   it('glacier melting onto an ash field produces mud', () => {
-    sameWithAndWithoutSleep(glacierOnAsh, 800, 100);
+    const end = sameWithAndWithoutSleep(glacierOnAsh, 800, 100);
+    expect(count(end, Mat.MUD), 'meltwater turned ash into mud').toBeGreaterThan(0);
   }, 60_000);
 
   it('forest fire through leaf canopies, fumes pooling in a hollow', () => {
-    sameWithAndWithoutSleep(leafFire, 800, 100);
+    const before = leafFire();
+    let maxFumesInHollow = 0;
+    const end = sameWithAndWithoutSleep(leafFire, 800, 100, () => {}, (w) => {
+      maxFumesInHollow = Math.max(maxFumesInHollow, countIn(w, Mat.FUMES, 22, 24, 2, 2, 24, 26));
+    });
+    expect(count(end, Mat.LEAF), 'canopy leaves burned').toBeLessThan(count(before, Mat.LEAF));
+    expect(maxFumesInHollow, 'fumes reached the hollow at some checkpoint').toBeGreaterThan(0);
   }, 60_000);
 });
 
@@ -165,7 +201,7 @@ describe('performance', () => {
     }
     const ms = (performance.now() - t0) / N;
     process.stdout.write(`sim perf: testbed eruption ${ms.toFixed(3)} ms/step over ${N} steps (${w.awakeCount} awake blocks)\n`);
-    expect(ms).toBeLessThan(8);
+    expect(ms).toBeLessThan(4);
   }, 120_000);
 
   it('a world at rest goes fully to sleep', () => {
