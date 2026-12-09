@@ -50,6 +50,13 @@ export class World {
   readonly structCells: number[] = [];
   readonly stamp: Uint32Array; // movement "already moved this tick" marks (value tick + 1)
 
+  // --- Render change signal (not part of the state hash). ---
+  // dirtyBlocks[b] = 1 when a cell or meta of block b was written since the last clearDirty(); dirtyCount counts those
+  // blocks, so "nothing changed" is one integer compare. Every write that can change what is drawn goes through
+  // changed() or markDirty(). The mesher is the single consumer: it reads the flags, then calls clearDirty().
+  readonly dirtyBlocks: Uint8Array;
+  dirtyCount = 0;
+
   constructor(w: number, h: number, d: number, seed: number) {
     this.w = w;
     this.h = h;
@@ -68,6 +75,7 @@ export class World {
     this.awakeRows = new Uint8Array(this.bw * this.bh).fill(1);
     this.seekers = new Uint8Array(nb).fill(1);
     this.stamp = new Uint32Array(w * h * d);
+    this.dirtyBlocks = new Uint8Array(nb);
   }
 
   idx(x: number, y: number, z: number): number {
@@ -141,9 +149,35 @@ export class World {
     this.lastChange = this.tick;
   }
 
-  // Every write to cells[i] (old -> mat) goes through here: wakes the neighbourhood and flags the support check
-  // when the set of structural cells or a powder footing under a structural cell changed.
+  // Marks the block holding cell i as changed for the renderer (see dirtyBlocks).
+  markDirty(i: number): void {
+    const x = i % this.w;
+    const r = (i - x) / this.w;
+    const z = r % this.d;
+    const y = (r - z) / this.d;
+    const b = (x >> BLOCK_SHIFT) + (z >> BLOCK_SHIFT) * this.bw + (y >> BLOCK_SHIFT) * this.bw * this.bd;
+    if (this.dirtyBlocks[b] === 0) {
+      this.dirtyBlocks[b] = 1;
+      this.dirtyCount++;
+    }
+  }
+
+  // Forgets the render change signal. Called by the mesher after it has read it.
+  clearDirty(): void {
+    this.dirtyBlocks.fill(0);
+    this.dirtyCount = 0;
+  }
+
+  // Flags every block as changed: for bulk writes to cells/meta (followed by wakeAll or a fresh mesh).
+  markAllDirty(): void {
+    this.dirtyBlocks.fill(1);
+    this.dirtyCount = this.dirtyBlocks.length;
+  }
+
+  // Every write to cells[i] (old -> mat) goes through here: wakes the neighbourhood, flags the support check
+  // when the set of structural cells or a powder footing under a structural cell changed, and marks the render block.
   changed(i: number, old: number, mat: number): void {
+    this.markDirty(i);
     this.wake(i);
     if (this.structDirty) return; // the next check floods the whole grid anyway
     if (STRUCTURAL[old] !== STRUCTURAL[mat]) this.structCells.push(i);

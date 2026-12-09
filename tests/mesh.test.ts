@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
+import { step } from '../src/sim/sim';
 import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, GRASS } from '../src/render/palette';
 import { VERTEX_BYTES, meshChunks, meshRegion, sceneOf, WorldMesher } from '../src/render/mesh';
 import { generateLevel } from '../src/game/procgen';
@@ -480,4 +481,58 @@ describe('WorldMesher over a whole eruption', () => {
     m.update();
     expect(stale(m, g.world, g.buildings)).toEqual([]);
   }, 60_000);
+});
+
+// Every kind of write that can change a drawn cell reaches the mesher through the world's dirty signal.
+describe('WorldMesher sees every write site', () => {
+  function floored(): World {
+    const w = new World(32, 32, 32, 1);
+    for (let x = 0; x < 32; x++) for (let z = 0; z < 32; z++) w.set(x, 0, z, Mat.ROCK);
+    return w;
+  }
+
+  it('a sand grain falling through the sim swap is remeshed', () => {
+    const w = floored();
+    w.set(10, 8, 10, Mat.SAND);
+    const m = new WorldMesher(w);
+    m.update();
+    step(w); // the grain falls: a swap
+    expect(w.get(10, 8, 10)).toBe(Mat.AIR);
+    expect(m.update().length).toBeGreaterThan(0);
+    expect(stale(m, w, [])).toEqual([]);
+  });
+
+  it('lava cooling against water (a reaction write) is remeshed', () => {
+    const w = floored();
+    w.set(10, 1, 10, Mat.LAVA);
+    w.set(10, 2, 10, Mat.WATER);
+    const m = new WorldMesher(w);
+    m.update();
+    step(w); // the quench is a pending reaction write, applied at the end of the reaction pass
+    expect(w.cells.includes(Mat.OBSIDIAN)).toBe(true);
+    expect(m.update().length).toBeGreaterThan(0);
+    expect(stale(m, w, [])).toEqual([]);
+  });
+
+  it('a floating rock column that collapses (structural detach and chunk landing) is remeshed', () => {
+    const w = new World(32, 32, 32, 1);
+    for (let y = 10; y < 16; y++) w.set(5, y, 5, Mat.ROCK);
+    const m = new WorldMesher(w);
+    m.update();
+    for (let t = 0; t < 120; t++) {
+      step(w);
+      m.update();
+    }
+    expect(w.get(5, 12, 5)).toBe(Mat.AIR);
+    expect(w.chunks).toEqual([]);
+    expect(stale(m, w, [])).toEqual([]);
+  });
+
+  it('an idle world costs nothing: no dirty blocks, no regions', () => {
+    const w = floored();
+    const m = new WorldMesher(w);
+    m.update();
+    expect(w.dirtyCount).toBe(0);
+    expect(m.update()).toEqual([]);
+  });
 });

@@ -51,6 +51,8 @@ function swap(a: number, b: number, ax: number, ay: number, az: number, bx: numb
   meta[a] = meta[b];
   cells[b] = ca;
   meta[b] = ma;
+  W.markDirty(a);
+  W.markDirty(b);
   s[b] = stamp;
   // Vacated cell is only "moved into" if it received displaced fluid; an empty vacancy stays open
   // so the cell above can fall into it this tick (stamping it would make falling columns checkerboard).

@@ -1,5 +1,5 @@
 import { Mat } from '../sim/materials';
-import type { World } from '../sim/world';
+import { BLOCK_SHIFT, type World } from '../sim/world';
 import type { Building } from '../game/game';
 import { colourOf, COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
 import { CORNERS, Geometry } from './geometry';
@@ -600,6 +600,7 @@ export class WorldMesher {
   private prevCells: Uint8Array;
   private prevMeta: Uint8Array;
   private prevDestroyed: Uint8Array;
+  private readonly dirty: Uint8Array; // regions to re-mesh in the current update (reused)
   private primed = false;
   private readonly changedCols = [0, 0, -1, -1]; // x0, z0, x1, z1 of the columns changed this update; empty when x1 < x0
 
@@ -616,6 +617,7 @@ export class WorldMesher {
     this.prevCells = new Uint8Array(w.cells);
     this.prevMeta = new Uint8Array(w.meta);
     this.prevDestroyed = Uint8Array.from(buildings, (b) => (b.destroyed ? 1 : 0));
+    this.dirty = new Uint8Array(this.meshes.length);
   }
 
   private regionOf(x: number, y: number, z: number): number {
@@ -694,27 +696,46 @@ export class WorldMesher {
     this.prevMeta[i] = meta;
   }
 
-  // Re-mesh every region that changed since the last call; returns their indices.
+  // Whether every building's destroyed flag matches the last update (buildings are not in the world's cells).
+  private buildingsSettled(): boolean {
+    const bs = this.scene.buildings;
+    for (let k = 0; k < bs.length; k++) if ((bs[k].destroyed ? 1 : 0) !== this.prevDestroyed[k]) return false;
+    return true;
+  }
+
+  // Diffs every cell of the dirty blocks against its previous copy, marking the regions of changed cells, and brings
+  // the copy up to date. Cells of clean blocks were not written since the last update, so their copy is current.
+  private diffDirtyBlocks(dirty: Uint8Array): void {
+    const { w } = this;
+    const layer = w.bw * w.bd;
+    const plane = w.w * w.d;
+    for (let b = 0; b < w.dirtyBlocks.length; b++) {
+      if (w.dirtyBlocks[b] === 0) continue;
+      const x0 = (b % w.bw) << BLOCK_SHIFT;
+      const z0 = (Math.floor(b / w.bw) % w.bd) << BLOCK_SHIFT;
+      const y0 = Math.floor(b / layer) << BLOCK_SHIFT;
+      const x1 = Math.min(x0 + (1 << BLOCK_SHIFT), w.w);
+      const z1 = Math.min(z0 + (1 << BLOCK_SHIFT), w.d);
+      const y1 = Math.min(y0 + (1 << BLOCK_SHIFT), w.h);
+      for (let y = y0; y < y1; y++)
+        for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) this.markAndKeep(dirty, x + z * w.w + y * plane);
+    }
+  }
+
+  // Re-mesh every region that changed since the last call; returns their indices. The world's dirty signal says which
+  // blocks to diff, so an idle call returns at once. This mesher is the signal's single consumer: it clears it.
   update(): number[] {
     const { w, scene } = this;
-    const dirty = new Uint8Array(this.meshes.length);
+    if (this.primed && w.dirtyCount === 0 && this.buildingsSettled()) return [];
+    const dirty = this.dirty;
+    dirty.fill(0);
     const box = this.changedCols;
     box[0] = box[1] = 0;
     box[2] = box[3] = -1;
+    if (w.dirtyCount > 0) this.diffDirtyBlocks(dirty);
+    w.clearDirty();
     // The scene was refreshed when constructed: from then on only the changed columns need it.
     if (!this.primed) dirty.fill(1);
-    // ponytail: full-array diff per frame, four cells a word; have the sim report dirty regions if worlds grow past ~2M cells
-    const words = w.cells.length >> 2;
-    const cells = new Uint32Array(w.cells.buffer, w.cells.byteOffset, words);
-    const meta = new Uint32Array(w.meta.buffer, w.meta.byteOffset, words);
-    const prevCells = new Uint32Array(this.prevCells.buffer, 0, words);
-    const prevMeta = new Uint32Array(this.prevMeta.buffer, 0, words);
-    // Each changed cell is marked, then its previous value is brought up to date: an idle update copies nothing.
-    for (let k = 0; k < words; k++) {
-      if (cells[k] === prevCells[k] && meta[k] === prevMeta[k]) continue;
-      for (let i = k * 4; i < k * 4 + 4; i++) this.markAndKeep(dirty, i);
-    }
-    for (let i = words * 4; i < w.cells.length; i++) this.markAndKeep(dirty, i);
     scene.buildings.forEach((b, k) => {
       const d = b.destroyed ? 1 : 0;
       if (d === this.prevDestroyed[k]) return;

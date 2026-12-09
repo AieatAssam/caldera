@@ -124,6 +124,7 @@ function detach(w: World, count: number): void {
     mats[k] = w.cells[i];
     w.cells[i] = Mat.AIR;
     w.meta[i] = 0;
+    w.markDirty(i);
     w.wake(i);
   }
   w.chunks.push({ cells, mats });
