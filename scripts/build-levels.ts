@@ -46,8 +46,9 @@ const FALLBACK_TRIES = 12; // ... and for each simpler set
 const WORKERS = 8;
 const OUT = new URL('../src/game/levels.json', import.meta.url);
 // Diversion slots (lava only, at most night or rain): only seeds with a spillway (multiples of SPILL_EVERY) are tried,
-// and only a level whose par plan is a diversion is kept. No other slot keeps a diversion level. The default slots
-// among them keep their index when the defaults are sorted by par, so the first diversion level is level 4.
+// and only a level whose par plan is a diversion is kept. No other slot keeps a diversion level. The diversion
+// positions are filled in order of par (the assembly below), so the cheapest cut is level 4 and the cut plus plug,
+// the costliest, is level 19. The seeds come from their own slots; only the positions move.
 const DIVERSION_SLOTS = [4, 6, 8, 10, 11, 19];
 
 const DEFAULT: Options = { biome: 'jungle', hazards: ['lava'], modifiers: [] };
@@ -182,13 +183,20 @@ if (slotArg >= 0) {
 } else {
   const t0 = performance.now();
   const results = await runAll();
-  // Gentle start: the default wall levels are played cheapest par first, around the diversion slots.
+  // Gentle start: the default wall levels are played cheapest par first, around the diversion positions. The diversion
+  // levels rise the same way: cheapest par at the first diversion position, so a cheap cut is taught before the plug.
+  const isDiversion = (k: number): boolean => DIVERSION_SLOTS.includes(k);
   const walls = results
     .slice(0, 10)
-    .filter((r) => !DIVERSION_SLOTS.includes(r.slot))
+    .filter((r) => !isDiversion(r.slot))
     .sort((a, b) => a.entry.cost - b.entry.cost || a.entry.seed - b.entry.seed);
-  const defaults = results.slice(0, 10).map((r) => (DIVERSION_SLOTS.includes(r.slot) ? r : (walls.shift() ?? r)));
-  const campaign = [...defaults, ...results.slice(10)];
+  const diversions = results
+    .filter((r) => isDiversion(r.slot))
+    .sort((a, b) => a.entry.par - b.entry.par || a.entry.seed - b.entry.seed);
+  const campaign = results.map((r, k) => {
+    if (isDiversion(k)) return diversions[DIVERSION_SLOTS.indexOf(k)];
+    return k < 10 ? (walls.shift() ?? r) : r;
+  });
   const entries = campaign.map((r) => r.entry);
   writeFileSync(OUT, JSON.stringify(entries, null, 2) + '\n');
 

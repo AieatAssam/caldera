@@ -98,6 +98,9 @@ describe('validated level list', () => {
       expect(div.length).toBeGreaterThanOrEqual(6);
       expect(div[0][0]).toBeGreaterThanOrEqual(4);
       expect(div[0][0]).toBeLessThanOrEqual(8);
+      // Difficulty rises: the cheapest cut is taught first and the costliest (the cut plus plug) comes last.
+      const pars = div.map(([, e]) => e.par);
+      expect(pars).toEqual([...pars].sort((a, b) => a - b));
       expect(LEVELS[0].counter).toBe('');
       for (const [i, e] of div) {
         const level = levelOf(e);

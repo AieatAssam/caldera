@@ -60,17 +60,17 @@
     "scanned": 1
   },
   {
-    "seed": 441,
+    "seed": 840,
     "biome": "jungle",
     "hazards": [
       "lava"
     ],
     "modifiers": [],
-    "budget": 710,
-    "par": 471,
-    "cost": 471,
-    "baselineTicksToLoss": 554,
-    "planSummary": "diversion cut 2 d4 + plug",
+    "budget": 20,
+    "par": 12,
+    "cost": 12,
+    "baselineTicksToLoss": 668,
+    "planSummary": "diversion cut 1 d4",
     "counter": "diversion",
     "scanned": 14
   },
@@ -120,19 +120,21 @@
     "scanned": 1
   },
   {
-    "seed": 840,
+    "seed": 1113,
     "biome": "jungle",
     "hazards": [
       "lava"
     ],
-    "modifiers": [],
-    "budget": 20,
-    "par": 12,
-    "cost": 12,
-    "baselineTicksToLoss": 668,
-    "planSummary": "diversion cut 1 d4",
+    "modifiers": [
+      "rain"
+    ],
+    "budget": 40,
+    "par": 24,
+    "cost": 24,
+    "baselineTicksToLoss": 793,
+    "planSummary": "diversion cut 2 d4",
     "counter": "diversion",
-    "scanned": 14
+    "scanned": 5
   },
   {
     "seed": 501,
@@ -167,21 +169,19 @@
     "scanned": 7
   },
   {
-    "seed": 1113,
-    "biome": "jungle",
+    "seed": 1944,
+    "biome": "desert",
     "hazards": [
       "lava"
     ],
-    "modifiers": [
-      "rain"
-    ],
-    "budget": 40,
-    "par": 24,
-    "cost": 24,
-    "baselineTicksToLoss": 793,
-    "planSummary": "diversion cut 2 d4",
+    "modifiers": [],
+    "budget": 120,
+    "par": 78,
+    "cost": 78,
+    "baselineTicksToLoss": 503,
+    "planSummary": "diversion cut 4 d3",
     "counter": "diversion",
-    "scanned": 5
+    "scanned": 15
   },
   {
     "seed": 1202,
@@ -298,19 +298,19 @@
     "scanned": 3
   },
   {
-    "seed": 1944,
-    "biome": "desert",
+    "seed": 441,
+    "biome": "jungle",
     "hazards": [
       "lava"
     ],
     "modifiers": [],
-    "budget": 120,
-    "par": 78,
-    "cost": 78,
-    "baselineTicksToLoss": 503,
-    "planSummary": "diversion cut 4 d3",
+    "budget": 710,
+    "par": 471,
+    "cost": 471,
+    "baselineTicksToLoss": 554,
+    "planSummary": "diversion cut 2 d4 + plug",
     "counter": "diversion",
-    "scanned": 15
+    "scanned": 14
   },
   {
     "seed": 2001,
