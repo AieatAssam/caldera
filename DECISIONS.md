@@ -77,3 +77,9 @@ User: buildings too blocky, wants a higher-poly world, a much bigger island, and
 - For the UI: `LevelEntry.counter` (the plan family, '' for a plain wall) and `Level.fumarole`; rain is no longer simulated falling from the sky, so the renderer should draw falling rain itself.
 - Solver/validation cost: with featured hazards the solver no longer tries a plain wall (validation runs the cheapest plain wall once itself, after the solve, then the twin); the build scans 24 seeds for the requested options and 12 per fallback, highest slots first. `npm run levels` 11.5 min wall at 8 workers on a quiet machine (27 min under a load average of ~25); tests/solver.test.ts 6:08 (50 levels, 361 s).
 - Multi-feature levels: the solver adds one counter per featured hazard, and validation proves the combined plan beats the plain plan, not that every tag is needed. Slots 52 and 56 (par 49 and 42) are early-evacuation levels whose wall tags are barely built. secondVent never validated together with wildfire (slots 39, 45, 51, 55, 57 fell back by dropping it).
+
+## Outside review (Codex, gpt-6.2-sol), 2026-12-09
+Full text in REVIEW.md. Accepted plan, in waves with disjoint file ownership:
+- Wave 1 (parallel): G1 game fixes + event queue + records/medals model (src/game); R7 carried-charge crash + render/mesher/overlay/particle performance (src/render); A1 audio engine, synthesised SFX, CC0 music/ambience with a credits manifest (src/audio, public/audio); U6 input fixes, in-place quick retry, narrow HUD, forecast off the frame (src/main.ts, src/ui).
+- Wave 2: wire audio + settings, medals/streaks/achievements/debrief causes/retry-with-plan UI, visual fidelity pass (contact shadows, lava, water, fire/smoke), diversion mission and curated first chapter (solver work), short-session modes (rescue series, mutators).
+- Shared contract for wave 1: src/game/events.ts `GameEvent { tick, kind, x, z, y?, n?, cause?, id? }`, `Game.drainEvents()`, never part of the hash.
