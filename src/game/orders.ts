@@ -77,6 +77,7 @@ export const PIT_MATS: number[] = [Mat.SOIL, Mat.SAND, Mat.GRAVEL];
 export const MACHINE_CLAIM_BASE = 10000;
 
 const RETRY_TICKS = 15;
+const SAFE_KEEP = 2; // no borrow pit or spoil within this many columns of the safe point
 // Task refs: order id * SLOT + task index. Free refs (spoil dump or borrow pit) are -(column + 2).
 const SLOT = 65536;
 // Carrying token for dynamite; not a Mat.
@@ -182,10 +183,16 @@ export class OrderBook {
   readonly road: Uint8Array;
   private readonly g: Game;
   private readonly index: Map<number, Task>[] = [];
+  // Columns of unfinished earthwork tasks. Villagers never step onto one (they may step off), so nobody walks
+  // across a half-built berm or trench and strands on the far side.
+  private block: Uint8Array;
+  // Villager labour step rule.
+  private readonly walk: Step = (t, x0, z0, x1, z1) => this.block[x1 + z1 * t.world.w] === 0 && t.canStep(x0, z0, x1, z1);
 
   constructor(g: Game) {
     this.g = g;
     this.road = new Uint8Array(g.world.w * g.world.d);
+    this.block = new Uint8Array(g.world.w * g.world.d);
   }
 
   add(spec: OrderSpec): Order | null {
@@ -200,6 +207,7 @@ export class OrderBook {
     if (!plan) return null;
     const priority = spec.priority ?? 3;
     const tasks = plan.cols.map((col, k) => ({ col, targetTop: plan.targets[k], claimedBy: -1, done: false }));
+    if (spec.kind !== 'charge' && spec.kind !== 'pump') for (const tk of tasks) this.block[tk.col] = 1;
     switch (spec.kind) {
       case 'charge':
         return this.push('charge', priority, tasks, spec.x, spec.z, spec.radius, spec.depth ?? 0, -1);
@@ -247,6 +255,8 @@ export class OrderBook {
         if (o.kind === 'road') for (const tk of o.tasks) this.road[tk.col] = 1;
       }
     }
+    this.block.fill(0);
+    for (const o of this.orders) if (o.status === 'open' && isEarth(o)) for (const tk of o.tasks) if (!tk.done) this.block[tk.col] = 1;
   }
 
   brain(_g: Game, v: Villager): boolean {
@@ -254,8 +264,28 @@ export class OrderBook {
       this.drop(v);
       return false;
     }
-    if (v.task === -1 && !(v.carrying === 0 ? this.seekWork(v) : this.seekDelivery(v, v.id))) return false;
+    if (v.task === -1 && !(v.carrying === 0 ? this.seekWork(v) : this.seekDelivery(v, v.id, this.walk))) {
+      if (!v.path) this.clearSite(v);
+      return false;
+    }
     return this.run(v);
+  }
+
+  // An idle villager standing where an open task must fill would block that placement forever: step off to the
+  // nearest walkable column no open task needs (BFS order breaks ties).
+  private clearSite(v: Villager): void {
+    const W = this.g.world.w;
+    const c = v.x + v.z * W;
+    const needed = this.orders.some((o) => {
+      const tk = o.status === 'open' && isEarth(o) ? this.lookup(o, c) : undefined;
+      return tk !== undefined && !tk.done && this.modeOf(tk) === 'fill';
+    });
+    if (!needed) return;
+    const p = findPathToAny(this.g.terrain, v.x, v.z, (x, z) => this.block[x + z * W] === 0);
+    if (p) {
+      v.path = p;
+      v.pathPos = 0;
+    }
   }
 
   hashInto(mix: (n: number) => void): void {
@@ -335,13 +365,23 @@ export class OrderBook {
   // Walks to a borrow pit (a free walk, not a task). Fills need material; this is the source.
   borrowPit(w: Worker, step: Step = stepDefault): boolean {
     const z = this.zones();
-    const pit = this.nearest(w, step, (c) => z.pit[c] === 0 && this.walkable(c) && PIT_MATS.includes(this.g.terrain.topMat[c]));
+    const pit = this.nearest(
+      w,
+      step,
+      (c) => z.pit[c] === 0 && this.walkable(c) && PIT_MATS.includes(this.g.terrain.topMat[c]) && this.shallow(c),
+    );
     if (!pit) return false;
     w.task = -(pit.col + 2);
     w.path = pit.path;
     w.pathPos = 0;
     w.work = 0;
     return true;
+  }
+
+  // A borrow pit only takes a column no lower than any neighbour, so a pit field stays walkable (no moats).
+  private shallow(c: number): boolean {
+    const top = this.g.terrain.top;
+    return this.around(c).every((n) => top[n] <= top[c]);
   }
 
   // The task a worker holds, or null (also null when the claim has gone stale).
@@ -527,6 +567,10 @@ export class OrderBook {
       box(spoil, d.x - 1, d.z - 1, d.x + d.w, d.z + d.d);
       box(pit, d.x - 1, d.z - 1, d.x + d.w, d.z + d.d);
     }
+    // The evacuation point and its approach stay untouched.
+    const safe = this.g.level.safe;
+    box(spoil, safe.x - SAFE_KEEP, safe.z - SAFE_KEEP, safe.x + SAFE_KEEP, safe.z + SAFE_KEEP);
+    box(pit, safe.x - SAFE_KEEP, safe.z - SAFE_KEEP, safe.x + SAFE_KEEP, safe.z + SAFE_KEEP);
     for (const u of villagers) {
       if (!u.alive || u.evacuated) continue;
       spoil[u.x + u.z * w.w] = 1;
@@ -556,13 +600,13 @@ export class OrderBook {
 
   private seekWork(v: Villager): boolean {
     if (!this.due(v.id)) return false;
-    return this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0));
+    return this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0), this.walk);
   }
 
   // Fill task with no material: take over a reachable dig task, else dig a borrow pit.
   private fetch(v: Villager): boolean {
     this.drop(v);
-    const dig = this.nearest(v, stepDefault, (c) => this.openTask(c, 'dig') !== null);
+    const dig = this.nearest(v, this.walk, (c) => this.openTask(c, 'dig') !== null);
     if (dig) {
       const hit = this.openTask(dig.col, 'dig');
       if (hit) {
@@ -570,12 +614,12 @@ export class OrderBook {
         return this.run(v);
       }
     }
-    if (!this.borrowPit(v)) return false;
+    if (!this.borrowPit(v, this.walk)) return false;
     return this.run(v);
   }
 
   private reach(v: Villager, goal: (x: number, z: number) => boolean): Reach {
-    return this.reachWith(v, goal, () => this.g.move(v));
+    return this.reachWith(v, goal, () => this.g.move(v), this.walk);
   }
 
   private run(v: Villager): boolean {

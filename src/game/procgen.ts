@@ -15,14 +15,17 @@ const MIN_GROUND = SEA + 3;
 const MAX_GROUND = 16;
 const CONE_RADIUS = 12;
 const ISLAND_C = 32;
-const ISLAND_R = 24;
+const ISLAND_R = 26;
 const SITE_HALF = 6;
+const SITE_MIN = 22; // village site distance from the crater
+const SITE_MAX = 27;
+const HUT_CLEARANCE = CONE_RADIUS + 5; // every hut corner this far from the crater: room for earthworks
 const MIN_TREES = 20;
 const TREE_TRIES = 3000;
-const MAX_ATTEMPTS = 20;
+const MAX_ATTEMPTS = 60;
 const PREP_TICKS = 2400;
-const ERUPTION_TICKS = 2700;
-const VENT_RATE = 0.6;
+const ERUPTION_TICKS = 900;
+const VENT_RATE = 0.4;
 const NEIGH: readonly (readonly [number, number])[] = [
   [1, 0],
   [-1, 0],
@@ -139,7 +142,7 @@ function makeIsland(rng: Rng): Column[] {
 
 // Cone with a crater, rim and floor. Outside the rim the cone only raises the island.
 function addCrater(cols: Column[], rng: Rng): Crater {
-  const off = 5 + rng.int(5);
+  const off = 7 + rng.int(4);
   const angle = rng.float() * 2 * Math.PI;
   const cx = ISLAND_C + Math.round(off * Math.cos(angle));
   const cz = ISLAND_C + Math.round(off * Math.sin(angle));
@@ -162,14 +165,14 @@ function addCrater(cols: Column[], rng: Rng): Crater {
   return { x: cx, z: cz, floor, rimRadius };
 }
 
-// Flattest land window 19-24 columns from the crater; ground is its median height, clamped.
+// Flattest land window SITE_MIN-SITE_MAX columns from the crater; ground is its median height, clamped.
 function findSite(cols: Column[], crater: Crater): { x: number; z: number; ground: number } | null {
   let best: { x: number; z: number; ground: number } | null = null;
   let bestRange = Infinity;
   for (let z = 8; z < SIZE - 8; z++)
     for (let x = 8; x < SIZE - 8; x++) {
       const dv = Math.hypot(x - crater.x, z - crater.z);
-      if (dv < 19 || dv > 24) continue;
+      if (dv < SITE_MIN || dv > SITE_MAX) continue;
       const tops: number[] = [];
       for (let dz = -SITE_HALF; dz <= SITE_HALF; dz++)
         for (let dx = -SITE_HALF; dx <= SITE_HALF; dx++) {
@@ -205,7 +208,13 @@ function fits(cols: Column[], cand: Hut, others: Hut[]): boolean {
   );
 }
 
-function placeHuts(cols: Column[], site: { x: number; z: number }, rng: Rng): Hut[] | null {
+// Every footprint corner at least HUT_CLEARANCE from the crater.
+function clear(h: Hut, c: Crater): boolean {
+  const far = (x: number, z: number): boolean => Math.hypot(x - c.x, z - c.z) >= HUT_CLEARANCE;
+  return far(h.x, h.z) && far(h.x + h.w, h.z) && far(h.x, h.z + h.d) && far(h.x + h.w, h.z + h.d);
+}
+
+function placeHuts(cols: Column[], site: { x: number; z: number }, crater: Crater, rng: Rng): Hut[] | null {
   const count = 4 + rng.int(4);
   const huts: Hut[] = [];
   for (let i = 0; i < count; i++) {
@@ -221,7 +230,7 @@ function placeHuts(cols: Column[], site: { x: number; z: number }, rng: Rng): Hu
         value: i === 0 ? 250 : 100,
         residents: 2 + rng.int(3),
       };
-      if (fits(cols, cand, huts)) placed = cand;
+      if (fits(cols, cand, huts) && clear(cand, crater)) placed = cand;
     }
     if (!placed) return null;
     huts.push(placed);
@@ -405,14 +414,15 @@ function buildWorld(seed: number, cols: Column[], huts: Hut[], ground: number): 
   return world;
 }
 
-// Nearest beach column at least 8 from the village centre, preferring the side away from the volcano.
+// Nearest low soil column (2-3 above the waterline, so waves and sand slides never flood it) at least 8 from the
+// village centre, preferring the side away from the volcano.
 function pickSafe(cols: Column[], crater: Crater, centre: { x: number; z: number }): { x: number; z: number } | null {
   let best: { x: number; z: number } | null = null;
   let bestKey = Infinity;
   for (let z = 0; z < SIZE; z++)
     for (let x = 0; x < SIZE; x++) {
       const col = cols[cellIndex(x, z)];
-      if (!col.land || col.rock || col.water >= 0 || col.tree > 0 || col.top > SEA + 2) continue;
+      if (!col.land || col.rock || col.water >= 0 || col.tree > 0 || col.top < SEA + 3 || col.top > SEA + 4) continue;
       const ox = x - centre.x;
       const oz = z - centre.z;
       const d = Math.hypot(ox, oz);
@@ -448,11 +458,11 @@ function buildLevel(seed: number, rng: Rng): Level | null {
   const crater = addCrater(cols, rng);
   const site = findSite(cols, crater);
   if (!site) return null;
-  const huts = placeHuts(cols, site, rng);
+  const huts = placeHuts(cols, site, crater, rng);
   if (!huts) return null;
   const box = villageBox(huts);
   const centre = centreOf(huts);
-  if (Math.hypot(centre.x - crater.x, centre.z - crater.z) < 16) return null;
+
   const reserved = new Uint8Array(SIZE * SIZE);
   if (!flattenVillage(cols, box, site.ground, reserved)) return null;
   carveGully(cols, crater, centre, site.ground, box, reserved);

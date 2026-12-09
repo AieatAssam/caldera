@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "preview": "vite preview",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "levels": "node --import ./scripts/register.mjs scripts/build-levels.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

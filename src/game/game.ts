@@ -5,7 +5,7 @@ import type { BuildingDef, Level } from './level';
 import { OrderBook } from './orders';
 import { CHEAPEST_ACTION, COSTS } from './economy';
 import { Fleet } from './machines';
-import { findPath } from './path';
+import { findPathToAny } from './path';
 import { DX, DZ, Terrain } from './terrain';
 
 export type Phase = 'survey' | 'prepare' | 'eruption' | 'over';
@@ -156,20 +156,26 @@ export class Game {
   }
 
   evacuate(): void {
-    const safe = this.level.safe;
     for (const v of this.villagers) {
       if (!v.alive || v.evacuated) continue;
       v.evacuating = true;
-      v.path = findPath(this.terrain, v.x, v.z, safe.x, safe.z);
+      v.path = this.pathToSafe(v);
       v.pathPos = 0;
     }
+  }
+
+  // Arrival counts within distance 1 of the safe point, so the path may end at any of those columns (the safe
+  // column itself can be flooded or built on).
+  private pathToSafe(v: Villager): Int32Array | null {
+    const safe = this.level.safe;
+    return findPathToAny(this.terrain, v.x, v.z, (x, z) => Math.abs(x - safe.x) + Math.abs(z - safe.z) <= 1);
   }
 
   step(): void {
     if (this.phase === 'survey' || this.phase === 'over') return;
     if (this.phase === 'eruption') this.emitVents();
     simStep(this.world);
-    this.terrain.refresh();
+    this.terrain.refreshAwake();
     this.orders.update();
     for (const v of this.villagers) this.updateVillager(v);
     this.fleet.update();
@@ -332,7 +338,7 @@ export class Game {
         this.enter(v, nx, nz);
         v.pathPos++;
       } else if (v.evacuating) {
-        v.path = findPath(t, v.x, v.z, safe.x, safe.z);
+        v.path = this.pathToSafe(v);
         v.pathPos = 0;
       } else {
         v.path = null;

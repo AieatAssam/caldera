@@ -265,6 +265,34 @@ describe('labour', () => {
     expect(g.terrain.top[col(12, 12)]).toBe(TOP);
   });
 
+  it('an idle villager standing on a fill column steps off so the placement goes ahead', () => {
+    const g = new Game(makeLevel({ residents: [1, 1] }));
+    const o = g.orders.add({ kind: 'berm', x0: 12, z0: 10, x1: 12, z1: 10, height: 1 });
+    if (!o) throw new Error('berm rejected');
+    g.startPrepare();
+    const idleOne = (): Villager | undefined => g.villagers.find((v) => v.id !== o.tasks[0].claimedBy && v.task === -1 && v.carrying === 0);
+    runUntil(g, () => o.tasks[0].claimedBy >= 0 && idleOne() !== undefined, 200);
+    const idle = idleOne();
+    if (!idle) throw new Error('no idle villager');
+    idle.x = 12;
+    idle.z = 10;
+    idle.path = null;
+    runUntil(g, () => o.status === 'done', 2000);
+    expect(g.terrain.top[col(12, 10)]).toBe(TOP + 1);
+    expect(idle.x + idle.z * W).not.toBe(col(12, 10));
+  });
+
+  it('never digs borrow pits or dumps spoil at the safe point', () => {
+    const g = new Game(makeLevel());
+    const near = [col(SAFE.x, SAFE.z), col(SAFE.x - 1, SAFE.z), col(SAFE.x, SAFE.z - 1), col(SAFE.x - 2, SAFE.z - 2)];
+    const before = tops(g, near);
+    const o = g.orders.add({ kind: 'berm', x0: 24, z0: 31, x1: 31, z1: 31, height: 2 });
+    if (!o) throw new Error('berm rejected');
+    g.startPrepare();
+    runUntil(g, () => o.status === 'done', 20000);
+    expect(tops(g, near)).toEqual(before);
+  });
+
   it('cancel releases the workers, who dump what they carry', () => {
     const g = new Game(makeLevel());
     const o = g.orders.add({ kind: 'trench', x0: 10, z0: 12, x1: 20, z1: 12, depth: 2 })!;

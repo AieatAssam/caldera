@@ -207,6 +207,17 @@ describe('Game', () => {
     });
   });
 
+  it('evacuates to a column next to the safe point when the safe column itself cannot be reached', () => {
+    const level = makeLevel();
+    fill(level.world, SAFE.x, 4, SAFE.z, SAFE.x, 6, SAFE.z, Mat.WOOD); // 3-high post: no step onto it
+    const g = new Game(level);
+    expect(findPath(g.terrain, g.villagers[0].x, g.villagers[0].z, SAFE.x, SAFE.z)).toBeNull();
+    g.startPrepare();
+    g.evacuate();
+    for (let t = 0; t < 1000 && g.evacuated < g.villagers.length; t++) g.step();
+    expect(g.evacuated).toBe(g.villagers.length);
+  });
+
   it('kills a villager standing in fire at once', () => {
     const g = new Game(makeLevel());
     const v = g.villagers[0];
