@@ -369,6 +369,7 @@ export class Hud {
     root.innerHTML = MARKUP;
     const { level } = deps.game;
     el(root, '#chips').textContent = briefingChips(level.biome, level.hazards, level.modifiers).join(' · ');
+    el(root, '#chips').title = el(root, '#chips').textContent ?? '';
     el(root, '#survey-hints').replaceChildren(
       ...[...(level.hazards ?? ['lava']).map((h) => HAZARD_HINT[h]), ...(level.modifiers ?? []).map((m) => MODIFIER_HINT[m])].map(
         (text) => {
@@ -384,6 +385,7 @@ export class Hud {
     if (deps.objective !== null) {
       el(root, '#objective-stat').hidden = false;
       el(root, '#objective').textContent = deps.objective;
+      el(root, '#objective').title = deps.objective;
     }
     this.beatBest = deps.beat;
     if (deps.beat !== null) el(root, '#beat-stat').hidden = false;
@@ -567,6 +569,11 @@ export class Hud {
   // The Daily best and this run's score against it: how far ahead or behind the player is.
   private updateBeat(): void {
     if (this.beatBest === null) return;
+    // Before the eruption every house still stands, so a delta would only flatter the player.
+    if (this.game.phase !== 'eruption' && this.game.phase !== 'over') {
+      el(this.root, '#beat').textContent = String(this.beatBest);
+      return;
+    }
     const delta = scoreOf(this.game).total - this.beatBest;
     el(this.root, '#beat').textContent = `${this.beatBest} (${delta >= 0 ? '+' : ''}${delta})`;
   }

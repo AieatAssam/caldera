@@ -331,7 +331,7 @@ export function objectiveLabel(levelIndex: number, seed: number): string {
     case 2:
       return 'no one dead';
     default:
-      return 'spend at most 75 % of the budget';
+      return 'spend ≤ 75 % of budget';
   }
 }
 
@@ -360,7 +360,7 @@ export function describeObjective(obj: BonusObjective): string {
     case 'no-deaths':
       return 'no one dead';
     case 'under-budget':
-      return `spend at most ${Math.round(obj.fraction * 100)} % of the budget`;
+      return `spend ≤ ${Math.round(obj.fraction * 100)} % of budget`;
   }
 }
 

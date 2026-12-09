@@ -335,7 +335,7 @@ describe('objective wording', () => {
     expect(describeObjective({ kind: 'save-building', building: 3 })).toBe('keep house 4 standing');
     expect(describeObjective({ kind: 'no-machines' })).toBe('hire no machines');
     expect(describeObjective({ kind: 'no-deaths' })).toBe('no one dead');
-    expect(describeObjective({ kind: 'under-budget', fraction: 0.75 })).toBe('spend at most 75 % of the budget');
+    expect(describeObjective({ kind: 'under-budget', fraction: 0.75 })).toBe('spend ≤ 75 % of budget');
   });
 });
 
@@ -345,7 +345,7 @@ describe('objective labels', () => {
       ['save-building', 'keep a house standing'],
       ['no-machines', 'hire no machines'],
       ['no-deaths', 'no one dead'],
-      ['under-budget', 'spend at most 75 % of the budget'],
+      ['under-budget', 'spend ≤ 75 % of budget'],
     ]);
     for (let i = 0; i < 60; i++) {
       const seed = 1000 + i * 7;

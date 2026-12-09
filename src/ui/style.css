@@ -110,7 +110,7 @@ button:focus-visible {
   height: 34px;
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 16px;
   padding: 0 14px;
   border-top: 0;
   border-left: 0;
@@ -126,6 +126,21 @@ button:focus-visible {
   display: flex;
   align-items: baseline;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* The long text stats give way first, cut with an ellipsis (their full text is in the title). */
+#briefing,
+#objective-stat {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+#briefing .val,
+#objective-stat .val {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Left column: tool rail over the plant panel */

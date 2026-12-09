@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import './debug';
-import { freshProfile, serialize, STORAGE_KEY, type Profile } from '../src/game/meta';
+import { dailyIndex, freshProfile, serialize, STORAGE_KEY, type Profile } from '../src/game/meta';
+import { LEVEL_COUNT } from '../src/game/levels';
 
 const SHOT = 'e2e/screenshots';
 
@@ -64,6 +65,8 @@ test('a win with the solver plan shows a medal, the next target, and the medal i
   await page.screenshot({ path: `${SHOT}/loop-win.png` });
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await ready(page);
+  // A cleared level counts as the tutorial being done: the title's primary button continues the campaign.
+  await expect(page.locator('[data-view="menu"] button.primary')).toHaveText('Continue: level 2');
   await page.getByRole('button', { name: 'Campaign', exact: true }).click();
   await expect(page.locator('table.levels tbody tr').nth(0).locator('td.medal')).toHaveText(new RegExp(medal, 'i'));
   await page.screenshot({ path: `${SHOT}/loop-campaign.png` });
@@ -111,4 +114,22 @@ test('the achievements panel shows the count out of 12', async ({ page }) => {
   await expect(page.locator('[data-ach-title]')).toHaveText(/Achievements \d+\/12/);
   await expect(page.locator('.achievement-list li')).toHaveCount(12);
   await page.screenshot({ path: `${SHOT}/loop-achievements.png` });
+});
+
+test('a returning Daily player sees today\'s best, attempts and streak on the title, and the best to beat in the HUD', async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const profile = freshProfile();
+  profile.dailies[today] = { date: today, challengeId: dailyIndex(today, LEVEL_COUNT), bestScore: 500, attempts: 2 };
+  await seeded(page, profile);
+  await expect(page.locator('[data-view="menu"]')).toContainText('Today: best 500, 2 attempts · streak 1 day');
+  await page.getByRole('button', { name: 'Daily challenge', exact: true }).click();
+  await ready(page);
+  await expect(page.locator('#beat-stat')).toBeVisible();
+  // Before the eruption the HUD shows the best alone: a delta against an untouched village would flatter.
+  await expect(page.locator('#beat')).toHaveText('500');
+  await page.screenshot({ path: `${SHOT}/loop-daily.png` });
 });
