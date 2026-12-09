@@ -27,3 +27,14 @@ Seed -> island; no-intervention loses; solver saves within B; 50-seed solver tes
 ## M7 hazards, biomes, modifiers — done (counters proven by solver; flood, ashfall, rain, night are pressure only: see DECISIONS)
 ## M8 polish, tutorial, perf, deploy — done (houses, people, smooth terrain, night, tutorial, README, Pages deploy)
 GitHub repo + Pages via Actions: done early, https://aieatassam.github.io/caldera/ (CI runs typecheck, unit, e2e, then deploys).
+
+## R1 outside review (Codex gpt-6.2-sol, REVIEW.md) — done
+| Area | Result |
+|---|---|
+| Bugs | charge crash, loss payout, stranded evacuees, in-tick terrain, budget rule, input cancel/repeat, save merge, startup input race: fixed with tests |
+| Performance | mesher idle O(1) via sim dirty blocks; particles 900 KB -> 32 KB/frame as billboards; render scale; forecast in a worker; no page reloads |
+| Fidelity | lava crust/streaks, water ripples/glints, contact shadows, flame/smoke billboards with wind, eruption sky, rain streaks |
+| Sound | WebAudio mixer, ~40 synthesised event cues, CC0 ambience beds and three CC0 music tracks (CREDITS.md), settings and credits panel |
+| Fun / replay | medals with next target, bonus objectives, debrief with causes and Show me, timeline, retry / retry with plan, daily streak, rescue run, 12 achievements, ready check, focus cameras |
+| Design | runny hot lava with crust; 6 diversion levels; lahar demoted to pressure; par floor rejects free wins |
+Open: shoreline foam, fog, steam; eruption music loop seam; level 4 (hard diversion) precedes the cheap ones.
