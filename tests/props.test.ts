@@ -270,7 +270,7 @@ describe('villager figures', () => {
     const early = villagerBytes(g, 1);
     const later = villagerBytes(g, 1.25);
     expect(early.length).toBe(later.length);
-    expect(early.length).toBe(n * 11 * 36 * VERTEX_BYTES); // shadow, legs, torso, head, arms, blade, load, fuse, marker
+    expect(early.length).toBe(n * (2 * 6 + 10 * 36) * VERTEX_BYTES); // two shadow quads, legs, torso, head, arms, blade, load, fuse, marker
     g.villagers[0].path = Int32Array.from([g.villagers[0].x]);
     g.villagers[0].task = 0;
     g.villagers[0].carrying = Mat.SAND;

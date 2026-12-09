@@ -3,6 +3,7 @@ import { VERTEX_BYTES, type RegionMesh } from './mesh';
 import type { Lighting, Renderer, RendererOptions } from './renderer';
 import { clampScale, noteWebGPUContext } from './context';
 import { LossState } from './loss';
+import { joinBytes, splitTagged } from './geometry';
 
 // WGSL port of the GLSL in webgl2.ts; the maths is kept term for term so both backends look the same.
 // Clip z comes from the GL-style camera (-1..1) and is remapped to WebGPU's 0..1 in the vertex shader.
@@ -15,7 +16,7 @@ struct Scene {
   night: f32,
   windowsLit: f32,
   rain: f32,
-  pad0: f32,
+  erupt: f32,
   pad1: f32,
   pad2: f32,
   right: vec4f, // screen-right and screen-up directions in world space, for the billboard pass
@@ -89,21 +90,56 @@ fn emissive_of(v: VsOut) -> f32 {
   return max(v.emissive, v.window * scene.windowsLit);
 }
 
-// Same light as the GLSL: axis faces 0.80 along x, 0.62 along z, 1.00 up, 0.45 down; derived normals count as up.
+// The one sun, shared with webgl2.ts (same literal).
+const SUN = vec3f(0.4183, 0.7170, 0.5577);
+
+fn hash2(p: vec2f) -> f32 {
+  return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
+}
+
+fn vnoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), u.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+
+// Same light and materials as the GLSL: ambient 0.5 plus 0.7 of the sun; lava, water and windows picked by their vertex data.
 fn lit(v: VsOut) -> vec4f {
   let flicker = 1.0 + 0.06 * sin(scene.time * 6.0 + v.world.x * 1.7 + v.world.y * 2.3 + v.world.z * 0.9);
-  let derived = normalize(cross(dpdx(v.world), dpdy(v.world)));
+  let derived = abs(normalize(cross(dpdx(v.world), dpdy(v.world))));
   let n = select(v.normal, derived, v.derived > 0.5);
-  let up = select(0.45, 1.0, v.derived > 0.5 || n.y > 0.0);
-  let light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
+  let light = 0.5 + 0.7 * max(dot(n, SUN), 0.0);
   let tint = mix(vec3f(1.0), vec3f(0.4, 0.48, 0.66), scene.night) * mix(vec3f(1.0), vec3f(0.78, 0.82, 0.9), scene.rain);
   var base = v.color.rgb;
-  if (v.window > 0.5) {
+  let window = v.window > 0.5;
+  if (window) {
     base = mix(vec3f(0.13, 0.16, 0.22), base, scene.windowsLit);
   }
-  let lit_colour = base * light * tint;
-  let glowing = base * flicker * (1.0 + 0.3 * scene.night);
-  return vec4f(mix(lit_colour, glowing, emissive_of(v)), v.color.a);
+  let emissive = emissive_of(v);
+  let lava = !window && v.emissive > 0.5 && v.color.a > 0.99 && v.color.r > 0.9 && v.color.b < 0.25;
+  let water = !window && v.color.a > 0.5 && v.color.a < 0.65 && v.color.b > v.color.r * 1.8;
+  var glowing = base * flicker * (1.0 + 0.3 * scene.night);
+  if (lava) {
+    let q = v.world.xz;
+    let crust = vnoise(q * 0.9 + vec2f(scene.time * 0.05, -scene.time * 0.03));
+    let streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + crust * 6.0 - scene.time * 2.0);
+    let cooled = smoothstep(0.44, 0.6, crust);
+    let hot = base * (1.1 + 0.3 * streak);
+    let cool = base * vec3f(0.2, 0.06, 0.035);
+    glowing = mix(hot, cool, cooled);
+    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * 0.6);
+  }
+  var col = mix(base * light * tint, glowing, emissive);
+  if (water) {
+    let q = v.world.xz;
+    let rip = vec2f(sin(q.x * 1.6 + scene.time * 0.9 + sin(q.y * 1.3 - scene.time * 0.5)), cos(q.y * 1.5 - scene.time * 0.8 + sin(q.x * 1.1)));
+    let wn = normalize(vec3f(rip.x * 0.06, 1.0, rip.y * 0.06));
+    let glint = pow(max(dot(wn, normalize(SUN + vec3f(0.0, 1.0, 0.0))), 0.0), 60.0);
+    col = col * (0.97 + 0.03 * rip.x);
+    col = col + vec3f(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - scene.night * 0.6);
+  }
+  return vec4f(col, v.color.a);
 }
 
 struct FxOut {
@@ -148,12 +184,21 @@ const HAZE_STEP: f32 = 0.009;
 @fragment
 fn post_fs(v: PostOut) -> @location(0) vec4f {
   let vUv = v.uv;
-  var heat = textureSampleLevel(uFx, samp, gl_uv(vUv), 0.0).g;
+  let f0 = textureSampleLevel(uFx, samp, gl_uv(vUv), 0.0);
+  var heat = f0.g;
   for (var i = 1; i <= 6; i++) {
     heat = max(heat, textureSampleLevel(uFx, samp, gl_uv(vUv - vec2f(0.0, f32(i) * HAZE_STEP)), 0.0).g);
   }
   let uv = vUv + heat * 0.0035 * vec2f(sin(vUv.y * 220.0 + scene.time * 7.0), cos(vUv.x * 180.0 + scene.time * 5.0));
   var col = textureSampleLevel(uScene, samp, gl_uv(uv), 0.0).rgb;
+  // Sky gradient, as in webgl2.ts: only pixels that show the clear colour with no geometry behind them.
+  let sky_day = vec3f(0.106, 0.137, 0.188);
+  let sky_night = vec3f(0.031, 0.043, 0.086);
+  let top = mix(mix(sky_day, vec3f(0.09, 0.085, 0.09), scene.erupt), sky_night, scene.night);
+  let horizon = mix(mix(vec3f(0.23, 0.27, 0.33), vec3f(0.42, 0.22, 0.12), scene.erupt), vec3f(0.05, 0.06, 0.11), scene.night);
+  let sky = mix(horizon, top, smoothstep(0.4, 1.0, vUv.y));
+  let clear = (1.0 - f0.a) * (step(distance(col, sky_day), 0.03) + step(distance(col, sky_night), 0.03));
+  col = mix(col, sky, clamp(clear, 0.0, 1.0));
   var glow = vec3f(0.0);
   for (var i = 0; i < 8; i++) {
     let radius = select(0.014, 0.006, i < 4);
@@ -449,6 +494,7 @@ function buildGpu(device: GPUDevice, context: GPUCanvasContext, format: GPUTextu
   const regions = new Map<number, RegionBuffers>();
   const chunks = dynamicBuffer(VERTEX_BYTES, false);
   const particles = dynamicBuffer(VERTEX_BYTES, false);
+  let chunkShadows: Uint8Array = new Uint8Array(0); // shadow quads of the last chunk upload, drawn with the particles
   const billboards = dynamicBuffer(BILLBOARD_BYTES, true);
 
   const drawStatic = (pass: GPURenderPassEncoder, b: VertexBuffer | null): void => {
@@ -523,13 +569,18 @@ function buildGpu(device: GPUDevice, context: GPUCanvasContext, format: GPUTextu
       const old = regions.get(index);
       old?.opaque?.buffer.destroy();
       old?.translucent?.buffer.destroy();
-      regions.set(index, { opaque: createStatic(mesh.opaque), translucent: createStatic(mesh.translucent) });
+      // Shadow quads leave the opaque list and join the translucent one, so they blend over the ground they lie on.
+      const shade = splitTagged(mesh.opaque);
+      regions.set(index, { opaque: createStatic(shade.plain), translucent: createStatic(joinBytes([mesh.translucent, shade.shadow])) });
     },
     uploadChunks(vertices) {
-      chunks.write(vertices);
+      const split = splitTagged(vertices);
+      chunkShadows = split.shadow;
+      chunks.write(split.plain);
     },
     uploadParticles(vertices) {
-      particles.write(vertices);
+      // Point vertices are not drawn here: they reach the billboard pass through uploadBillboards.
+      particles.write(joinBytes([splitTagged(vertices).plain, chunkShadows]));
     },
     uploadBillboards(instances) {
       billboards.write(instances);
@@ -557,6 +608,7 @@ function buildGpu(device: GPUDevice, context: GPUCanvasContext, format: GPUTextu
       uniforms[18] = lighting.night ? 1 : 0;
       uniforms[19] = lighting.windowsLit ? 1 : 0;
       uniforms[20] = lighting.rain ? 1 : 0;
+      uniforms[21] = lighting.windowsLit && !lighting.night ? 1 : 0;
       // Screen-right and screen-up in world space: the rows of viewProj, normalised.
       const right = Math.hypot(viewProj[0], viewProj[4], viewProj[8]) || 1;
       const up = Math.hypot(viewProj[1], viewProj[5], viewProj[9]) || 1;

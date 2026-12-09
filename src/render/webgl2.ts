@@ -3,6 +3,7 @@ import { VERTEX_BYTES, type RegionMesh } from './mesh';
 import type { Lighting, Renderer, RendererOptions } from './renderer';
 import { LossState } from './loss';
 import { clampScale } from './context';
+import { joinBytes, splitTagged } from './geometry';
 
 // Normal index order matches mesh.ts faces: +x, -x, +y, -y, +z, -z.
 const VERT = `#version 300 es
@@ -34,6 +35,8 @@ void main() {
 
 // Output 0 is the lit colour. Output 1 is the fx mask: r = emissive, g = heat (1 where emissive).
 // Translucent and smoke passes bind only output 0, so they never write the mask.
+// Materials are told apart by what the vertex carries: lava is opaque, emissive and orange; water is translucent with
+// alpha 0.59 and blue-dominant; a window is flagged by WINDOW_BIT (vWindow). The sun is shared with webgpu.ts.
 const FRAG = `#version 300 es
 precision highp float;
 in vec3 vPos;
@@ -48,23 +51,55 @@ uniform float uRain;
 uniform float uWindowsLit;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
+const vec3 SUN = vec3(0.4183, 0.7170, 0.5577); // unit length: (0.42, 0.72, 0.56) normalised
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 void main() {
   float flicker = 1.0 + 0.06 * sin(uTime * 6.0 + vPos.x * 1.7 + vPos.y * 2.3 + vPos.z * 0.9);
-  vec3 n = vDerived > 0.5 ? normalize(cross(dFdx(vPos), dFdy(vPos))) : vNormal;
-  // Axis faces: +x and -x 0.80, +z and -z 0.62, top 1.00, bottom 0.45. Derived normals are sign-free, so they take the top value.
-  float up = vDerived > 0.5 || n.y > 0.0 ? 1.0 : 0.45;
-  float light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
+  vec3 n = vDerived > 0.5 ? abs(normalize(cross(dFdx(vPos), dFdy(vPos)))) : vNormal;
+  // One sun: ambient 0.5 plus 0.7 of the sun's share, so a top face is 1.0, +x 0.79, +z 0.89 and a bottom face 0.5.
+  float light = 0.5 + 0.7 * max(dot(n, SUN), 0.0);
   // Night: a dim, cool sun and sky. Emissive surfaces keep their colour and get a little more gain.
   vec3 tint = mix(vec3(1.0), vec3(0.4, 0.48, 0.66), uNight) * mix(vec3(1.0), vec3(0.78, 0.82, 0.9), uRain);
   vec3 base = vColor.rgb;
   float emissive = vEmissive;
-  if (vWindow > 0.5) {
+  bool window = vWindow > 0.5;
+  if (window) {
     base = mix(vec3(0.13, 0.16, 0.22), base, uWindowsLit);
     emissive = max(emissive, uWindowsLit);
   }
-  vec3 lit = base * light * tint;
+  bool lava = !window && vEmissive > 0.5 && vColor.a > 0.99 && vColor.r > 0.9 && vColor.b < 0.25;
+  bool water = !window && vColor.a > 0.5 && vColor.a < 0.65 && vColor.b > vColor.r * 1.8;
   vec3 glowing = base * flicker * (1.0 + 0.3 * uNight);
-  fragColor = vec4(mix(lit, glowing, emissive), vColor.a);
+  if (lava) {
+    // Hot core and cooling crust: slow crust blobs, streaks of heat drifting across the surface, and a bright front on
+    // the vertical faces where lava meets air or rock.
+    vec2 q = vPos.xz;
+    float crust = vnoise(q * 0.9 + vec2(uTime * 0.05, -uTime * 0.03));
+    float streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + crust * 6.0 - uTime * 2.0);
+    float cooled = smoothstep(0.44, 0.6, crust);
+    vec3 hot = base * (1.1 + 0.3 * streak);
+    vec3 cool = base * vec3(0.2, 0.06, 0.035);
+    glowing = mix(hot, cool, cooled);
+    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * 0.6);
+  }
+  vec3 lit = base * light * tint;
+  vec3 col = mix(lit, glowing, emissive);
+  if (water) {
+    // Ripples bend the top face; the sun glints off them.
+    vec2 q = vPos.xz;
+    vec2 rip = vec2(sin(q.x * 1.6 + uTime * 0.9 + sin(q.y * 1.3 - uTime * 0.5)), cos(q.y * 1.5 - uTime * 0.8 + sin(q.x * 1.1)));
+    vec3 wn = normalize(vec3(rip.x * 0.06, 1.0, rip.y * 0.06));
+    float glint = pow(max(dot(wn, normalize(SUN + vec3(0.0, 1.0, 0.0))), 0.0), 60.0);
+    col *= 0.97 + 0.03 * rip.x;
+    col += vec3(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - uNight * 0.6);
+  }
+  fragColor = vec4(col, vColor.a);
   fxMask = vec4(emissive, step(0.001, vEmissive), 0.0, 1.0);
 }`;
 
@@ -85,14 +120,25 @@ uniform sampler2D uFx;
 uniform float uTime;
 uniform float uAspect;
 uniform float uNight;
+uniform float uEruption;
 in vec2 vUv;
 out vec4 fragColor;
 const float HAZE_STEP = 0.009; // 6 steps = 0.054 of the screen height, about 40px at 720p
+// Sky gradient for pixels that show the clear colour (fx alpha 0 and the sky's own colour): warm and ash-dark in an
+// eruption, cool and dim at night. Smoke and water over the sky keep their colours.
+const vec3 SKY_DAY = vec3(0.106, 0.137, 0.188);
+const vec3 SKY_NIGHT = vec3(0.031, 0.043, 0.086);
 void main() {
-  float heat = texture(uFx, vUv).g;
+  vec4 f0 = texture(uFx, vUv);
+  float heat = f0.g;
   for (int i = 1; i <= 6; i++) heat = max(heat, texture(uFx, vUv - vec2(0.0, float(i) * HAZE_STEP)).g);
   vec2 uv = vUv + heat * 0.0035 * vec2(sin(vUv.y * 220.0 + uTime * 7.0), cos(vUv.x * 180.0 + uTime * 5.0));
   vec3 col = texture(uScene, uv).rgb;
+  vec3 top = mix(mix(SKY_DAY, vec3(0.09, 0.085, 0.09), uEruption), SKY_NIGHT, uNight);
+  vec3 horizon = mix(mix(vec3(0.23, 0.27, 0.33), vec3(0.42, 0.22, 0.12), uEruption), vec3(0.05, 0.06, 0.11), uNight);
+  vec3 sky = mix(horizon, top, smoothstep(0.4, 1.0, vUv.y));
+  float clear = (1.0 - f0.a) * step(distance(col, SKY_DAY), 0.03) + (1.0 - f0.a) * step(distance(col, SKY_NIGHT), 0.03);
+  col = mix(col, sky, clamp(clear, 0.0, 1.0));
   vec3 glow = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     float radius = i < 4 ? 0.006 : 0.014;
@@ -279,6 +325,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
   const pFx = gl.getUniformLocation(postProgram, 'uFx');
   const pTime = gl.getUniformLocation(postProgram, 'uTime');
   const pNight = gl.getUniformLocation(postProgram, 'uNight');
+  const pErupt = gl.getUniformLocation(postProgram, 'uEruption');
   const pAspect = gl.getUniformLocation(postProgram, 'uAspect');
   gl.useProgram(postProgram);
   gl.uniform1i(pScene, 0);
@@ -349,6 +396,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
 
   const regions = new Map<number, { opaque: GpuBuffer; translucent: GpuBuffer }>();
   const chunks = makeBuffer();
+  let chunkShadows: Uint8Array = new Uint8Array(0); // shadow quads of the last chunk upload, drawn with the particles
   const particles = makeBuffer();
   const billboards = makeInstanceBuffer();
   const BOTH = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
@@ -388,6 +436,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
     gl.uniform1f(pTime, timeSec);
     gl.uniform1f(pAspect, t.width / t.height);
     gl.uniform1f(pNight, lighting.night ? 1 : 0);
+    gl.uniform1f(pErupt, lighting.windowsLit && !lighting.night ? 1 : 0);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -414,14 +463,19 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
         r = { opaque: makeBuffer(), translucent: makeBuffer() };
         regions.set(index, r);
       }
-      fill(r.opaque, mesh.opaque, gl.STATIC_DRAW, VERTEX_BYTES);
-      fill(r.translucent, mesh.translucent, gl.STATIC_DRAW, VERTEX_BYTES);
+      // Shadow quads leave the opaque list and join the translucent one, so they blend over the ground they lie on.
+      const shade = splitTagged(mesh.opaque);
+      fill(r.opaque, shade.plain, gl.STATIC_DRAW, VERTEX_BYTES);
+      fill(r.translucent, joinBytes([mesh.translucent, shade.shadow]), gl.STATIC_DRAW, VERTEX_BYTES);
     },
     uploadChunks(vertices) {
-      fill(chunks, vertices, gl.DYNAMIC_DRAW, VERTEX_BYTES);
+      const split = splitTagged(vertices);
+      chunkShadows = split.shadow;
+      fill(chunks, split.plain, gl.DYNAMIC_DRAW, VERTEX_BYTES);
     },
     uploadParticles(vertices) {
-      fill(particles, vertices, gl.DYNAMIC_DRAW, VERTEX_BYTES);
+      // Point vertices are not drawn here: they reach the billboard pass through uploadBillboards.
+      fill(particles, joinBytes([splitTagged(vertices).plain, chunkShadows]), gl.DYNAMIC_DRAW, VERTEX_BYTES);
     },
     uploadBillboards(instances) {
       fill(billboards, instances, gl.DYNAMIC_DRAW, BILLBOARD_BYTES);

@@ -1,5 +1,5 @@
 import type { Building } from '../game/game';
-import { DERIVED_NORMAL, Geometry, IDENTITY, box } from './geometry';
+import { DERIVED_NORMAL, Geometry, IDENTITY, SHADOW_TAG, box } from './geometry';
 
 type Rgba = readonly [number, number, number, number];
 const rgba = (r: number, g: number, b: number): Rgba => [r, g, b, 255];
@@ -14,12 +14,29 @@ const FRAME = rgba(60, 44, 32);
 const GLASS = rgba(255, 206, 120);
 const BRICK = rgba(140, 64, 46);
 
+// Contact shadow on the ground round a footprint: three flat translucent rings, widening and fading, just above footing.
+// The renderer draws shadow quads after the opaque pass, so the ground shows through them.
+function groundShadow(g: Geometry, d: Building['def'], y: number): void {
+  for (const [grow, alpha] of [
+    [0.45, 70],
+    [0.25, 90],
+    [0.05, 120],
+  ] as const) {
+    const x0 = d.x - grow;
+    const x1 = d.x + d.w + grow;
+    const z0 = d.z - grow;
+    const z1 = d.z + d.d + grow;
+    g.quad([x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1], SHADOW_TAG, [0, 0, 0, alpha], 0, [0, 1, 0]);
+  }
+}
+
 // A standing house over a building footprint: plastered walls on a dark plinth with timber posts and beams, a gabled
 // roof with eaves in a colour chosen by index, a chimney, a door and two windows a side. Barns (12+ columns) are
 // larger, with red walls, a grey roof and a wide door. The ridge runs along the footprint's long side. The plinth reaches
 // down to footing, the lowest ground surface under the footprint, so the house never floats over a slope.
 export function emitHouse(g: Geometry, b: Building, index: number, footing: number = b.floor): void {
   const d = b.def;
+  groundShadow(g, d, footing + 0.02);
   const barn = d.w * d.d >= 12;
   const alongX = d.w >= d.d;
   const a0 = alongX ? d.x : d.z;

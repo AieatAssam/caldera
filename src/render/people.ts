@@ -1,6 +1,6 @@
 import type { Game, Villager } from '../game/game';
 import { colourOf } from './palette';
-import { box, compose, Geometry, type Frame, IDENTITY, rotation } from './geometry';
+import { box, compose, Geometry, type Frame, IDENTITY, rotation, SHADOW_TAG } from './geometry';
 
 type Rgba = readonly [number, number, number, number];
 const SHIRTS: readonly Rgba[] = [
@@ -13,7 +13,6 @@ const SHIRTS: readonly Rgba[] = [
 const SKIN: Rgba = [224, 172, 130, 255];
 const TROUSERS: Rgba = [84, 92, 116, 255];
 const TOOL: Rgba = [150, 150, 160, 255];
-const SHADOW: Rgba = [24, 24, 24, 255];
 const EVACUATING: Rgba = [60, 220, 230, 255]; // the cyan accent of the evacuation order
 // Carry token for dynamite (orders.ts DYNAMITE): not a material id, so it has its own look.
 export const CARRY_DYNAMITE = 255;
@@ -134,7 +133,7 @@ function poseOf(v: Villager, st: Walker, moving: boolean, t: number): Pose {
   return { swingL: 0, swingR: 0, armL: 0, armR: 0, loadFront: false };
 }
 
-// Emits one villager as a ground shadow and eleven boxes, always the same count so the vertex count is fixed: two legs,
+// Emits one villager as two shadow quads and eleven boxes, always the same count so the vertex count is fixed: two legs,
 // torso, head, two arms, a shovel blade (zero-sized unless digging), the carried load (zero-sized unless carrying), a
 // dynamite fuse (zero-sized unless carrying dynamite) and a cyan marker over the head (zero-sized unless evacuating).
 function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number): void {
@@ -166,7 +165,14 @@ function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number):
   const armR = compose(body, hinge([SHOULDER_X, SHOULDER_Y, 0], pose.armR));
   const digging = v.alive && v.task >= 0 && v.carrying === 0 && !moving;
   // A dark slab under the feet keeps the figure readable on any ground colour and marks where it stands.
-  box(geo, [p.x - 0.24, p.y + 0.005, p.z - 0.24], [p.x + 0.24, p.y + 0.025, p.z + 0.24], IDENTITY, SHADOW);
+  // Contact shadow: two soft translucent rings on the ground under the figure (see houses.ts groundShadow).
+  for (const [r, alpha] of [
+    [0.3, 70],
+    [0.18, 110],
+  ] as const) {
+    const y = p.y + 0.01;
+    geo.quad([p.x - r, y, p.z - r, p.x + r, y, p.z - r, p.x + r, y, p.z + r, p.x - r, y, p.z + r], SHADOW_TAG, [0, 0, 0, alpha], 0, [0, 1, 0]);
+  }
 
   box(geo, [-HIP_X - 0.07, 0, -0.07], [-HIP_X + 0.07, LEG_LEN, 0.07], legL, paint(TROUSERS));
   box(geo, [HIP_X - 0.07, 0, -0.07], [HIP_X + 0.07, LEG_LEN, 0.07], legR, paint(TROUSERS));

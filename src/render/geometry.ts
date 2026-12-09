@@ -179,3 +179,53 @@ export function rotation(axis: 'x' | 'y' | 'z', a: number): Frame {
         : [c, -s, 0, s, c, 0, 0, 0, 1];
   return { m, t: [0, 0, 0] };
 }
+
+// Normal-byte tags above the six face indices (below WINDOW_BIT). A shadow quad is flat dark ground drawn translucent,
+// with its alpha in the colour. A point is one vertex per particle, expanded by the renderer into a camera-facing square:
+// centre in pos plus fraction, colour in rgba, half size in aux.x / 128 voxels.
+export const SHADOW_TAG = 7;
+export const SMOKE_POINT = 8;
+export const FLAME_POINT = 9;
+
+const NO_BYTES = new Uint8Array(0);
+
+// Pulls shadow quads and point vertices out of a vertex stream. Quads are whole, six vertices each, so the rest of the
+// stream keeps its triangles. Returns the input untouched when nothing is tagged.
+export function splitTagged(bytes: Uint8Array): { plain: Uint8Array; shadow: Uint8Array; points: Uint8Array } {
+  const n = bytes.length / VERTEX_BYTES;
+  let shadows = 0;
+  let points = 0;
+  for (let v = 0; v < n; v++) {
+    const tag = bytes[v * VERTEX_BYTES + 3] & 63;
+    if (tag === SHADOW_TAG) shadows++;
+    else if (tag === SMOKE_POINT || tag === FLAME_POINT) points++;
+  }
+  if (shadows === 0 && points === 0) return { plain: bytes, shadow: NO_BYTES, points: NO_BYTES };
+  const plain = new Uint8Array((n - shadows - points) * VERTEX_BYTES);
+  const shadow = new Uint8Array(shadows * VERTEX_BYTES);
+  const pts = new Uint8Array(points * VERTEX_BYTES);
+  let p = 0;
+  let s = 0;
+  let q = 0;
+  for (let v = 0; v < n; v++) {
+    const src = bytes.subarray(v * VERTEX_BYTES, (v + 1) * VERTEX_BYTES);
+    const tag = bytes[v * VERTEX_BYTES + 3] & 63;
+    if (tag === SHADOW_TAG) shadow.set(src, s++ * VERTEX_BYTES);
+    else if (tag === SMOKE_POINT || tag === FLAME_POINT) pts.set(src, q++ * VERTEX_BYTES);
+    else plain.set(src, p++ * VERTEX_BYTES);
+  }
+  return { plain, shadow, points: pts };
+}
+
+// Bytes of several streams, end to end.
+export function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const part of parts) total += part.length;
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const part of parts) {
+    out.set(part, o);
+    o += part.length;
+  }
+  return out;
+}

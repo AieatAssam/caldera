@@ -2,32 +2,25 @@ import { Mat } from '../sim/materials';
 import { Rng } from '../sim/rng';
 import type { World } from '../sim/world';
 import { VERTEX_BYTES } from './mesh';
-import { box, Geometry, IDENTITY } from './geometry';
+import { box, FLAME_POINT, Geometry, IDENTITY, SMOKE_POINT } from './geometry';
 
-// Cosmetic voxel smoke. Reads the world only and draws from its own RNG, so the sim's stream and hash are untouched.
+// Cosmetic voxel smoke and flames. Reads the world only and draws from its own RNG, so the sim's stream and hash are
+// untouched. Both are sent as point vertices (see geometry.ts) that the renderer draws as camera-facing squares.
 // ponytail: uniform sampling of the whole grid; hot cells are sparse, so this is many cheap samples. Scan hot cells from the sim if this shows up in profiles.
 const SAMPLES_PER_TICK = 6000;
 const SPAWN_LAVA = 0.5;
 const SPAWN_BURNING = 0.5;
+const FLAME_SHARE = 0.4; // share of burning-cell spawns that are short flames rather than a dark plume
 const RISE_EVERY = 3; // ticks per cell
-const DRIFT_ONE_IN = 4; // rise steps that also drift sideways
+const WIND_DRIFT_ONE_IN = 4; // rise steps that drift east: one wind, so plumes lean the same way
 const LIFE_MIN = 40;
 const LIFE_SPAN = 51; // lives 40..90 ticks
-const CUBE_BYTES = 6 * 6 * VERTEX_BYTES;
-
-// Face corners in mesh.ts order (+x,-x,+y,-y,+z,-z); each face is two triangles seen from outside.
-const CORNERS: readonly number[][] = [
-  [1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
-  [0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0],
-  [0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0],
-  [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1],
-  [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
-  [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0],
-];
-const TRI = [0, 1, 2, 0, 2, 3];
+const FLAME_MIN = 10;
+const FLAME_SPAN = 8; // flames live 10..17 ticks and do not rise
+const POINT_SCALE = 128; // point size byte: half width in voxels = byte / 128
 
 // A camera-facing quad drawn by the renderer's billboard pass: centre x,y,z and half width and height along the screen
-// axes as float32, then rgba bytes. One instance per particle, so a particle costs 24 bytes instead of 36 faces.
+// axes as float32, then rgba bytes. One instance per point, so a point costs 24 bytes instead of 36 faces.
 export const BILLBOARD_BYTES = 24;
 
 // Scratch for billboard instances: grown when needed, reused every frame. The view returned by view() is valid until
@@ -65,20 +58,69 @@ class Instances {
   }
 }
 
+const pointSink = new Instances();
+
+// Billboard instances for point vertices (SMOKE_POINT or FLAME_POINT, see geometry.ts): centre from pos and fraction,
+// square half size from the aux x byte, colour from rgba.
+export function pointInstances(points: Uint8Array): Uint8Array {
+  const n = points.length / VERTEX_BYTES;
+  pointSink.begin(n);
+  for (let v = 0; v < n; v++) {
+    const o = v * VERTEX_BYTES;
+    const x = points[o] + points[o + 9] / 255;
+    const y = points[o + 1] + points[o + 10] / 255;
+    const z = points[o + 2] + points[o + 11] / 255;
+    const h = points[o + 8] / POINT_SCALE;
+    pointSink.push(x, y, z, h, h, [points[o + 4], points[o + 5], points[o + 6], points[o + 7]]);
+  }
+  return pointSink.view();
+}
+
+// Writes one point vertex at world centre (x, y, z), tagged, with rgba and a half size in voxels.
+function writePoint(out: Uint8Array, o: number, x: number, y: number, z: number, tag: number, rgba: readonly number[], half: number): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  out[o] = ix;
+  out[o + 1] = iy;
+  out[o + 2] = iz;
+  out[o + 3] = tag;
+  out[o + 4] = rgba[0];
+  out[o + 5] = rgba[1];
+  out[o + 6] = rgba[2];
+  out[o + 7] = rgba[3];
+  out[o + 8] = Math.min(255, Math.round(half * POINT_SCALE));
+  out[o + 9] = Math.round((x - ix) * 255);
+  out[o + 10] = Math.round((y - iy) * 255);
+  out[o + 11] = Math.round((z - iz) * 255);
+}
+
 interface Puff {
   x: number;
   y: number;
   z: number;
   age: number;
   life: number;
+  flame: boolean; // flames stay put and glow; smoke rises
+  dark: boolean; // born over a burning cell: a dense plume
 }
 
-// Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a].
-export function puffColour(age: number, life: number): [number, number, number, number] {
+// Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a]. Dark plumes start darker.
+export function puffColour(age: number, life: number, dark = false): [number, number, number, number] {
   const t = Math.min(1, age / life);
   const lerp = (from: number, to: number): number => Math.round(from + (to - from) * t);
+  if (dark) {
+    const grey = lerp(34, 120);
+    return [grey, grey, grey, lerp(170, 12)];
+  }
   const grey = lerp(70, 150);
   return [grey, grey, grey, lerp(130, 15)];
+}
+
+// Flame colour: white-yellow at birth, deep orange as it dies, fading out.
+function flameColour(age: number, life: number): [number, number, number, number] {
+  const t = Math.min(1, age / life);
+  return [255, Math.round(214 - 110 * t), Math.round(70 - 50 * t), Math.round(235 * (1 - t * t))];
 }
 
 function hotChance(w: World, i: number): number {
@@ -92,7 +134,6 @@ export class Smoke {
   readonly maxPuffs: number;
   private puffs: Puff[] = [];
   private rng = new Rng(0x5a0e);
-  private readonly sink = new Instances();
 
   constructor(maxPuffs = 1500) {
     this.maxPuffs = maxPuffs;
@@ -108,34 +149,19 @@ export class Smoke {
     this.spawn(w);
   }
 
-  // Billboard instances, one per puff: a half-voxel square at the puff's centre, shaded like a top face.
-  instances(): Uint8Array {
-    this.sink.begin(this.puffs.length);
-    for (const p of this.puffs) {
-      const [r, g, b, a] = puffColour(p.age, p.life);
-      this.sink.push(p.x + 0.5, p.y + 0.5, p.z + 0.5, 0.5, 0.5, [r, g, b, a]);
-    }
-    return this.sink.view();
-  }
-
-  // 12-byte vertices (mesh.ts layout), 36 per puff, emissive 0.
+  // One point per puff or flame: 12 bytes each, tagged so the renderer draws billboards. Smoke grows as it ages.
   vertices(): Uint8Array {
-    const out = new Uint8Array(this.puffs.length * CUBE_BYTES);
+    const out = new Uint8Array(this.puffs.length * VERTEX_BYTES);
     let o = 0;
     for (const p of this.puffs) {
-      const [r, g, b, a] = puffColour(p.age, p.life);
-      for (let f = 0; f < 6; f++)
-        for (const k of TRI) {
-          out[o] = p.x + CORNERS[f][k * 3];
-          out[o + 1] = p.y + CORNERS[f][k * 3 + 1];
-          out[o + 2] = p.z + CORNERS[f][k * 3 + 2];
-          out[o + 3] = f;
-          out[o + 4] = r;
-          out[o + 5] = g;
-          out[o + 6] = b;
-          out[o + 7] = a;
-          o += VERTEX_BYTES;
-        }
+      const t = Math.min(1, p.age / p.life);
+      if (p.flame) {
+        const flicker = 0.42 + 0.08 * (((p.age * 7 + p.x * 13 + p.z * 31) % 5) / 4);
+        writePoint(out, o, p.x + 0.5, p.y + 0.4, p.z + 0.5, FLAME_POINT, flameColour(p.age, p.life), flicker * (1 - 0.3 * t));
+      } else {
+        writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, puffColour(p.age, p.life, p.dark), 0.3 + 0.3 * t);
+      }
+      o += VERTEX_BYTES;
     }
     return out;
   }
@@ -144,7 +170,8 @@ export class Smoke {
     let n = 0;
     for (const p of this.puffs) {
       p.age++;
-      if (p.age < p.life && this.rise(w, p)) this.puffs[n++] = p;
+      if (p.age >= p.life) continue;
+      if (p.flame || this.rise(w, p)) this.puffs[n++] = p;
     }
     this.puffs.length = n;
   }
@@ -152,12 +179,8 @@ export class Smoke {
   // Returns false when the puff has to die (blocked, or it left the world).
   private rise(w: World, p: Puff): boolean {
     if (p.age % RISE_EVERY !== 0) return true;
-    let dx = 0;
-    let dz = 0;
-    if (this.rng.int(DRIFT_ONE_IN) === 0) {
-      dx = this.rng.int(3) - 1;
-      dz = this.rng.int(3) - 1;
-    }
+    const dx = this.rng.int(WIND_DRIFT_ONE_IN) === 0 ? 1 : 0;
+    const dz = this.rng.int(3) - 1;
     const x = p.x + dx;
     const y = p.y + 1;
     const z = p.z + dz;
@@ -177,12 +200,17 @@ export class Smoke {
       if (chance === 0 || this.rng.float() >= chance) continue;
       const above = i + layer;
       if (above >= n || w.cells[above] !== Mat.AIR) continue;
+      // Lava breathes grey smoke; a burning cell gives a dark plume, or a short flame for a share of its spawns.
+      const burning = w.cells[i] !== Mat.LAVA;
+      const flame = burning && this.rng.float() < FLAME_SHARE;
       this.puffs.push({
         x: i % w.w,
         y: Math.floor(i / layer) + 1,
         z: Math.floor(i / w.w) % w.d,
         age: 0,
-        life: LIFE_MIN + this.rng.int(LIFE_SPAN),
+        life: flame ? FLAME_MIN + this.rng.int(FLAME_SPAN) : LIFE_MIN + this.rng.int(LIFE_SPAN),
+        flame,
+        dark: burning && !flame,
       });
     }
   }
@@ -209,7 +237,6 @@ export class Fall {
   private readonly rng: Rng;
   private readonly pos: Float64Array; // x, y, z per particle
   private readonly geo = new Geometry();
-  private readonly sink = new Instances();
 
   constructor(spec: FallSpec) {
     this.spec = spec;
@@ -239,13 +266,6 @@ export class Fall {
     }
   }
 
-  // Billboard instances, one per particle, sized by its half extents x and y.
-  instances(): Uint8Array {
-    const { half, rgba } = this.spec;
-    this.sink.begin(this.spec.count);
-    for (let i = 0; i < this.spec.count; i++) this.sink.push(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], half[0], half[1], rgba);
-    return this.sink.view();
-  }
 
   vertices(): Uint8Array {
     const { half, rgba } = this.spec;
