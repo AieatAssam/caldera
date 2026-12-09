@@ -44,7 +44,8 @@ test('a villager carrying a surface charge does not freeze the game', async ({ p
   const deadline = Date.now() + 150_000;
   let blasted = false;
   while (Date.now() < deadline) {
-    await page.waitForTimeout(500);
+    // 2 s: CI's software GPU can spend over 500 ms on one eruption frame; a frozen loop never advances at all.
+    await page.waitForTimeout(2000);
     const r = await read(page);
     samples.push(r.frames);
     if (r.ordersDone >= 1) {
