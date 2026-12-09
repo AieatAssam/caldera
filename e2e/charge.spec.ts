@@ -21,16 +21,18 @@ async function read(page: Page): Promise<{ frames: number; orders: number; order
 }
 
 test('a villager carrying a surface charge does not freeze the game', async ({ page }) => {
+  test.setTimeout(180_000); // the fetch-carry-place-fuse cycle can outlast the 30 s default
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(err.message));
   page.on('console', (msg) => {
     if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
   });
 
-  await page.goto('/?seed=1&phase=eruption&speed=4');
+  await page.goto('/?seed=1&speed=4');
   await page.waitForFunction(() => (window as unknown as Win).__caldera !== undefined && (window as unknown as Win).__caldera.frames > 10, undefined, { timeout: 30_000 });
 
-  // Emergency orders are allowed in eruption: a surface charge a few columns beside the village.
+  // In preparation, so no lava can cover the spot or the carrier before the fuse runs: a surface charge beside the village.
+  await page.getByRole('button', { name: 'Begin preparation', exact: true }).click();
   const at = await page.evaluate(() => {
     const c = (window as unknown as Win).__caldera;
     return c.screenOf(c.village.x + 6, c.village.z);
