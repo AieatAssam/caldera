@@ -3,7 +3,7 @@ import { Game } from '../src/game/game';
 import { BIOMES, HAZARDS, MODIFIERS, type BuildingDef, type Level } from '../src/game/level';
 import { LEVELS, LEVEL_COUNT, validatedLevel } from '../src/game/levels';
 import { generateLevel } from '../src/game/procgen';
-import { applyPlan, featured, NOT_DECISIVE, PRESSURE_ONLY, runPlan, solve, starterSpec, type Plan } from '../src/game/solver';
+import { applyPlan, cheapestPlainWall, DIVERSION, featured, NOT_DECISIVE, PRESSURE_ONLY, runPlan, solve, starterSpec, type Plan } from '../src/game/solver';
 import { acceptable, budgetFor, EVACUATE_FIRST, PAR_FLOOR, validateLevel } from '../src/game/validate';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
@@ -86,8 +86,26 @@ describe('validated level list', () => {
     const countered = new Set(LEVELS.flatMap((e) => (e.counter ? featured(e) : [])));
     for (const k of [...HAZARDS, ...MODIFIERS].filter((k) => k !== 'lava' && !PRESSURE_ONLY.includes(k) && !NOT_DECISIVE.includes(k)))
       expect(countered.has(k), `${k} countered somewhere`).toBe(true);
-    for (const [i, e] of LEVELS.entries()) expect(e.counter !== '', `level ${i} counter`).toBe(featured(e).length > 0);
+    for (const [i, e] of LEVELS.entries())
+      if (e.counter === DIVERSION) expect(featured(e), `level ${i} diversion`).toEqual([]);
+      else expect(e.counter !== '', `level ${i} counter`).toBe(featured(e).length > 0);
   });
+
+  it(
+    'has at least 6 diversion levels, the first within levels 4-8; on each the cheapest plain wall held to its budget loses',
+    () => {
+      const div = [...LEVELS.entries()].filter(([, e]) => e.counter === DIVERSION);
+      expect(div.length).toBeGreaterThanOrEqual(6);
+      expect(div[0][0]).toBeGreaterThanOrEqual(4);
+      expect(div[0][0]).toBeLessThanOrEqual(8);
+      expect(LEVELS[0].counter).toBe('');
+      for (const [i, e] of div) {
+        const level = levelOf(e);
+        expect(acceptable(runPlan(level, cheapestPlainWall(level).plan, e.budget, true)), `level ${i} wall`).toBe(false);
+      }
+    },
+    600_000,
+  );
 
   it(
     'no level is near free: evacuating at preparation tick 0 and building nothing loses every one, and par clears the floor',

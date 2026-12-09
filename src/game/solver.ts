@@ -1,9 +1,12 @@
+import { Mat } from '../sim/materials';
 import { World } from '../sim/world';
 import { estimateCost } from './economy';
 import { GAS_SEEP_LEAD } from './hazards';
 import { Game } from './game';
 import type { Hazard, Level, Modifier } from './level';
 import type { OrderSpec } from './orders';
+import { SEA } from './procgen';
+import { DX, DZ } from './terrain';
 
 // One player order at a phase-relative tick: it is placed just before the step that advances that phase from
 // `tick` (survey orders are placed before the prepare phase starts). Plans only ever hold the starting loadout's
@@ -37,7 +40,7 @@ export interface Solution {
   outcome: Outcome; // the plan's replay with an unlimited budget
   cost: number; // outcome.spent
   summary: string;
-  counter: string; // the measures beyond the lava wall, '' for none (see Candidate)
+  counter: string; // the measures beyond the lava wall, DIVERSION for a diversion, '' for none (see Candidate)
   evaluated: number; // candidate plans simulated
 }
 
@@ -127,7 +130,7 @@ export function featured(level: Pick<Level, 'hazards' | 'modifiers'>): (Hazard |
 
 interface Candidate {
   summary: string;
-  counter: string; // the counter tags, sorted and joined with ' + ', '' for a plain wall
+  counter: string; // the counter tags, sorted and joined with ' + ', DIVERSION for a diversion, '' for a plain wall
   plan: Plan;
   estimate: number;
 }
@@ -166,6 +169,20 @@ const FIREBREAK_MARGINS = [1, 2];
 const DOUBLE_GAP = 3;
 // Early evacuation leaves this many ticks before the fumarole opens, to walk past it.
 const EVAC_HEADSTART = 150;
+
+// Diversion: a trench of at most DIVERT_CUT columns from a column of the lava route (the gully) sideways to lower
+// ground whose own low ground reaches the sea, optionally with a plug berm across the route DIVERT_PLUG columns
+// downstream, as high above the route as the breached bank (so the lava takes the cut before it tops the plug).
+// Only the cheapest cut is tried, alone and with its plug.
+const DIVERT_CUT = 6;
+const DIVERT_PLUG = 2;
+const PLUG_HALF = 3; // the plug spans the route column and this many either side
+const KEEP_OUT = 4;
+// A cut must breach a bank at least this high above the route: where the banks are lower the lava is not confined,
+// spills over them anyway and a cut steers nothing.
+const DIVERT_BANK = 3;
+const DIVERT_RISE = 8; // cuts start from route columns at most this far above the route's lowest column // route and outlet stop this many columns short of the buildings
+const OUTLET_BUDGET = 4000; // columns an outlet search may visit
 
 // The first (fromStart) or last len columns of an axis-aligned line.
 function part([ax, az, bx, bz]: Line, fromStart: boolean, len: number): Line {
@@ -293,6 +310,152 @@ function candidate(probe: Game, wall: Wall, extra: Counter[]): Candidate {
   };
 }
 
+// Whether column (x, z) lies within `m` columns of a building.
+function nearVillage(level: Level, x: number, z: number, m: number): boolean {
+  return level.buildings.some((b) => x >= b.x - m && x < b.x + b.w + m && z >= b.z - m && z < b.z + b.d + m);
+}
+
+// The route liquid lava takes from the main vent to the village: from the vent column, always expand the lowest
+// column on the frontier (ties in queue order), so the route runs down channels and fills hollows before it climbs;
+// read back from the first column within KEEP_OUT of a building. Empty if it never gets there.
+function lavaRoute(level: Level, top: Int16Array): number[] {
+  const { w: W, d: D, h: H } = level.world;
+  const v = level.vents[0];
+  const parent = new Int32Array(W * D).fill(-2);
+  const buckets: number[][] = Array.from({ length: H + 1 }, () => []);
+  const heads = new Int32Array(H + 1);
+  const start = v.x + v.z * W;
+  parent[start] = -1;
+  buckets[top[start]].push(start);
+  let lo = top[start];
+  while (lo <= H) {
+    if (heads[lo] === buckets[lo].length) {
+      lo++;
+      continue;
+    }
+    const c = buckets[lo][heads[lo]++];
+    const x = c % W;
+    const z = (c - x) / W;
+    if (nearVillage(level, x, z, KEEP_OUT)) {
+      const route: number[] = [];
+      for (let r = c; r >= 0; r = parent[r]) route.push(r);
+      return route.reverse();
+    }
+    for (let i = 0; i < 4; i++) {
+      const nx = x + DX[i];
+      const nz = z + DZ[i];
+      if (nx < 0 || nz < 0 || nx >= W || nz >= D) continue;
+      const n = nx + nz * W;
+      if (parent[n] !== -2) continue;
+      parent[n] = c;
+      buckets[top[n]].push(n);
+      if (top[n] < lo) lo = top[n];
+    }
+  }
+  return [];
+}
+
+// Whether lower ground from column q (every column below `below`, off the route, away from the village) reaches the sea.
+function reachesSea(level: Level, top: Int16Array, topMat: Uint8Array, avoid: Uint8Array, q: number, below: number): boolean {
+  const W = level.world.w;
+  const D = level.world.d;
+  const seen = new Uint8Array(W * D);
+  const queue = [q];
+  seen[q] = 1;
+  for (let k = 0; k < queue.length && k < OUTLET_BUDGET; k++) {
+    const c = queue[k];
+    if (topMat[c] === Mat.WATER && top[c] <= SEA + 1) return true;
+    const x = c % W;
+    const z = (c - x) / W;
+    for (let i = 0; i < 4; i++) {
+      const nx = x + DX[i];
+      const nz = z + DZ[i];
+      if (nx < 0 || nz < 0 || nx >= W || nz >= D) continue;
+      const n = nx + nz * W;
+      if (seen[n] || avoid[n] || top[n] >= below || nearVillage(level, nx, nz, KEEP_OUT)) continue;
+      seen[n] = 1;
+      queue.push(n);
+    }
+  }
+  return false;
+}
+
+// Diversion candidates (see DIVERT_CUT), cheapest first.
+function diversions(level: Level, probe: Game): Candidate[] {
+  const { top, topMat } = probe.terrain;
+  const W = level.world.w;
+  const D = level.world.d;
+  const route = lavaRoute(level, top);
+  const avoid = new Uint8Array(W * D);
+  for (const c of route) {
+    const x = c % W;
+    const z = (c - x) / W;
+    avoid[c] = 1;
+    for (let i = 0; i < 4; i++) {
+      const nx = x + DX[i];
+      const nz = z + DZ[i];
+      if (nx >= 0 && nz >= 0 && nx < W && nz < D) avoid[nx + nz * W] = 1;
+    }
+  }
+  // Cuts start near the foot of the route: villagers cannot work the steep cone (steps over one), and a breach there
+  // only feeds another flank.
+  const foot = Math.min(...route.map((c) => top[c]));
+  const found: Candidate[] = [];
+  for (let k = 1; k + DIVERT_PLUG < route.length; k++) {
+    const p = route[k];
+    const px = p % W;
+    const pz = (p - px) / W;
+    const hp = top[p];
+    if (hp > foot + DIVERT_RISE) continue;
+    let best: Candidate | null = null;
+    for (let i = 0; i < 4; i++) {
+      const cut: number[] = [];
+      for (let s = 1; s <= DIVERT_CUT; s++) {
+        const x = px + DX[i] * s;
+        const z = pz + DZ[i] * s;
+        if (x < 0 || z < 0 || x >= W || z >= D) break;
+        const c = x + z * W;
+        if (avoid[c]) continue;
+        if (top[c] < hp && cut.length > 0 && reachesSea(level, top, topMat, avoid, c, hp)) {
+          const depth = Math.max(...cut.map((q) => top[q])) - hp + 1;
+          if (depth > 6 || depth < DIVERT_BANK) break;
+          const [a, b] = [cut[0], cut[cut.length - 1]];
+          const trench: OrderSpec = { kind: 'trench', x0: a % W, z0: Math.floor(a / W), x1: b % W, z1: Math.floor(b / W), depth };
+          const plugAt = route[k + DIVERT_PLUG];
+          const qx = plugAt % W;
+          const qz = (plugAt - qx) / W;
+          const prev = route[k + DIVERT_PLUG - 1];
+          const along = Math.abs(plugAt - prev) === 1; // the route steps along x there, so the plug runs along z
+          const plug: OrderSpec = along
+            ? { kind: 'berm', x0: qx, z0: qz - PLUG_HALF, x1: qx, z1: qz + PLUG_HALF, height: depth }
+            : { kind: 'berm', x0: qx - PLUG_HALF, z0: qz, x1: qx + PLUG_HALF, z1: qz, height: depth };
+          const c1 = divertCandidate(probe, [trench, plug], `diversion cut ${cut.length} d${depth} + plug`);
+          if (!best || c1.estimate < best.estimate) best = c1;
+          break;
+        }
+        if (top[c] < hp) break; // lower ground that does not drain to the sea: lava would only pond there
+        cut.push(c);
+      }
+    }
+    if (best) found.push(best);
+  }
+  if (found.length === 0) return [];
+  // The cheapest cut, alone first (cheaper), then with its plug.
+  const best = found.reduce((a, b) => (b.estimate < a.estimate ? b : a));
+  const cutOnly = best.plan.actions.filter((a) => a.spec.kind !== 'berm');
+  const trench = cutOnly[0].spec;
+  return [{ ...best, summary: best.summary.replace(' + plug', ''), plan: { actions: cutOnly }, estimate: estimateCost(probe, trench) }, best];
+}
+
+export const DIVERSION = 'diversion'; // the counter tag of a diversion plan
+
+function divertCandidate(probe: Game, specs: OrderSpec[], summary: string): Candidate {
+  const estimate = specs.reduce((sum, s) => sum + Math.max(0, estimateCost(probe, s)), 0);
+  const actions: Action[] = specs.map((spec) => ({ phase: 'survey', tick: 0, spec }));
+  actions.push({ phase: 'eruption', tick: 0, spec: { kind: 'evacuate' } });
+  return { summary, counter: DIVERSION, plan: { actions }, estimate };
+}
+
 // Plain lava walls with their candidates, cheapest first (by estimateCost; ties keep generation order).
 function plainWalls(level: Level, probe: Game): { wall: Wall; c: Candidate }[] {
   return walls(level)
@@ -305,14 +468,16 @@ export function cheapestPlainWall(level: Level): Candidate {
   return plainWalls(level, new Game(cloneLevel(level)))[0].c;
 }
 
-// Candidate plans in evaluation order. Without featured hazards: the plain lava walls, cheapest first. With them: the
+// Candidate plans in evaluation order. Without featured hazards: the diversion (cut alone, then cut and plug) if the
+// route has one, then the plain lava walls, cheapest first. With them: the
 // COUNTER_WALLS cheapest walls each with every combination of counter options, cheapest first (a plain wall is
 // not a candidate there: validation rejects a level that one saves).
 export function candidates(level: Level): Candidate[] {
   const probe = new Game(cloneLevel(level));
   const plain = plainWalls(level, probe);
   const keys = featured(level);
-  if (keys.length === 0) return plain.map((p) => p.c);
+  // Diversions go first: a cut is far cheaper than a wall, and the wall plans fill MAX_EVALS anyway.
+  if (keys.length === 0) return [...diversions(level, probe), ...plain.map((p) => p.c)];
   return plain
     .slice(0, COUNTER_WALLS)
     .flatMap((p) => combos(level, keys, p.wall).map((extra) => candidate(probe, p.wall, extra)))

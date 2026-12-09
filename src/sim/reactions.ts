@@ -5,6 +5,10 @@ const Mat = { ...MatImport }; // module-local copy: imported bindings can compil
 const BLOCK_SHIFT = BS;
 
 const LAVA_COOL_CHANCE = 1 / 600;
+// Lava meta = age: 0 when it leaves the vent, +1 every LAVA_AGE_EVERY ticks while it has an air face (heat lost to the
+// air; buried lava keeps its heat), up to LAVA_CRUST. Below LAVA_CRUST it is runny (sim.ts fall), at it a stiff crust.
+export const LAVA_CRUST = 100;
+const LAVA_AGE_MASK = 3; // LAVA_AGE_EVERY - 1, a power of two minus one
 const WOOD_IGNITE_CHANCE = 1 / 10;
 const OIL_IGNITE_CHANCE = 1 / 3;
 export const WOOD_BURN_TICKS = 90;
@@ -101,7 +105,14 @@ function lava(w: World, x: number, y: number, z: number, i: number): void {
     w.onSim?.('quench', i);
     return;
   }
-  if ((y + 1 >= H || cells[i + SY] !== Mat.LAVA) && hasFace(Mat.AIR, i, x, y, z)) {
+  if (!hasFace(Mat.AIR, i, x, y, z)) return;
+  if (meta[i] < LAVA_CRUST) {
+    next[curBlock] = 1;
+    // Meta only, no wake: only this cell's own moves read it (sim.ts fall), and its block stays awake while it ages.
+    if (((w.tick + i) & LAVA_AGE_MASK) === 0) meta[i]++;
+    return; // hot lava does not set
+  }
+  if (y + 1 >= H || cells[i + SY] !== Mat.LAVA) {
     next[curBlock] = 1;
     if (w.rng.float() < LAVA_COOL_CHANCE) emit(i, Mat.ROCK, 0);
   }

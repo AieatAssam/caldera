@@ -53,6 +53,19 @@ const RESERVOIR_NEAR = 12; // reservoir centre distance from the village centre,
 const RESERVOIR_FAR = 30;
 const POND_COUNT = 2; // attempts at ponds (was one attempt at 50 % odds)
 const OUTCROPS = 14; // rocky outcrops on the slopes
+// Spillway family (lava levels with no featured hazard, seeds divisible by SPILL_EVERY): an old channel leaves the
+// gully SPILL_JUNCTION columns from the crater (the foot of the cone), SPILL_TURN off its line, and falls to the sea;
+// a levee SPILL_LEVEE above the gully floor seals its head. The gully is incised SPILL_INCISE deep down to the junction, so the lava stays
+// in it. The vent runs at SPILL_RATE: a one-column cut through the levee carries that much lava.
+export const SPILL_EVERY = 3;
+const SPILL_JUNCTION = CONE_RADIUS - 2;
+const SPILL_TURN = Math.PI / 3;
+const SPILL_LEVEE = 4; // one above the banks
+const SPILL_REACH = 60;
+export const SPILL_INCISE = 3;
+const SPILL_PAST = 2; // the incision ends this many gully columns past the junction
+const SPILL_KEEP_OUT = 5; // channel columns stay this far from the village box
+const SPILL_RATE = 0.5;
 const SAFE_MIN = 16; // safe point distance from the village centre (was 8)
 const OIL_CELLS: readonly (readonly [number, number])[] = [
   [0, 0],
@@ -117,6 +130,18 @@ interface TreeSpec {
 // one cell above. tall: plus, plus, plus, cap. Every cell touches the trunk or another crown cell, so none floats.
 type Crown = 'box' | 'round' | 'tall';
 const PLUS: readonly (readonly [number, number])[] = [[0, 0], ...NEIGH];
+// Offsets within Manhattan distance 2.
+const WIDE: readonly (readonly [number, number])[] = [
+  ...PLUS,
+  [2, 0],
+  [-2, 0],
+  [0, 2],
+  [0, -2],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
 const CROWNS: Record<Crown, readonly (readonly [number, number, number])[]> = {
   box: [-1, 0, 1].flatMap((dz) => [-1, 0, 1].flatMap((dx) => [[dx, 0, dz], [dx, 1, dz]] as const)),
   round: [...PLUS.map(([dx, dz]) => [dx, 0, dz] as const), ...PLUS.map(([dx, dz]) => [dx, 1, dz] as const), [0, 2, 0]],
@@ -421,7 +446,7 @@ function carveGully(
   ground: number,
   box: Box,
   reserved: Uint8Array,
-): void {
+): { cells: number[]; levels: number[] } {
   const len = Math.hypot(centre.x - crater.x, centre.z - crater.z);
   const ux = (centre.x - crater.x) / len;
   const uz = (centre.z - crater.z) / len;
@@ -470,6 +495,87 @@ function carveGully(
       reserved[n] = 1;
     }
   });
+  return { cells: gully, levels };
+}
+
+// The spillway (see SPILL_EVERY): the shorter of the two channels SPILL_TURN either side of the gully that reach the
+// sea within SPILL_REACH columns and keep clear of the village; false when neither does.
+function carveSpillway(
+  cols: Column[],
+  crater: Crater,
+  gully: { cells: number[]; levels: number[] },
+  box: Box,
+  reserved: Uint8Array,
+): boolean {
+  const k = gully.cells.findIndex((c) => Math.hypot((c % SIZE) - crater.x, Math.floor(c / SIZE) - crater.z) >= SPILL_JUNCTION);
+  if (k < 0) return false;
+  const j = gully.cells[k];
+  const jx = j % SIZE;
+  const jz = (j - jx) / SIZE;
+  const floor = gully.levels[k] - SPILL_INCISE;
+  if (floor - 1 <= SEA + 1) return false;
+  const base = Math.atan2(jz - crater.z, jx - crater.x);
+  const onGully = new Uint8Array(SIZE * SIZE);
+  for (const c of gully.cells) {
+    const x = c % SIZE;
+    const z = (c - x) / SIZE;
+    for (const [dx, dz] of WIDE) if (inMap(x + dx, z + dz)) onGully[cellIndex(x + dx, z + dz)] = 1;
+  }
+  let best: number[] | null = null;
+  for (const side of [1, -1]) {
+    const a = base + side * SPILL_TURN;
+    const line = linePath(jx, jz, Math.round(jx + Math.cos(a) * SPILL_REACH), Math.round(jz + Math.sin(a) * SPILL_REACH));
+    const path: number[] = [];
+    let sea = false;
+    for (const c of line) {
+      const x = c % SIZE;
+      const z = (c - x) / SIZE;
+      if (!inMap(x, z) || boxDistance(box, x, z) < SPILL_KEEP_OUT) break;
+      if (!cols[c].land) {
+        sea = true;
+        break;
+      }
+      if (!onGully[c]) path.push(c);
+    }
+    if (sea && path.length > 0 && (!best || path.length < best.length)) best = path;
+  }
+  if (!best) return false;
+  // Incise the gully SPILL_INCISE deeper from the crater to SPILL_PAST columns past the junction, with stepped sides
+  // (one shallower per column out) so villagers can walk down to its floor. The lava stays in it.
+  gully.cells.forEach((c, n) => {
+    if (n > k + SPILL_PAST) return;
+    const x = c % SIZE;
+    const z = (c - x) / SIZE;
+    for (const [dx, dz] of WIDE) {
+      const q = cellIndex(x + dx, z + dz);
+      if (!inMap(x + dx, z + dz) || inBox(box, x + dx, z + dz)) continue;
+      const depth = SPILL_INCISE - Math.abs(dx) - Math.abs(dz);
+      cols[q] = { ...cols[q], top: Math.min(cols[q].top, gully.levels[n] - depth) };
+    }
+  });
+  // The levee: channel columns beside the gully (one ring out), and their neighbours where the channel runs through
+  // that ring. The rest of the channel falls one per column.
+  const ring = new Uint8Array(SIZE * SIZE);
+  for (let c = 0; c < ring.length; c++) {
+    if (!onGully[c]) continue;
+    const x = c % SIZE;
+    const z = (c - x) / SIZE;
+    for (const [dx, dz] of NEIGH) if (inMap(x + dx, z + dz) && !onGully[cellIndex(x + dx, z + dz)]) ring[cellIndex(x + dx, z + dz)] = 1;
+  }
+  let prev = floor;
+  for (const c of best) {
+    if (!ring[c]) prev = Math.max(SEA + 1, Math.min(cols[c].top - 1, prev - 1));
+    const x = c % SIZE;
+    const z = (c - x) / SIZE;
+    for (const [dx, dz] of PLUS) {
+      const n = cellIndex(x + dx, z + dz);
+      if (!inMap(x + dx, z + dz) || onGully[n] || !cols[n].land) continue;
+      const top = ring[c] || ring[n] ? floor + SPILL_LEVEE : Math.min(cols[n].top, prev);
+      cols[n] = { ...cols[n], top, water: -1, tree: 0, rock: true };
+      reserved[n] = 1;
+    }
+  }
+  return true;
 }
 
 function flattenVillage(cols: Column[], box: Box, ground: number, reserved: Uint8Array): boolean {
@@ -966,6 +1072,12 @@ function reachesSafe(world: World, huts: Hut[], safe: { x: number; z: number }):
   return true;
 }
 
+// Whether a level of this seed and plan gets a spillway: lava only, at most pressure modifiers (night, rain).
+function spillway(seed: number, plan: Plan): boolean {
+  const pressure = plan.modifiers.every((m) => m === 'night' || m === 'rain');
+  return seed % SPILL_EVERY === 0 && plan.hazards.length === 1 && plan.hazards[0] === 'lava' && pressure;
+}
+
 function planFor(options: LevelOptions): Plan {
   return {
     biome: options.biome ?? 'jungle',
@@ -991,7 +1103,8 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
 
   const reserved = new Uint8Array(SIZE * SIZE);
   if (!flattenVillage(cols, box, site.ground, reserved)) return null;
-  carveGully(cols, crater, centre, site.ground, box, reserved);
+  const gully = carveGully(cols, crater, centre, site.ground, box, reserved);
+  const spill = spillway(seed, plan) && carveSpillway(cols, crater, gully, box, reserved);
 
   for (let k = 0; k < POND_COUNT; k++) placeLake(cols, crater, reserved, rng);
   outcrops(cols, reserved, rng);
@@ -1028,7 +1141,7 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
   for (const p of pockets) world.set(p.x, p.y, p.z, Mat.OIL);
 
   const vents: Vent[] = [
-    { x: crater.x, y: crater.floor, z: crater.z, rate: plan.hazards.includes('lava') ? VENT_RATE : VENT_RATE / 2 },
+    { x: crater.x, y: crater.floor, z: crater.z, rate: spill ? SPILL_RATE : plan.hazards.includes('lava') ? VENT_RATE : VENT_RATE / 2 },
   ];
   if (plan.modifiers.includes('secondVent')) {
     const v2 = secondVent(cols, crater, box, aux);

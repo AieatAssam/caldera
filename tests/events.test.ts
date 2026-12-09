@@ -5,6 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { EXPOSURE_LIMIT, Game } from '../src/game/game';
 import { EVENT_CAP, type GameEvent, type GameEventKind } from '../src/game/events';
 import { generateLevel } from '../src/game/procgen';
+import { LAVA_CRUST } from '../src/sim/reactions';
 
 const W = 32;
 const H = 16;
@@ -41,9 +42,9 @@ function makeLevel(vent: { x: number; y: number; z: number; rate: number }): Lev
 
 // Pinned in tests/procgen.test.ts (seeds 1-3: game hash at survey start, and after 300 eruption ticks).
 const PINNED: Record<number, { t0: string; e300: string }> = {
-  1: { t0: '7c9873fd', e300: 'f09f7ac0' },
-  2: { t0: '3e27c3ce', e300: '920da7d0' },
-  3: { t0: 'ed5fb6f9', e300: '9ba5ce4c' },
+  1: { t0: '7c9873fd', e300: '46146e7d' },
+  2: { t0: '3e27c3ce', e300: 'e6fbd5b0' },
+  3: { t0: 'b086412d', e300: '770544c5' },
 };
 
 describe('events: hashes are untouched', () => {
@@ -166,7 +167,7 @@ describe('events: what is raised', () => {
   it('aggregates sim ignitions per 8x8x8 block and tick, with a count', () => {
     const level = makeLevel({ x: 14, y: 7, z: 16, rate: 0 });
     fill(level.world, 12, 7, 12, 14, 8, 14, Mat.WOOD); // a fuel patch in the middle of the island
-    level.world.set(11, 7, 13, Mat.LAVA); // lava against its face
+    level.world.set(11, 7, 13, Mat.LAVA, LAVA_CRUST); // crusted lava against its face (hot lava would run off)
     const g = new Game(level);
     g.startPrepare();
     g.startEruption();

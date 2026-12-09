@@ -1,5 +1,5 @@
 import * as M from './materials';
-import { react } from './reactions';
+import { LAVA_CRUST as CRUST_IMPORT, react } from './reactions';
 import { settleStructures } from './structural';
 import { BLOCK_SHIFT as BS, type World } from './world';
 
@@ -7,6 +7,8 @@ import { BLOCK_SHIFT as BS, type World } from './world';
 const { DENSITY, PHASE, SINKS, STIFF, STRUCTURAL, VISCOSITY, P_GAS, P_LIQUID, P_POWDER } = M;
 const AIR = M.Mat.AIR;
 const ROCK = M.Mat.ROCK;
+const LAVA = M.Mat.LAVA;
+const LAVA_CRUST = CRUST_IMPORT;
 const BLOCK_SHIFT = BS;
 
 const DX = [1, -1, 0, 0];
@@ -103,7 +105,8 @@ function sideStep(x: number, y: number, z: number, idx: number, i: number): void
 
 // Powder, liquid or sinking gas at idx: down, else a diagonal down whose horizontal neighbour also accepts; then
 // sideways into air. Sinking gas spreads sideways even on its own kind (it pools in hollows instead of stacking).
-// A non-stiff liquid resting on its own kind searches for a hole instead.
+// A non-stiff liquid resting on its own kind searches for a hole instead. Lava is stiff only once crusted (meta =
+// age, see reactions.ts): hot lava runs to the lowest outlet like water and ponds level; a crust mounds.
 function fall(x: number, y: number, z: number, idx: number, m: number, ph: number): void {
   if (y > 0) {
     const t = idx - SY;
@@ -134,9 +137,10 @@ function fall(x: number, y: number, z: number, idx: number, m: number, ph: numbe
     if (!onTick) return;
     const mask = airSides(x, z, idx, true);
     if (mask) sideStep(x, y, z, idx, pick(mask));
-  } else if (ph === P_LIQUID && STIFF[m] === 0 && airSides(x, z, idx, false) !== 0) {
+  } else if (ph === P_LIQUID && (STIFF[m] === 0 || (m === LAVA && meta[idx] < LAVA_CRUST)) && airSides(x, z, idx, false) !== 0) {
     seekNext[curBlock] = 1;
-    if (onTick && ((W.tick + idx) & 1) === 0) seekDrop(x, y, z, idx, m);
+    // Every other move tick per cell (by tick / viscosity, so a cell of either parity gets its turn).
+    if (onTick && (((W.tick / VISCOSITY[m]) | 0) + idx) % 2 === 0) seekDrop(x, y, z, idx, m);
   }
 }
 
@@ -177,7 +181,7 @@ const seekDir = new Int8Array(SEEK_BUDGET);
 let seen = new Uint32Array(0);
 let seenGen = 0;
 
-// A liquid resting on its own kind (not lava) walks one cell toward a hole in the layer beneath it.
+// A liquid resting on its own kind (not crusted lava) walks one cell toward a hole in the layer beneath it.
 // Bounded BFS over air cells at its level; it only crosses the liquid surface. The neighbour order comes from the
 // cell index, not the rng: a failed search must draw nothing and must fail again in an unchanged world (see seekers).
 function seekDrop(x: number, y: number, z: number, idx: number, m: number): void {

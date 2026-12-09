@@ -4,6 +4,7 @@ import { World } from '../src/sim/world';
 import { hash, step } from '../src/sim/sim';
 import {
   react,
+  LAVA_CRUST,
   FLAME_TICKS,
   GAS_FLASH_TICKS,
   OIL_BURN_TICKS,
@@ -41,11 +42,27 @@ describe('reactions', () => {
     expect(countMat(w, Mat.LAVA)).toBe(0);
   });
 
-  it('lava with an air neighbour and no lava above cools to rock', () => {
+  it('lava with an air neighbour ages to a crust (meta), and only crust cools to rock', () => {
     const w = new World(5, 4, 5, 2);
+    const i = w.idx(2, 1, 2);
     w.set(2, 1, 2, Mat.LAVA);
-    for (let t = 0; t < 6000 && w.get(2, 1, 2) === Mat.LAVA; t++) react(w);
-    expect(w.get(2, 1, 2)).toBe(Mat.ROCK);
+    let t = 0;
+    for (; w.meta[i] < LAVA_CRUST; t++, w.tick++) {
+      react(w);
+      expect(w.cells[i]).toBe(Mat.LAVA);
+    }
+    // One age step every 4 ticks with an air face.
+    expect(t).toBeGreaterThan(4 * (LAVA_CRUST - 1));
+    expect(t).toBeLessThanOrEqual(4 * LAVA_CRUST);
+    for (t = 0; t < 6000 && w.cells[i] === Mat.LAVA; t++, w.tick++) react(w);
+    expect(w.cells[i]).toBe(Mat.ROCK);
+  });
+
+  it('buried lava keeps its heat', () => {
+    const w = rockWorld(5, 5, 5, 3);
+    w.set(2, 1, 2, Mat.LAVA);
+    for (let t = 0; t < 1000; t++, w.tick++) react(w);
+    expect(w.meta[w.idx(2, 1, 2)]).toBe(0);
   });
 
   it('lava with lava above, or with no air neighbour, does not cool', () => {

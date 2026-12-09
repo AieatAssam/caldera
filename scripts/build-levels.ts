@@ -4,6 +4,7 @@
 // When no seed in the window validates for the requested options, slots 20-59 try the next simpler set (drop a
 // modifier, then the extra hazard, then the biome hazard); the fallback is visible in the table and in the entry's
 // options. Slots 0-19 never fall back: each introduces one thing, and a slot that cannot is a build error.
+// DIVERSION_SLOTS ask for a diversion level instead of a wall level.
 // Validation (src/game/validate.ts) rejects a level with featured hazards unless the plain lava par plan loses it and
 // the solver's plan carries a counter; the counter names the plan family in the distribution printed at the end.
 import { execFile } from 'node:child_process';
@@ -11,7 +12,8 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Biome, Hazard, Modifier } from '../src/game/level.ts';
 import type { LevelEntry } from '../src/game/levels.ts';
-import { generateLevel } from '../src/game/procgen.ts';
+import { generateLevel, SPILL_EVERY } from '../src/game/procgen.ts';
+import { DIVERSION } from '../src/game/solver.ts';
 import { validateLevel } from '../src/game/validate.ts';
 
 declare const process: {
@@ -43,6 +45,10 @@ const TRIES = 24; // seeds tried for the requested option set before falling bac
 const FALLBACK_TRIES = 12; // ... and for each simpler set
 const WORKERS = 8;
 const OUT = new URL('../src/game/levels.json', import.meta.url);
+// Diversion slots (lava only, at most night or rain): only seeds with a spillway (multiples of SPILL_EVERY) are tried,
+// and only a level whose par plan is a diversion is kept. No other slot keeps a diversion level. The default slots
+// among them keep their index when the defaults are sorted by par, so the first diversion level is level 4.
+const DIVERSION_SLOTS = [4, 6, 8, 10, 11, 19];
 
 const DEFAULT: Options = { biome: 'jungle', hazards: ['lava'], modifiers: [] };
 // Slots 10-19: one new thing each (the last one is the desert biome).
@@ -92,9 +98,10 @@ function buildSlot(slot: number): SlotResult {
   const want = requested(slot);
   const reasons: string[] = [];
   let scanned = 0;
+  const diversion = DIVERSION_SLOTS.includes(slot);
   for (let cur: Options | null = want; cur; cur = slot < 20 ? null : simpler(cur)) {
     for (let j = 1; j <= (cur === want ? TRIES : FALLBACK_TRIES); j++) {
-      const seed = WINDOW * slot + j;
+      const seed = diversion ? (Math.floor((WINDOW * slot) / SPILL_EVERY) + j) * SPILL_EVERY : WINDOW * slot + j;
       scanned++;
       let level;
       try {
@@ -103,7 +110,10 @@ function buildSlot(slot: number): SlotResult {
         continue; // this seed has no valid island for these options
       }
       const v = validateLevel(level);
-      reasons.push(`${seed}: ${v.ok ? 'ok' : v.reason}`);
+      const wrong = v.ok && (v.counter === DIVERSION) !== diversion;
+      const why = diversion ? 'not a diversion level' : 'a diversion level outside the diversion slots';
+      reasons.push(`${seed}: ${wrong ? why : v.ok ? 'ok' : v.reason}`);
+      if (wrong) continue;
       if (
         !v.ok ||
         v.cost === undefined ||
@@ -172,8 +182,12 @@ if (slotArg >= 0) {
 } else {
   const t0 = performance.now();
   const results = await runAll();
-  // Gentle start: the ten default levels are played cheapest par first.
-  const defaults = results.slice(0, 10).sort((a, b) => a.entry.cost - b.entry.cost || a.entry.seed - b.entry.seed);
+  // Gentle start: the default wall levels are played cheapest par first, around the diversion slots.
+  const walls = results
+    .slice(0, 10)
+    .filter((r) => !DIVERSION_SLOTS.includes(r.slot))
+    .sort((a, b) => a.entry.cost - b.entry.cost || a.entry.seed - b.entry.seed);
+  const defaults = results.slice(0, 10).map((r) => (DIVERSION_SLOTS.includes(r.slot) ? r : (walls.shift() ?? r)));
   const campaign = [...defaults, ...results.slice(10)];
   const entries = campaign.map((r) => r.entry);
   writeFileSync(OUT, JSON.stringify(entries, null, 2) + '\n');

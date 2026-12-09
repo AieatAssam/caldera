@@ -1,6 +1,6 @@
 import type { Level } from './level';
 import { plainTwin } from './procgen';
-import { cheapestPlainWall, featured, runPlan, solve, type Outcome, type Plan } from './solver';
+import { cheapestPlainWall, DIVERSION, featured, runPlan, solve, type Outcome, type Plan } from './solver';
 
 export const SLACK = 1.5;
 // At most this share of the villagers may die in the solver's plan.
@@ -40,7 +40,8 @@ export function acceptable(o: Outcome): boolean {
 // (budgetFor(cost)) still saves it. Par is the solver's cost.
 // A level with featured hazards or modifiers (see solver.featured) must also need its counter: the par plan of its
 // cheapest plain lava wall and the par plan of its plain twin (same island and village, lava only) are both not
-// acceptable on it; the solver's plan then always has a counter.
+// acceptable on it; the solver's plan then always has a counter. A level the solver saves with a diversion must also
+// defeat the cheapest plain lava wall run within its budget.
 export function validateLevel(level: Level): Validation {
   const baseline = runPlan(level, { actions: [] }, 0, true);
   if (baseline.saved) return { ok: false, reason: 'no-intervention run does not lose', baseline };
@@ -54,6 +55,12 @@ export function validateLevel(level: Level): Validation {
   const budget = budgetFor(cost);
   if (cost === 0 || cost < PAR_FLOOR * budget)
     return { ok: false, reason: `near free: par ${cost} of a ${budget} budget`, baseline, plan, cost };
+  // A diversion level: the cheapest plain lava wall, held to this level's budget (the diversion's spend + SLACK), loses.
+  if (counter === DIVERSION) {
+    const wall = cheapestPlainWall(level);
+    if (acceptable(runPlan(level, wall.plan, budget, true)))
+      return { ok: false, reason: `diversion not needed: a plain lava wall (${wall.summary}) saves it within the budget`, baseline };
+  }
   // The twin check comes after the solve: most rejected seeds fail the solve, and the twin costs a second one.
   let plainSummary: string | undefined;
   if (featured(level).length > 0) {

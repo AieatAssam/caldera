@@ -79,12 +79,14 @@ const COUNTER_WORDS: Record<string, string> = {
   'early evacuation': 'leaving before the fumarole vents',
   'flank wall': 'a wall along the second vent flank',
   'double wall': 'a second wall a few columns further out',
+  diversion: 'cutting through the old levee beside the gully so the lava runs down the side channel to the sea',
 };
 
 // The end-screen line for a lost campaign level: what the level's counter does, in words.
 function counterLine(counter: string): string {
   const tags = counter === '' ? [] : counter.split(' + ');
-  return `What works here: ${[BASE_WALL, ...tags.map((t) => COUNTER_WORDS[t] ?? t)].join(', plus ')}.`;
+  const base = tags.includes('diversion') ? [] : [BASE_WALL];
+  return `What works here: ${[...base, ...tags.map((t) => COUNTER_WORDS[t] ?? t)].join(', plus ')}.`;
 }
 
 // The level's biome, hazards and modifiers as one line of chips. A level with no variation metadata is jungle with lava.

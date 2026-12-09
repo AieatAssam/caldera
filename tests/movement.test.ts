@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import { step } from '../src/sim/sim';
+import { LAVA_CRUST } from '../src/sim/reactions';
 
 function withFloor(w: World): World {
   for (let x = 0; x < w.w; x++) for (let z = 0; z < w.d; z++) w.set(x, 0, z, Mat.ROCK);
@@ -149,10 +150,19 @@ describe('movement', () => {
     expect(channelRange(w)).toBeLessThanOrEqual(1);
   });
 
-  it('lava is stiff: the same staircase of lava keeps its slope', () => {
+  it('crusted lava is stiff: the same staircase keeps its slope', () => {
     const w = staircase(Mat.LAVA);
+    for (let i = 0; i < w.cells.length; i++) if (w.cells[i] === Mat.LAVA) w.meta[i] = LAVA_CRUST;
     run(w, 600);
     expect(channelRange(w)).toBe(5);
+  });
+
+  it('hot lava runs like a slow liquid: the staircase levels out', () => {
+    const w = staircase(Mat.LAVA);
+    const before = countMat(w, Mat.LAVA);
+    run(w, 4 * LAVA_CRUST - 20); // before the first surface cell crusts (and may then set)
+    expect(countMat(w, Mat.LAVA)).toBe(before);
+    expect(channelRange(w)).toBeLessThanOrEqual(1);
   });
 
   it('sand sinks through water', () => {

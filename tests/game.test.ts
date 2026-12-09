@@ -5,6 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { Terrain } from '../src/game/terrain';
 import { step as simStep } from '../src/sim/sim';
 import { explode } from '../src/sim/structural';
+import { LAVA_CRUST } from '../src/sim/reactions';
 import { findPath, findPathToAny, pathSearches } from '../src/game/path';
 import { EXPOSURE_LIMIT, Game, type GameOptions, WALK_TICKS } from '../src/game/game';
 
@@ -112,7 +113,8 @@ describe('Terrain', () => {
     fill(w, 2, 4, 2, 4, 12, 4, Mat.SAND); // a sand tower that slumps
     const t = new Terrain(w);
     for (let tick = 0; tick < 200; tick++) {
-      if (tick < 100 && tick % 3 === 0) w.set(20, 14, 20, Mat.LAVA);
+      // Crusted (stiff) lava: hot lava would run across the floor to the dug canopy column checked below.
+      if (tick < 100 && tick % 3 === 0) w.set(20, 14, 20, Mat.LAVA, LAVA_CRUST);
       if (tick === 40) explode(w, 18, 5, 4, 2);
       if (tick === 60) fill(w, 11, 4, 10, 11, 6, 10, Mat.SOIL);
       if (tick === 90) fill(w, 13, 4, 14, 13, 6, 14, Mat.AIR);
@@ -291,7 +293,7 @@ describe('Game', () => {
     // Two-cell pocket: villager at (16,16), lava at (17,16), no way out.
     const boxed = makeLevel();
     fill(boxed.world, 14, 4, 15, 18, 5, 17, Mat.ROCK);
-    fill(boxed.world, 15, 4, 16, 17, 5, 16, Mat.AIR);
+    fill(boxed.world, 16, 4, 16, 17, 5, 16, Mat.AIR); // two cells, as the comment says (a third let the lava wander off)
     boxed.world.set(17, 4, 16, Mat.LAVA);
     const gb = new Game(boxed);
     const vb = gb.villagers[0];

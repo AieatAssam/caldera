@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Game } from '../src/game/game';
 import type { Level } from '../src/game/level';
-import { describeLevel, generateLevel, SEA } from '../src/game/procgen';
+import { describeLevel, generateLevel, SEA, SPILL_EVERY, SPILL_INCISE } from '../src/game/procgen';
 import { findPath } from '../src/game/path';
 import { Terrain } from '../src/game/terrain';
 import { Mat } from '../src/sim/materials';
@@ -172,7 +172,7 @@ describe('generateLevel', () => {
     SIM_TIMEOUT,
   );
 
-  it.each(SEEDS)('seed %i: gully runs non-increasing from the vent to the village, ending 8 below the floor', (seed) => {
+  it.each(SEEDS)('seed %i: gully runs non-increasing from the vent to the village, ending 8 below the floor (spillway levels: climbing out of the incision)', (seed) => {
     const level = levelFor(seed);
     const { world, vents, buildings } = level;
     const v = vents[0];
@@ -186,7 +186,9 @@ describe('generateLevel', () => {
       const top = groundTop(world, x, z);
       if (tops.length === 0 || tops[tops.length - 1] !== top) tops.push(top);
     }
-    for (let k = 1; k < tops.length; k++) expect(tops[k]).toBeLessThanOrEqual(tops[k - 1]);
+    // A spillway level's gully is incised down to the spillway junction: it climbs out of it by at most SPILL_INCISE.
+    const rise = tops.slice(1).reduce((sum, t, k) => sum + Math.max(0, t - tops[k]), 0);
+    expect(rise).toBeLessThanOrEqual(seed % SPILL_EVERY === 0 ? SPILL_INCISE : 0);
     expect(tops[tops.length - 1]).toBeLessThanOrEqual(v.y - 8);
   });
 });
@@ -206,7 +208,8 @@ describe('generateLevel calm prepare', () => {
 });
 
 // Default levels are pinned: the hashes below were taken after the bigger world (W1: 128x56x128 grid, lane village,
-// rocky shore, varied tree crowns), and generateLevel(seed) with no options must keep producing them.
+// rocky shore, varied tree crowns), and generateLevel(seed) with no options must keep producing them. Repinned for
+// the runny hot lava rule (every e300) and the spillway family (seed 3 is a multiple of SPILL_EVERY); see DECISIONS.md.
 describe('default levels are unchanged', () => {
   const fnv = (s: string): string => {
     let h = 0x811c9dc5;
@@ -214,9 +217,9 @@ describe('default levels are unchanged', () => {
     return (h >>> 0).toString(16).padStart(8, '0');
   };
   const PINNED: Record<number, { struct: string; cells: string; t0: string; e300: string }> = {
-    1: { struct: '4d66107b', cells: 'f80c68d1', t0: '7c9873fd', e300: 'f09f7ac0' },
-    2: { struct: 'bb585359', cells: '3deeea1b', t0: '3e27c3ce', e300: '920da7d0' },
-    3: { struct: '7f74e213', cells: '3588d879', t0: 'ed5fb6f9', e300: '9ba5ce4c' },
+    1: { struct: '4d66107b', cells: 'f80c68d1', t0: '7c9873fd', e300: '46146e7d' },
+    2: { struct: 'bb585359', cells: '3deeea1b', t0: '3e27c3ce', e300: 'e6fbd5b0' },
+    3: { struct: 'd956fa0c', cells: 'ffc4ef7b', t0: 'b086412d', e300: '770544c5' },
   };
 
   it.each([1, 2, 3])('seed %i: structure, cells and game hashes match the pinned values', (seed) => {

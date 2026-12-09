@@ -9,7 +9,7 @@
     "budget": 340,
     "par": 222,
     "cost": 222,
-    "baselineTicksToLoss": 349,
+    "baselineTicksToLoss": 385,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
@@ -24,13 +24,13 @@
     "budget": 420,
     "par": 275,
     "cost": 275,
-    "baselineTicksToLoss": 562,
+    "baselineTicksToLoss": 470,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
   },
   {
-    "seed": 102,
+    "seed": 701,
     "biome": "jungle",
     "hazards": [
       "lava"
@@ -39,55 +39,40 @@
     "budget": 450,
     "par": 294,
     "cost": 294,
-    "baselineTicksToLoss": 566,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 2
-  },
-  {
-    "seed": 704,
-    "biome": "jungle",
-    "hazards": [
-      "lava"
-    ],
-    "modifiers": [],
-    "budget": 480,
-    "par": 314,
-    "cost": 314,
-    "baselineTicksToLoss": 687,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 4
-  },
-  {
-    "seed": 602,
-    "biome": "jungle",
-    "hazards": [
-      "lava"
-    ],
-    "modifiers": [],
-    "budget": 490,
-    "par": 324,
-    "cost": 324,
-    "baselineTicksToLoss": 680,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 2
-  },
-  {
-    "seed": 401,
-    "biome": "jungle",
-    "hazards": [
-      "lava"
-    ],
-    "modifiers": [],
-    "budget": 500,
-    "par": 329,
-    "cost": 329,
-    "baselineTicksToLoss": 750,
+    "baselineTicksToLoss": 475,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
+  },
+  {
+    "seed": 101,
+    "biome": "jungle",
+    "hazards": [
+      "lava"
+    ],
+    "modifiers": [],
+    "budget": 460,
+    "par": 303,
+    "cost": 303,
+    "baselineTicksToLoss": 488,
+    "planSummary": "front wall m3 h2 r0",
+    "counter": "",
+    "scanned": 1
+  },
+  {
+    "seed": 441,
+    "biome": "jungle",
+    "hazards": [
+      "lava"
+    ],
+    "modifiers": [],
+    "budget": 710,
+    "par": 471,
+    "cost": 471,
+    "baselineTicksToLoss": 554,
+    "planSummary": "diversion cut 2 d4 + plug",
+    "counter": "diversion",
+    "scanned": 14
   },
   {
     "seed": 201,
@@ -99,10 +84,25 @@
     "budget": 530,
     "par": 353,
     "cost": 353,
-    "baselineTicksToLoss": 852,
+    "baselineTicksToLoss": 521,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
+  },
+  {
+    "seed": 615,
+    "biome": "jungle",
+    "hazards": [
+      "lava"
+    ],
+    "modifiers": [],
+    "budget": 30,
+    "par": 18,
+    "cost": 18,
+    "baselineTicksToLoss": 604,
+    "planSummary": "diversion cut 2 d3",
+    "counter": "diversion",
+    "scanned": 5
   },
   {
     "seed": 301,
@@ -114,25 +114,25 @@
     "budget": 530,
     "par": 353,
     "cost": 353,
-    "baselineTicksToLoss": 606,
+    "baselineTicksToLoss": 430,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
   },
   {
-    "seed": 803,
+    "seed": 840,
     "biome": "jungle",
     "hazards": [
       "lava"
     ],
     "modifiers": [],
-    "budget": 550,
-    "par": 363,
-    "cost": 363,
-    "baselineTicksToLoss": 423,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 3
+    "budget": 20,
+    "par": 12,
+    "cost": 12,
+    "baselineTicksToLoss": 668,
+    "planSummary": "diversion cut 1 d4",
+    "counter": "diversion",
+    "scanned": 14
   },
   {
     "seed": 501,
@@ -144,13 +144,13 @@
     "budget": 550,
     "par": 364,
     "cost": 364,
-    "baselineTicksToLoss": 664,
+    "baselineTicksToLoss": 434,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
   },
   {
-    "seed": 1001,
+    "seed": 1020,
     "biome": "jungle",
     "hazards": [
       "lava"
@@ -158,16 +158,16 @@
     "modifiers": [
       "night"
     ],
-    "budget": 500,
-    "par": 330,
-    "cost": 330,
-    "baselineTicksToLoss": 726,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 1
+    "budget": 50,
+    "par": 27,
+    "cost": 27,
+    "baselineTicksToLoss": 679,
+    "planSummary": "diversion cut 2 d4",
+    "counter": "diversion",
+    "scanned": 7
   },
   {
-    "seed": 1101,
+    "seed": 1113,
     "biome": "jungle",
     "hazards": [
       "lava"
@@ -175,61 +175,61 @@
     "modifiers": [
       "rain"
     ],
-    "budget": 610,
-    "par": 405,
-    "cost": 405,
-    "baselineTicksToLoss": 633,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 1
+    "budget": 40,
+    "par": 24,
+    "cost": 24,
+    "baselineTicksToLoss": 793,
+    "planSummary": "diversion cut 2 d4",
+    "counter": "diversion",
+    "scanned": 5
   },
   {
-    "seed": 1205,
+    "seed": 1202,
     "biome": "jungle",
     "hazards": [
       "lava",
       "ashfall"
     ],
     "modifiers": [],
-    "budget": 580,
-    "par": 383,
-    "cost": 383,
-    "baselineTicksToLoss": 576,
+    "budget": 610,
+    "par": 404,
+    "cost": 404,
+    "baselineTicksToLoss": 556,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
-    "scanned": 5
+    "scanned": 2
   },
   {
-    "seed": 1302,
+    "seed": 1301,
     "biome": "jungle",
     "hazards": [
       "lava",
       "wildfire"
     ],
     "modifiers": [],
-    "budget": 1260,
-    "par": 840,
-    "cost": 840,
-    "baselineTicksToLoss": 568,
+    "budget": 1430,
+    "par": 950,
+    "cost": 950,
+    "baselineTicksToLoss": 290,
     "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
-    "scanned": 2
+    "scanned": 1
   },
   {
-    "seed": 1403,
+    "seed": 1401,
     "biome": "jungle",
     "hazards": [
       "lava",
       "gas"
     ],
     "modifiers": [],
-    "budget": 440,
-    "par": 293,
-    "cost": 293,
-    "baselineTicksToLoss": 149,
+    "budget": 580,
+    "par": 382,
+    "cost": 382,
+    "baselineTicksToLoss": 700,
     "planSummary": "front wall m3 h2 r0 + early evacuation",
     "counter": "early evacuation",
-    "scanned": 3
+    "scanned": 1
   },
   {
     "seed": 1502,
@@ -240,16 +240,16 @@
     "modifiers": [
       "secondVent"
     ],
-    "budget": 720,
-    "par": 480,
-    "cost": 480,
-    "baselineTicksToLoss": 275,
-    "planSummary": "front wall m4 h2 r0 + flank wall",
+    "budget": 730,
+    "par": 482,
+    "cost": 482,
+    "baselineTicksToLoss": 231,
+    "planSummary": "front wall m3 h2 r0 + flank wall",
     "counter": "flank wall",
     "scanned": 2
   },
   {
-    "seed": 1616,
+    "seed": 1604,
     "biome": "jungle",
     "hazards": [
       "lava"
@@ -257,60 +257,60 @@
     "modifiers": [
       "quake"
     ],
-    "budget": 1050,
-    "par": 695,
-    "cost": 695,
-    "baselineTicksToLoss": 431,
+    "budget": 920,
+    "par": 612,
+    "cost": 612,
+    "baselineTicksToLoss": 380,
     "planSummary": "front wall m3 h2 r0 + double wall",
     "counter": "double wall",
-    "scanned": 16
+    "scanned": 4
   },
   {
-    "seed": 1702,
+    "seed": 1701,
     "biome": "jungle",
     "hazards": [
       "lava",
       "flood"
     ],
     "modifiers": [],
-    "budget": 610,
-    "par": 401,
-    "cost": 401,
-    "baselineTicksToLoss": 309,
+    "budget": 390,
+    "par": 254,
+    "cost": 254,
+    "baselineTicksToLoss": 317,
     "planSummary": "front wall m4 h2 r0",
     "counter": "",
-    "scanned": 2
+    "scanned": 1
   },
   {
-    "seed": 1801,
+    "seed": 1803,
     "biome": "jungle",
     "hazards": [
       "lava",
       "lahar"
     ],
     "modifiers": [],
-    "budget": 480,
-    "par": 319,
-    "cost": 319,
-    "baselineTicksToLoss": 655,
+    "budget": 460,
+    "par": 303,
+    "cost": 303,
+    "baselineTicksToLoss": 550,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
-    "scanned": 1
+    "scanned": 3
   },
   {
-    "seed": 1901,
+    "seed": 1944,
     "biome": "desert",
     "hazards": [
       "lava"
     ],
     "modifiers": [],
-    "budget": 430,
-    "par": 282,
-    "cost": 282,
-    "baselineTicksToLoss": 619,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 1
+    "budget": 120,
+    "par": 78,
+    "cost": 78,
+    "baselineTicksToLoss": 503,
+    "planSummary": "diversion cut 4 d3",
+    "counter": "diversion",
+    "scanned": 15
   },
   {
     "seed": 2001,
@@ -323,7 +323,7 @@
     "budget": 490,
     "par": 321,
     "cost": 321,
-    "baselineTicksToLoss": 716,
+    "baselineTicksToLoss": 619,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
@@ -336,11 +336,11 @@
       "wildfire"
     ],
     "modifiers": [],
-    "budget": 1160,
-    "par": 768,
-    "cost": 768,
-    "baselineTicksToLoss": 199,
-    "planSummary": "front wall m4 h2 r0 + firebreak",
+    "budget": 1110,
+    "par": 737,
+    "cost": 737,
+    "baselineTicksToLoss": 125,
+    "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 1
   },
@@ -355,7 +355,7 @@
     "budget": 570,
     "par": 375,
     "cost": 375,
-    "baselineTicksToLoss": 367,
+    "baselineTicksToLoss": 364,
     "planSummary": "open wall m3 h2 (2 sides)",
     "counter": "",
     "scanned": 2
@@ -371,26 +371,26 @@
     "budget": 1230,
     "par": 816,
     "cost": 816,
-    "baselineTicksToLoss": 85,
+    "baselineTicksToLoss": 84,
     "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 2
   },
   {
-    "seed": 2401,
+    "seed": 2402,
     "biome": "glacier",
     "hazards": [
       "lava",
       "lahar"
     ],
     "modifiers": [],
-    "budget": 470,
-    "par": 312,
-    "cost": 312,
-    "baselineTicksToLoss": 597,
+    "budget": 380,
+    "par": 252,
+    "cost": 252,
+    "baselineTicksToLoss": 629,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
-    "scanned": 1
+    "scanned": 2
   },
   {
     "seed": 2501,
@@ -403,26 +403,26 @@
     "budget": 1340,
     "par": 893,
     "cost": 893,
-    "baselineTicksToLoss": 129,
+    "baselineTicksToLoss": 88,
     "planSummary": "front wall m4 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 1
   },
   {
-    "seed": 2605,
+    "seed": 2601,
     "biome": "farmland",
     "hazards": [
       "lava",
       "flood"
     ],
     "modifiers": [],
-    "budget": 480,
-    "par": 318,
-    "cost": 318,
-    "baselineTicksToLoss": 331,
-    "planSummary": "front wall m5 h2 r4",
+    "budget": 500,
+    "par": 327,
+    "cost": 327,
+    "baselineTicksToLoss": 668,
+    "planSummary": "front wall m3 h2 r0",
     "counter": "",
-    "scanned": 5
+    "scanned": 1
   },
   {
     "seed": 2701,
@@ -432,48 +432,48 @@
       "wildfire"
     ],
     "modifiers": [],
-    "budget": 1410,
-    "par": 937,
-    "cost": 937,
-    "baselineTicksToLoss": 226,
-    "planSummary": "front wall m4 h2 r0 + firebreak",
+    "budget": 1400,
+    "par": 927,
+    "cost": 927,
+    "baselineTicksToLoss": 170,
+    "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 1
   },
   {
-    "seed": 2802,
+    "seed": 2801,
     "biome": "glacier",
     "hazards": [
       "lava",
       "lahar"
     ],
     "modifiers": [],
-    "budget": 540,
-    "par": 360,
-    "cost": 360,
-    "baselineTicksToLoss": 615,
+    "budget": 450,
+    "par": 297,
+    "cost": 297,
+    "baselineTicksToLoss": 864,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
-    "scanned": 2
+    "scanned": 1
   },
   {
-    "seed": 2901,
+    "seed": 2902,
     "biome": "desert",
     "hazards": [
       "lava",
       "wildfire"
     ],
     "modifiers": [],
-    "budget": 1000,
-    "par": 664,
-    "cost": 664,
-    "baselineTicksToLoss": 181,
+    "budget": 1330,
+    "par": 885,
+    "cost": 885,
+    "baselineTicksToLoss": 237,
     "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
-    "scanned": 1
+    "scanned": 2
   },
   {
-    "seed": 3003,
+    "seed": 3001,
     "biome": "farmland",
     "hazards": [
       "lava",
@@ -482,13 +482,13 @@
     "modifiers": [
       "rain"
     ],
-    "budget": 620,
-    "par": 408,
-    "cost": 408,
-    "baselineTicksToLoss": 511,
-    "planSummary": "open wall m3 h2 (2 sides)",
+    "budget": 600,
+    "par": 396,
+    "cost": 396,
+    "baselineTicksToLoss": 830,
+    "planSummary": "front wall m4 h2 r0",
     "counter": "",
-    "scanned": 3
+    "scanned": 1
   },
   {
     "seed": 3101,
@@ -500,16 +500,16 @@
     "modifiers": [
       "night"
     ],
-    "budget": 1260,
-    "par": 837,
-    "cost": 837,
-    "baselineTicksToLoss": 66,
-    "planSummary": "front wall m4 h2 r0 + firebreak",
+    "budget": 1300,
+    "par": 861,
+    "cost": 861,
+    "baselineTicksToLoss": 144,
+    "planSummary": "front wall m5 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 1
   },
   {
-    "seed": 3208,
+    "seed": 3205,
     "biome": "glacier",
     "hazards": [
       "lava",
@@ -518,13 +518,13 @@
     "modifiers": [
       "secondVent"
     ],
-    "budget": 510,
-    "par": 336,
-    "cost": 336,
-    "baselineTicksToLoss": 641,
-    "planSummary": "front wall m3 h2 r0 + flank wall",
+    "budget": 710,
+    "par": 468,
+    "cost": 468,
+    "baselineTicksToLoss": 634,
+    "planSummary": "front wall m5 h2 r0 + flank wall",
     "counter": "flank wall",
-    "scanned": 8
+    "scanned": 5
   },
   {
     "seed": 3301,
@@ -536,11 +536,11 @@
     "modifiers": [
       "rain"
     ],
-    "budget": 1480,
-    "par": 981,
-    "cost": 981,
-    "baselineTicksToLoss": 331,
-    "planSummary": "front wall m3 h2 r0 + firebreak",
+    "budget": 1500,
+    "par": 995,
+    "cost": 995,
+    "baselineTicksToLoss": 352,
+    "planSummary": "front wall m5 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 1
   },
@@ -557,7 +557,7 @@
     "budget": 480,
     "par": 318,
     "cost": 318,
-    "baselineTicksToLoss": 297,
+    "baselineTicksToLoss": 309,
     "planSummary": "front wall m3 h2 r0",
     "counter": "",
     "scanned": 1
@@ -575,7 +575,7 @@
     "budget": 1680,
     "par": 1119,
     "cost": 1119,
-    "baselineTicksToLoss": 240,
+    "baselineTicksToLoss": 93,
     "planSummary": "front wall m3 h2 r0 + firebreak + double wall",
     "counter": "double wall + firebreak",
     "scanned": 1
@@ -593,13 +593,13 @@
     "budget": 650,
     "par": 429,
     "cost": 429,
-    "baselineTicksToLoss": 874,
+    "baselineTicksToLoss": 685,
     "planSummary": "front wall m5 h2 r4",
     "counter": "",
     "scanned": 1
   },
   {
-    "seed": 3702,
+    "seed": 3701,
     "biome": "desert",
     "hazards": [
       "lava",
@@ -608,16 +608,16 @@
     "modifiers": [
       "night"
     ],
-    "budget": 1290,
-    "par": 855,
-    "cost": 855,
-    "baselineTicksToLoss": 144,
+    "budget": 1420,
+    "par": 946,
+    "cost": 946,
+    "baselineTicksToLoss": 151,
     "planSummary": "front wall m3 h2 r0 + firebreak",
     "counter": "firebreak",
-    "scanned": 2
+    "scanned": 1
   },
   {
-    "seed": 3807,
+    "seed": 3823,
     "biome": "farmland",
     "hazards": [
       "lava",
@@ -626,70 +626,72 @@
     "modifiers": [
       "quake"
     ],
-    "budget": 970,
-    "par": 645,
-    "cost": 645,
-    "baselineTicksToLoss": 415,
+    "budget": 910,
+    "par": 606,
+    "cost": 606,
+    "baselineTicksToLoss": 470,
     "planSummary": "front wall m3 h2 r0 + double wall",
     "counter": "double wall",
-    "scanned": 7
+    "scanned": 23
   },
   {
-    "seed": 3901,
+    "seed": 3903,
     "biome": "jungle",
     "hazards": [
       "lava",
       "wildfire"
     ],
-    "modifiers": [],
-    "budget": 1250,
-    "par": 829,
-    "cost": 829,
-    "baselineTicksToLoss": 329,
-    "planSummary": "front wall m3 h2 r0 + firebreak",
-    "counter": "firebreak",
-    "scanned": 25
-  },
-  {
-    "seed": 4009,
-    "biome": "glacier",
-    "hazards": [
-      "lava",
-      "lahar",
-      "gas"
-    ],
     "modifiers": [
-      "night"
+      "secondVent"
     ],
-    "budget": 480,
-    "par": 318,
-    "cost": 318,
-    "baselineTicksToLoss": 534,
-    "planSummary": "front wall m4 h2 r0 + early evacuation",
-    "counter": "early evacuation",
-    "scanned": 9
-  },
-  {
-    "seed": 4103,
-    "biome": "desert",
-    "hazards": [
-      "lava",
-      "wildfire",
-      "gas"
-    ],
-    "modifiers": [
-      "quake"
-    ],
-    "budget": 1080,
-    "par": 716,
-    "cost": 716,
-    "baselineTicksToLoss": 204,
-    "planSummary": "front wall m4 h2 r0 + firebreak + early evacuation + double wall",
-    "counter": "double wall + early evacuation + firebreak",
+    "budget": 1450,
+    "par": 965,
+    "cost": 965,
+    "baselineTicksToLoss": 63,
+    "planSummary": "front wall m3 h2 r0 + firebreak + flank wall",
+    "counter": "firebreak + flank wall",
     "scanned": 3
   },
   {
-    "seed": 4206,
+    "seed": 4010,
+    "biome": "glacier",
+    "hazards": [
+      "lava",
+      "lahar",
+      "gas"
+    ],
+    "modifiers": [
+      "night"
+    ],
+    "budget": 440,
+    "par": 291,
+    "cost": 291,
+    "baselineTicksToLoss": 513,
+    "planSummary": "front wall m5 h2 r0 + early evacuation",
+    "counter": "early evacuation",
+    "scanned": 10
+  },
+  {
+    "seed": 4105,
+    "biome": "desert",
+    "hazards": [
+      "lava",
+      "wildfire",
+      "gas"
+    ],
+    "modifiers": [
+      "quake"
+    ],
+    "budget": 1070,
+    "par": 713,
+    "cost": 713,
+    "baselineTicksToLoss": 72,
+    "planSummary": "front wall m3 h2 r0 + firebreak + early evacuation + double wall",
+    "counter": "double wall + early evacuation + firebreak",
+    "scanned": 5
+  },
+  {
+    "seed": 4209,
     "biome": "farmland",
     "hazards": [
       "lava",
@@ -699,16 +701,16 @@
     "modifiers": [
       "secondVent"
     ],
-    "budget": 600,
-    "par": 399,
-    "cost": 399,
-    "baselineTicksToLoss": 206,
-    "planSummary": "front wall m3 h2 r0 + flank wall",
+    "budget": 640,
+    "par": 423,
+    "cost": 423,
+    "baselineTicksToLoss": 156,
+    "planSummary": "front wall m4 h2 r0 + flank wall",
     "counter": "flank wall",
-    "scanned": 6
+    "scanned": 9
   },
   {
-    "seed": 4301,
+    "seed": 4306,
     "biome": "jungle",
     "hazards": [
       "lava",
@@ -718,16 +720,16 @@
     "modifiers": [
       "rain"
     ],
-    "budget": 1290,
-    "par": 856,
-    "cost": 856,
-    "baselineTicksToLoss": 323,
+    "budget": 1560,
+    "par": 1036,
+    "cost": 1036,
+    "baselineTicksToLoss": 129,
     "planSummary": "front wall m4 h2 r0 + firebreak",
     "counter": "firebreak",
-    "scanned": 1
+    "scanned": 6
   },
   {
-    "seed": 4402,
+    "seed": 4401,
     "biome": "glacier",
     "hazards": [
       "lava",
@@ -737,33 +739,35 @@
     "modifiers": [
       "quake"
     ],
-    "budget": 530,
-    "par": 351,
-    "cost": 351,
-    "baselineTicksToLoss": 854,
-    "planSummary": "front wall m3 h2 r0 + early evacuation + double wall",
+    "budget": 550,
+    "par": 366,
+    "cost": 366,
+    "baselineTicksToLoss": 545,
+    "planSummary": "front wall m5 h2 r0 + early evacuation + double wall",
     "counter": "double wall + early evacuation",
-    "scanned": 2
+    "scanned": 1
   },
   {
-    "seed": 4501,
+    "seed": 4505,
     "biome": "desert",
     "hazards": [
       "lava",
       "wildfire",
       "gas"
     ],
-    "modifiers": [],
-    "budget": 1170,
-    "par": 775,
-    "cost": 775,
-    "baselineTicksToLoss": 156,
-    "planSummary": "front wall m5 h2 r0 + firebreak + early evacuation",
-    "counter": "early evacuation + firebreak",
-    "scanned": 25
+    "modifiers": [
+      "secondVent"
+    ],
+    "budget": 1460,
+    "par": 967,
+    "cost": 967,
+    "baselineTicksToLoss": 137,
+    "planSummary": "front wall m3 h2 r0 + firebreak + early evacuation + flank wall",
+    "counter": "early evacuation + firebreak + flank wall",
+    "scanned": 5
   },
   {
-    "seed": 4604,
+    "seed": 4601,
     "biome": "farmland",
     "hazards": [
       "lava",
@@ -772,52 +776,52 @@
     ],
     "modifiers": [
       "rain"
-    ],
-    "budget": 470,
-    "par": 309,
-    "cost": 309,
-    "baselineTicksToLoss": 429,
-    "planSummary": "front wall m3 h2 r0",
-    "counter": "",
-    "scanned": 4
-  },
-  {
-    "seed": 4701,
-    "biome": "jungle",
-    "hazards": [
-      "lava",
-      "wildfire",
-      "ashfall"
-    ],
-    "modifiers": [
-      "night"
-    ],
-    "budget": 1310,
-    "par": 870,
-    "cost": 870,
-    "baselineTicksToLoss": 136,
-    "planSummary": "front wall m3 h2 r0 + firebreak",
-    "counter": "firebreak",
-    "scanned": 1
-  },
-  {
-    "seed": 4805,
-    "biome": "glacier",
-    "hazards": [
-      "lava",
-      "lahar",
-      "gas"
-    ],
-    "modifiers": [
-      "secondVent"
     ],
     "budget": 630,
     "par": 420,
     "cost": 420,
-    "baselineTicksToLoss": 404,
-    "planSummary": "front wall m4 h2 r0 + early evacuation + flank wall",
+    "baselineTicksToLoss": 489,
+    "planSummary": "front wall m3 h2 r0",
+    "counter": "",
+    "scanned": 1
+  },
+  {
+    "seed": 4702,
+    "biome": "jungle",
+    "hazards": [
+      "lava",
+      "wildfire",
+      "ashfall"
+    ],
+    "modifiers": [
+      "night"
+    ],
+    "budget": 1240,
+    "par": 824,
+    "cost": 824,
+    "baselineTicksToLoss": 147,
+    "planSummary": "front wall m4 h2 r0 + firebreak",
+    "counter": "firebreak",
+    "scanned": 2
+  },
+  {
+    "seed": 4801,
+    "biome": "glacier",
+    "hazards": [
+      "lava",
+      "lahar",
+      "gas"
+    ],
+    "modifiers": [
+      "secondVent"
+    ],
+    "budget": 560,
+    "par": 369,
+    "cost": 369,
+    "baselineTicksToLoss": 534,
+    "planSummary": "front wall m3 h2 r0 + early evacuation + flank wall",
     "counter": "early evacuation + flank wall",
-    "scanned": 5
+    "scanned": 1
   },
   {
     "seed": 4901,
@@ -833,7 +837,7 @@
     "budget": 1110,
     "par": 736,
     "cost": 736,
-    "baselineTicksToLoss": 97,
+    "baselineTicksToLoss": 93,
     "planSummary": "front wall m4 h2 r0 + firebreak + early evacuation",
     "counter": "early evacuation + firebreak",
     "scanned": 1
@@ -850,16 +854,16 @@
       "night",
       "quake"
     ],
-    "budget": 930,
-    "par": 618,
-    "cost": 618,
-    "baselineTicksToLoss": 440,
-    "planSummary": "front wall m5 h2 r0 + double wall",
+    "budget": 990,
+    "par": 657,
+    "cost": 657,
+    "baselineTicksToLoss": 343,
+    "planSummary": "front wall m3 h2 r0 + double wall",
     "counter": "double wall",
     "scanned": 4
   },
   {
-    "seed": 5101,
+    "seed": 5103,
     "biome": "jungle",
     "hazards": [
       "lava",
@@ -867,18 +871,19 @@
       "ashfall"
     ],
     "modifiers": [
-      "quake"
+      "quake",
+      "secondVent"
     ],
-    "budget": 1690,
-    "par": 1123,
-    "cost": 1123,
-    "baselineTicksToLoss": 108,
-    "planSummary": "front wall m4 h2 r0 + firebreak + double wall",
-    "counter": "double wall + firebreak",
-    "scanned": 25
+    "budget": 1520,
+    "par": 1013,
+    "cost": 1013,
+    "baselineTicksToLoss": 54,
+    "planSummary": "front wall m3 h2 r0 + firebreak + double wall + flank wall",
+    "counter": "double wall + firebreak + flank wall",
+    "scanned": 3
   },
   {
-    "seed": 5205,
+    "seed": 5202,
     "biome": "glacier",
     "hazards": [
       "lava",
@@ -889,16 +894,16 @@
       "rain",
       "night"
     ],
-    "budget": 750,
-    "par": 495,
-    "cost": 495,
+    "budget": 510,
+    "par": 339,
+    "cost": 339,
     "baselineTicksToLoss": 0,
-    "planSummary": "front wall m4 h2 r0 + early evacuation",
+    "planSummary": "front wall m3 h2 r0 + early evacuation",
     "counter": "early evacuation",
-    "scanned": 5
+    "scanned": 2
   },
   {
-    "seed": 5301,
+    "seed": 5305,
     "biome": "desert",
     "hazards": [
       "lava",
@@ -909,13 +914,13 @@
       "night",
       "quake"
     ],
-    "budget": 970,
-    "par": 644,
-    "cost": 644,
-    "baselineTicksToLoss": 162,
-    "planSummary": "front wall m4 h2 r0 + firebreak + early evacuation + double wall",
+    "budget": 1280,
+    "par": 851,
+    "cost": 851,
+    "baselineTicksToLoss": 257,
+    "planSummary": "front wall m3 h2 r0 + firebreak + early evacuation + double wall",
     "counter": "double wall + early evacuation + firebreak",
-    "scanned": 1
+    "scanned": 5
   },
   {
     "seed": 5405,
@@ -929,33 +934,36 @@
       "quake",
       "secondVent"
     ],
-    "budget": 1000,
-    "par": 666,
-    "cost": 666,
-    "baselineTicksToLoss": 224,
-    "planSummary": "front wall m4 h2 r0 + double wall + flank wall",
+    "budget": 1100,
+    "par": 732,
+    "cost": 732,
+    "baselineTicksToLoss": 369,
+    "planSummary": "front wall m5 h2 r0 + double wall + flank wall",
     "counter": "double wall + flank wall",
     "scanned": 5
   },
   {
-    "seed": 5501,
+    "seed": 5518,
     "biome": "jungle",
     "hazards": [
       "lava",
       "wildfire",
       "ashfall"
     ],
-    "modifiers": [],
-    "budget": 1080,
-    "par": 714,
-    "cost": 714,
-    "baselineTicksToLoss": 210,
-    "planSummary": "front wall m3 h2 r0 + firebreak",
-    "counter": "firebreak",
-    "scanned": 37
+    "modifiers": [
+      "secondVent",
+      "rain"
+    ],
+    "budget": 1520,
+    "par": 1009,
+    "cost": 1009,
+    "baselineTicksToLoss": 335,
+    "planSummary": "front wall m3 h2 r0 + firebreak + flank wall",
+    "counter": "firebreak + flank wall",
+    "scanned": 18
   },
   {
-    "seed": 5606,
+    "seed": 5604,
     "biome": "glacier",
     "hazards": [
       "lava",
@@ -966,13 +974,13 @@
       "night",
       "quake"
     ],
-    "budget": 590,
-    "par": 390,
-    "cost": 390,
-    "baselineTicksToLoss": 724,
-    "planSummary": "front wall m4 h2 r0 + early evacuation + double wall",
+    "budget": 450,
+    "par": 300,
+    "cost": 300,
+    "baselineTicksToLoss": 834,
+    "planSummary": "front wall m3 h2 r0 + early evacuation + double wall",
     "counter": "double wall + early evacuation",
-    "scanned": 6
+    "scanned": 4
   },
   {
     "seed": 5701,
@@ -988,13 +996,13 @@
     "budget": 1040,
     "par": 687,
     "cost": 687,
-    "baselineTicksToLoss": 117,
+    "baselineTicksToLoss": 130,
     "planSummary": "front wall m4 h2 r0 + firebreak + early evacuation + double wall",
     "counter": "double wall + early evacuation + firebreak",
     "scanned": 25
   },
   {
-    "seed": 5801,
+    "seed": 5803,
     "biome": "farmland",
     "hazards": [
       "lava",
@@ -1005,13 +1013,13 @@
       "secondVent",
       "rain"
     ],
-    "budget": 990,
-    "par": 654,
-    "cost": 654,
-    "baselineTicksToLoss": 344,
-    "planSummary": "front wall m5 h2 r0 + flank wall",
+    "budget": 680,
+    "par": 450,
+    "cost": 450,
+    "baselineTicksToLoss": 723,
+    "planSummary": "front wall m3 h2 r0 + flank wall",
     "counter": "flank wall",
-    "scanned": 1
+    "scanned": 3
   },
   {
     "seed": 5902,
@@ -1025,11 +1033,11 @@
       "rain",
       "night"
     ],
-    "budget": 1550,
-    "par": 1032,
-    "cost": 1032,
-    "baselineTicksToLoss": 294,
-    "planSummary": "front wall m4 h2 r0 + firebreak",
+    "budget": 1500,
+    "par": 997,
+    "cost": 997,
+    "baselineTicksToLoss": 111,
+    "planSummary": "front wall m5 h2 r0 + firebreak",
     "counter": "firebreak",
     "scanned": 2
   }
