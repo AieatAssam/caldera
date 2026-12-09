@@ -3,21 +3,26 @@ import type { Renderer } from './renderer';
 
 // Normal index order matches mesh.ts faces: +x, -x, +y, -y, +z, -z.
 const VERT = `#version 300 es
-in vec3 aPos;
-in float aNormal;
+in vec3 aPos;      // integer voxel part
+in float aNormal;  // 0..5 axis face (see geometry.ts), 6 = normal from screen derivatives
 in vec4 aColor;
-in float aEmissive;
+in vec4 aAux;      // x emissive, yzw fractional position
 uniform mat4 uViewProj;
 out vec3 vPos;
 out vec4 vColor;
-out float vLight;
 out float vEmissive;
+out vec3 vNormal;
+out float vDerived;
 void main() {
-  vLight = aNormal == 2.0 ? 1.0 : aNormal == 3.0 ? 0.45 : aNormal >= 4.0 ? 0.62 : 0.80;
-  vPos = aPos;
+  vec3 p = aPos + aAux.yzw;
+  vNormal = aNormal == 0.0 ? vec3(1.0, 0.0, 0.0) : aNormal == 1.0 ? vec3(-1.0, 0.0, 0.0)
+    : aNormal == 2.0 ? vec3(0.0, 1.0, 0.0) : aNormal == 3.0 ? vec3(0.0, -1.0, 0.0)
+    : aNormal == 4.0 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
+  vDerived = aNormal == 6.0 ? 1.0 : 0.0;
+  vPos = p;
   vColor = aColor;
-  vEmissive = aEmissive;
-  gl_Position = uViewProj * vec4(aPos, 1.0);
+  vEmissive = aAux.x;
+  gl_Position = uViewProj * vec4(p, 1.0);
 }`;
 
 // Output 0 is the lit colour. Output 1 is the fx mask: r = emissive, g = heat (1 where emissive).
@@ -26,14 +31,19 @@ const FRAG = `#version 300 es
 precision highp float;
 in vec3 vPos;
 in vec4 vColor;
-in float vLight;
 in float vEmissive;
+in vec3 vNormal;
+in float vDerived;
 uniform float uTime;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
 void main() {
   float flicker = 1.0 + 0.06 * sin(uTime * 6.0 + vPos.x * 1.7 + vPos.y * 2.3 + vPos.z * 0.9);
-  vec3 shaded = mix(vColor.rgb * vLight, vColor.rgb * flicker, vEmissive);
+  vec3 n = vDerived > 0.5 ? normalize(cross(dFdx(vPos), dFdy(vPos))) : vNormal;
+  // Axis faces: +x and -x 0.80, +z and -z 0.62, top 1.00, bottom 0.45. Derived normals are sign-free, so they take the top value.
+  float up = vDerived > 0.5 || n.y > 0.0 ? 1.0 : 0.45;
+  float light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
+  vec3 shaded = mix(vColor.rgb * light, vColor.rgb * flicker, vEmissive);
   fragColor = vec4(shaded, vColor.a);
   fxMask = vec4(vEmissive, step(0.001, vEmissive), 0.0, 1.0);
 }`;
@@ -183,7 +193,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const aPos = gl.getAttribLocation(program, 'aPos');
   const aNormal = gl.getAttribLocation(program, 'aNormal');
   const aColor = gl.getAttribLocation(program, 'aColor');
-  const aEmissive = gl.getAttribLocation(program, 'aEmissive');
+  const aAux = gl.getAttribLocation(program, 'aAux');
 
   const postProgram = linkProgram(gl, POST_VERT, POST_FRAG);
   const pPos = gl.getAttribLocation(postProgram, 'aPos');
@@ -215,8 +225,8 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     gl.vertexAttribPointer(aNormal, 1, gl.UNSIGNED_BYTE, false, VERTEX_BYTES, 3);
     gl.enableVertexAttribArray(aColor);
     gl.vertexAttribPointer(aColor, 4, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, 4);
-    gl.enableVertexAttribArray(aEmissive);
-    gl.vertexAttribPointer(aEmissive, 1, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, 8);
+    gl.enableVertexAttribArray(aAux);
+    gl.vertexAttribPointer(aAux, 4, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, 8);
     gl.bindVertexArray(null);
     return { vao, vbo, count: 0 };
   };

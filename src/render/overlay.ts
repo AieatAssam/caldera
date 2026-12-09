@@ -1,4 +1,4 @@
-// Game overlays as voxel cubes in the mesher's 12-byte vertex format: villagers, order ghosts, tool previews,
+// Game overlays as voxel cubes in the mesher's 12-byte vertex format: order ghosts, tool previews, machines, pipes,
 // the safe-point beacon, survey overlays, and picking of the voxel under the cursor.
 import { Mat, PROPS } from '../sim/materials';
 import type { World } from '../sim/world';
@@ -8,7 +8,7 @@ import type { OrderKind } from '../game/orders';
 import type { MachineKind } from '../game/machines';
 import { DX, DZ, type Terrain } from '../game/terrain';
 import type { Ray } from './camera';
-import { CORNERS, TRI, VERTEX_BYTES } from './mesh';
+import { CORNERS, TRI, VERTEX_BYTES } from './geometry';
 
 type Rgba = readonly [number, number, number, number];
 export interface Cube {
@@ -37,6 +37,7 @@ const GHOST: Record<OrderKind, Rgba> = {
   road: [240, 230, 150, 140],
   charge: [230, 60, 200, 150],
   pump: [70, 150, 230, 140],
+  clear: [30, 110, 50, 140],
 };
 const FUSE_LIT: Rgba = [255, 70, 220, 230];
 const TINTS: readonly Rgba[] = [
@@ -93,7 +94,8 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-// Living, not-evacuated villagers: a body cube and a head cube stacked on the surface.
+// Living, not-evacuated villagers as cube markers: a body cube and a head cube stacked on the surface. Superseded by
+// villagerBytes (people.ts) once main.ts draws that; kept so the current main.ts still compiles and shows villagers.
 export function villagerCubes(g: Game): Cube[] {
   const W = g.world.w;
   const out: Cube[] = [];

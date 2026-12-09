@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import { COLOR, GRASS } from '../src/render/palette';
-import { VERTEX_BYTES, meshChunks, meshRegion, WorldMesher } from '../src/render/mesh';
+import { VERTEX_BYTES, meshChunks, meshRegion, sceneOf, WorldMesher } from '../src/render/mesh';
 import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
 
@@ -287,19 +287,20 @@ describe('WorldMesher over a whole eruption', () => {
     const g = new Game(generateLevel(1));
     g.startPrepare();
     g.startEruption();
-    const m = new WorldMesher(g.world);
+    const m = new WorldMesher(g.world, g.buildings);
     m.update();
     for (let t = 1; t <= 2700; t++) {
       g.step();
       if (t % 3 === 0) m.update();
     }
     m.update();
+    const scene = sceneOf(g.world, g.buildings);
     const stale: number[] = [];
     for (let r = 0; r < m.meshes.length; r++) {
       const rx = r % m.nx;
       const rz = Math.floor(r / m.nx) % m.nz;
       const ry = Math.floor(r / (m.nx * m.nz));
-      const fresh = meshRegion(g.world, rx, ry, rz);
+      const fresh = meshRegion(g.world, rx, ry, rz, scene);
       const same =
         fresh.opaque.length === m.meshes[r].opaque.length &&
         fresh.translucent.length === m.meshes[r].translucent.length &&

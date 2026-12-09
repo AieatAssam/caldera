@@ -58,12 +58,13 @@ export class Camera {
   target: [number, number, number] = [32, 12, 32];
   zoom = 96; // world units visible vertically; 96 frames the 64x40x64 island with margin
   quarter = 0; // yaw = 45deg + quarter * 90deg
+  spin = 0; // extra yaw in radians on top of the quarter, for the slow title-screen turn
   // NDC shift of the whole projection: puts the target off the view centre, so the island can sit in a free area.
   offset: [number, number] = [0, 0];
   private aspect = 1; // last aspect given to viewProj, used to convert horizontal pan fractions
 
   private yaw(): number {
-    return Math.PI / 4 + this.quarter * (Math.PI / 2);
+    return Math.PI / 4 + this.quarter * (Math.PI / 2) + this.spin;
   }
 
   private eye(): Vec3 {

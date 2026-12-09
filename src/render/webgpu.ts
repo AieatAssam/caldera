@@ -16,43 +16,43 @@ struct Scene {
 @group(0) @binding(3) var uFx: texture_2d<f32>;
 
 struct VsIn {
-  @location(0) pos: vec4<u32>, // xyz + normal index
+  @location(0) pos: vec4<u32>, // xyz integer voxel part, normal index in w
   @location(1) color: vec4f,
-  @location(2) emissive: vec4f, // only .x is used
+  @location(2) aux: vec4f, // x emissive, yzw fractional position
 }
 
 struct VsOut {
   @builtin(position) clip: vec4f,
   @location(0) world: vec3f,
   @location(1) color: vec4f,
-  @location(2) light: f32,
-  @location(3) emissive: f32,
+  @location(2) normal: vec3f,
+  @location(3) derived: f32,
+  @location(4) emissive: f32,
 }
 
 @vertex
 fn vs(v: VsIn) -> VsOut {
+  var axes = array<vec3f, 6>(vec3f(1.0, 0.0, 0.0), vec3f(-1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, -1.0, 0.0), vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, -1.0));
   var o: VsOut;
   let n = v.pos.w;
-  var light: f32 = 0.80;
-  if (n == 2u) {
-    light = 1.0;
-  } else if (n == 3u) {
-    light = 0.45;
-  } else if (n >= 4u) {
-    light = 0.62;
-  }
-  o.world = vec3f(v.pos.xyz);
+  o.world = vec3f(v.pos.xyz) + v.aux.yzw;
   o.color = v.color;
-  o.light = light;
-  o.emissive = v.emissive.x;
+  o.normal = select(axes[0], axes[min(n, 5u)], n < 6u);
+  o.derived = select(0.0, 1.0, n == 6u);
+  o.emissive = v.aux.x;
   let c = scene.viewProj * vec4f(o.world, 1.0);
   o.clip = vec4f(c.xy, c.z * 0.5 + c.w * 0.5, c.w);
   return o;
 }
 
+// Same light as the GLSL: axis faces 0.80 along x, 0.62 along z, 1.00 up, 0.45 down; derived normals count as up.
 fn lit(v: VsOut) -> vec4f {
   let flicker = 1.0 + 0.06 * sin(scene.time * 6.0 + v.world.x * 1.7 + v.world.y * 2.3 + v.world.z * 0.9);
-  let shaded = mix(v.color.rgb * v.light, v.color.rgb * flicker, v.emissive);
+  let derived = normalize(cross(dpdx(v.world), dpdy(v.world)));
+  let n = select(v.normal, derived, v.derived > 0.5);
+  let up = select(0.45, 1.0, v.derived > 0.5 || n.y > 0.0);
+  let light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
+  let shaded = mix(v.color.rgb * light, v.color.rgb * flicker, v.emissive);
   return vec4f(shaded, v.color.a);
 }
 
@@ -187,7 +187,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
   const scenePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [sceneLayout] });
   const postPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [postLayout] });
 
-  // Vertex layout matches mesh.ts: pos uint8x4 (xyz + normal index), colour unorm8x4, emissive unorm8x4 (.x).
+  // Vertex layout matches geometry.ts: pos uint8x4 (xyz + normal index), colour unorm8x4, aux unorm8x4 (emissive, fraction).
   const vertex: GPUVertexState = {
     module,
     entryPoint: 'vs',
