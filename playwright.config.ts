@@ -19,8 +19,8 @@ export default defineConfig({
         '--use-angle=swiftshader',
         '--enable-unsafe-swiftshader',
         '--ignore-gpu-blocklist',
-        '--enable-unsafe-webgpu',
-        '--enable-features=Vulkan,WebGPU',
+        // No GPU on CI: a WebGPU device there is lost at once, so let the app take its WebGL2 path.
+        ...(CI ? [] : ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU']),
       ],
     },
   },
