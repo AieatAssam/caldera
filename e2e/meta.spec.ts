@@ -73,7 +73,7 @@ test('campaign lists every level, only level 1 is open on a fresh profile, and a
   await expect(page.getByRole('button', { name: 'Campaign', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Campaign', exact: true }).click();
   await page.getByRole('button', { name: 'Level 1', exact: true }).click();
-  await page.waitForFunction(() => window.__caldera.level === 0 && window.__caldera.frames > 2);
+  await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.level === 0 && window.__caldera.frames > 2);
   expect(await page.evaluate(() => window.__caldera.screen)).toBe('game');
   const budget = LEVELS[0].budget;
   await expect(page.locator('#budget')).toHaveText(`${budget} / ${budget}`);

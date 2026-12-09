@@ -1,6 +1,7 @@
 // Plain DOM HUD over the canvas. Static markup is built once; per-frame updates patch text and attributes in place,
 // and the order list and fleet rows are rebuilt only when an order or machine is added, cancelled, re-prioritised or fused.
 import type { Game } from '../game/game';
+import type { Biome, Hazard, Modifier } from '../game/level';
 import { COSTS, scoreOf } from '../game/economy';
 import { MACHINES, type MachineKind } from '../game/machines';
 import { isEarth, type Order, type OrderSpec } from '../game/orders';
@@ -40,6 +41,41 @@ const KIND_NAME: Record<Order['kind'], string> = {
   clear: 'Firebreak',
   evacuate: 'Evacuate',
 };
+// Briefing text: the chips shown in the top bar and the one-line survey hint each hazard and modifier earns.
+const BIOME_NAME: Record<Biome, string> = { jungle: 'JUNGLE', glacier: 'GLACIER', desert: 'DESERT', farmland: 'FARMLAND' };
+const HAZARD_NAME: Record<Hazard, string> = {
+  lava: 'LAVA',
+  lahar: 'LAHAR',
+  flood: 'FLOOD',
+  ashfall: 'ASHFALL',
+  wildfire: 'WILDFIRE',
+  gas: 'GAS',
+};
+const HAZARD_HINT: Record<Hazard, string> = {
+  lava: 'Lava creeps downhill from the vent and fills hollows. Berms and trenches wall it off.',
+  lahar: 'Mud pours down ash-covered slopes and glacier caps. Dams and berms hold it back.',
+  flood: 'A walled lake bursts into the valley. Trenches drain the water; dams keep it out.',
+  ashfall: 'Ash falls over the island and piles up on roofs. Evacuate before the roofs give way.',
+  wildfire: 'Burning bombs set wood and scrub alight. A Firebreak (cleared strip) stops the spread.',
+  gas: 'Heavy fumes pool in hollows and poison anyone standing in them. Keep villagers on high ground.',
+};
+const MODIFIER_NAME: Record<Modifier, string> = { secondVent: 'SECOND VENT', quake: 'QUAKE', rain: 'RAIN', night: 'NIGHT' };
+const MODIFIER_HINT: Record<Modifier, string> = {
+  secondVent: 'A second vent opens on the far side of the crater.',
+  quake: 'A quake at a set time shakes loose rock and stumbles villagers.',
+  rain: 'Rain adds water through preparation and the eruption; trenches drain it.',
+  night: 'At night villagers walk slower, so warn them earlier.',
+};
+
+// The level's biome, hazards and modifiers as one line of chips. A level with no variation metadata is jungle with lava.
+export function briefingChips(biome: Biome | undefined, hazards: readonly Hazard[] | undefined, modifiers: readonly Modifier[] | undefined): string[] {
+  return [
+    BIOME_NAME[biome ?? 'jungle'],
+    ...(hazards ?? ['lava']).map((h) => HAZARD_NAME[h]),
+    ...(modifiers ?? []).map((m) => MODIFIER_NAME[m]),
+  ];
+}
+
 const MACHINE_NAME: Record<MachineKind, string> = {
   excavator: 'Excavator',
   bulldozer: 'Bulldozer',
@@ -118,6 +154,7 @@ const MARKUP = `
   <div class="stat"><span class="lbl">Dead</span><span class="val num" id="dead"></span></div>
   <div class="stat"><span class="lbl">Buildings</span><span class="val num" id="buildings"></span></div>
   <div class="stat" id="budget-stat"><span class="lbl">Budget</span><span class="val num" id="budget"></span></div>
+  <div class="stat" id="briefing"><span class="val" id="chips"></span></div>
 </header>
 <div class="left">
   <nav class="rail" aria-label="Order tools">
@@ -149,7 +186,10 @@ const MARKUP = `
   <ol id="order-list"></ol>
   <p class="flash" id="flash" role="status"></p>
 </aside>
-<p class="hint" id="hint">Survey the island. Place orders, then begin preparation.</p>
+<div class="hint" id="hint">
+  <p>Survey the island. Place orders, then begin preparation.</p>
+  <ul class="survey-hints" id="survey-hints"></ul>
+</div>
 <footer class="phase-bar">
   <div class="group" data-phase="survey">
     <button type="button" id="begin">Begin preparation</button>
@@ -242,6 +282,17 @@ export class Hud {
     this.forecast = deps.forecast;
     this.mode = deps.mode;
     root.innerHTML = MARKUP;
+    const { level } = deps.game;
+    el(root, '#chips').textContent = briefingChips(level.biome, level.hazards, level.modifiers).join(' · ');
+    el(root, '#survey-hints').replaceChildren(
+      ...[...(level.hazards ?? ['lava']).map((h) => HAZARD_HINT[h]), ...(level.modifiers ?? []).map((m) => MODIFIER_HINT[m])].map(
+        (text) => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          return li;
+        },
+      ),
+    );
     el(root, '#hire').innerHTML = hireButtons(this.caps.machines);
     el(root, '#no-machines').hidden = this.caps.machines.length > 0;
     // Hidden tools are removed from the rail and the rail numbers the rest in order, as the digit keys do.
@@ -602,6 +653,7 @@ export class Hud {
     const end = el(root, '#end');
     const score = scoreOf(game);
     const practice = result.mode === 'practice';
+    const tutorial = result.mode === 'tutorial';
     end.dataset.result = game.saved ? 'saved' : 'lost';
     el(root, '#end-title').textContent = game.saved ? 'VILLAGE SAVED' : 'VILLAGE LOST';
     el(root, '#sc-saved').textContent = String(score.villagersSaved);
@@ -609,13 +661,22 @@ export class Hud {
     el(root, '#sc-building').textContent = String(score.buildingValue);
     el(root, '#sc-unspent').textContent = String(score.unspent);
     el(root, '#sc-total').textContent = String(score.total);
-    el(root, '#end-earned').textContent = practice ? '' : `Earned ${result.earned} · bank ${result.bank}`;
+    el(root, '#end-earned').textContent = practice || tutorial ? '' : `Earned ${result.earned} · bank ${result.bank}`;
     el(root, '#end-par').textContent = result.par === null ? '' : parLine(game.spent, result.par);
-    const note = practice ? 'Practice run: nothing is banked.' : result.saveFailed ? 'Progress cannot be saved in this browser.' : '';
+    const note = practice
+      ? 'Practice run: nothing is banked.'
+      : tutorial
+        ? 'Tutorial: nothing is banked.'
+        : result.saveFailed
+          ? 'Progress cannot be saved in this browser.'
+          : '';
     el(root, '#end-note').textContent = note;
     const retry = el(root, '#retry');
     const next = el(root, '#next');
-    if (practice) {
+    if (tutorial) {
+      retry.textContent = 'Retry';
+      this.nextHref = null;
+    } else if (practice) {
       retry.textContent = 'Retry seed';
       next.textContent = 'Next seed';
       const params = new URLSearchParams(location.search);

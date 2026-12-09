@@ -11,8 +11,9 @@ const ROOF_RGB: [number, number, number][] = [
   [146, 58, 44],
   [118, 94, 66],
 ];
-// Floor for roof-coloured pixels in the village close-up. Set from the measured run in the report.
-const ROOF_PIXELS_MIN = 2000;
+// Floor for the share of roof-coloured pixels in the village close-up at 1280x720. Measured on seed 1 at the village look:
+// 73773 of 921600 pixels (8.0 %); the floor is half of that.
+const ROOF_FRACTION_MIN = 0.04;
 
 const countRoofPixels = (page: Page, path: string): Promise<number> =>
   page.evaluate(
@@ -66,7 +67,7 @@ test.describe('m8 village, workers and terrain', () => {
     const path = `${SHOT_DIR}/m8-village.png`;
     await page.screenshot({ path });
     const roofs = await countRoofPixels(page, path);
-    expect(roofs).toBeGreaterThan(ROOF_PIXELS_MIN);
+    expect(roofs / (1280 * 720)).toBeGreaterThan(ROOF_FRACTION_MIN);
   });
 
   test('villagers are visible at the village', async ({ page }) => {

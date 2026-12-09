@@ -43,7 +43,7 @@ export function levelKeyOf(level: Level): string {
 }
 
 export interface Settlement {
-  mode: 'campaign' | 'daily' | 'practice';
+  mode: 'campaign' | 'daily' | 'practice' | 'tutorial';
   earned: number; // only the improvement over the previous best (plus the daily bonus) is banked
   bank: number;
   spent: number;
@@ -54,6 +54,17 @@ export interface Settlement {
 
 // Awards a finished run once and saves at once. Campaign pays by level key, daily by date, practice pays nothing.
 export function settle(route: GameRoute, game: Game, level: Level, store: ProfileStore): Settlement {
+  // The tutorial banks nothing and has no next level.
+  if (route.kind === 'tutorial')
+    return {
+      mode: 'tutorial',
+      earned: 0,
+      bank: store.current.bank,
+      spent: game.spent,
+      par: null,
+      nextIndex: null,
+      saveFailed: store.saveFailed,
+    };
   const score = scoreOf(game).total;
   const p = store.current;
   let earned = 0;

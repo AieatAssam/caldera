@@ -48,6 +48,15 @@ export class Menu {
     this.store = store;
     this.today = today;
     root.innerHTML = MARKUP;
+    // The tutorial leads the title menu until the profile has a result; after that it sits at the end.
+    const tutorial = document.createElement('button');
+    tutorial.type = 'button';
+    tutorial.dataset.go = 'tutorial';
+    tutorial.textContent = 'Tutorial';
+    const actions = this.section('menu').querySelector<HTMLElement>('.menu-actions');
+    if (!actions) throw new Error('missing menu actions');
+    if (Object.keys(store.current.best).length === 0) actions.prepend(tutorial);
+    else actions.append(tutorial);
     this.workshop = new Workshop(this.section('workshop'), store);
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-go]'))
       b.addEventListener('click', () => this.go(b.dataset.go ?? '', b));
@@ -71,6 +80,10 @@ export class Menu {
   private go(target: string, opener: HTMLElement): void {
     if (target === 'daily') {
       location.assign(`?daily=${this.today}`);
+      return;
+    }
+    if (target === 'tutorial') {
+      location.assign('?tutorial=1');
       return;
     }
     this.opener = opener;

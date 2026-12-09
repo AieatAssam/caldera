@@ -5,7 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { Game } from '../src/game/game';
 import { Terrain } from '../src/game/terrain';
 import { Camera, project } from '../src/render/camera';
-import { cubeBytes, flowColumns, ghostCubes, machineCubes, pickColumn, pipeCubes, roadCubes, villagerCubes } from '../src/render/overlay';
+import { flowColumns, ghostCubes, machineCubes, pickColumn, pipeCubes, roadCubes } from '../src/render/overlay';
 
 const W = 24;
 const H = 16;
@@ -41,20 +41,6 @@ function gameLevel(): Level {
     budget: 0,
   };
 }
-
-describe('villagers', () => {
-  it('draws a body and head cube per living, non-evacuated villager', () => {
-    const g = new Game(gameLevel());
-    expect(villagerCubes(g)).toHaveLength(8);
-    expect(cubeBytes(villagerCubes(g))).toHaveLength(8 * 36 * 12);
-    g.villagers[0].alive = false;
-    g.villagers[1].evacuated = true;
-    expect(villagerCubes(g)).toHaveLength(4);
-    const living = villagerCubes(g);
-    expect(living).toHaveLength(4);
-    expect(living.every((c) => c.y >= 4)).toBe(true);
-  });
-});
 
 describe('order ghosts', () => {
   it('draws one ghost per unfinished task and drops done or cancelled orders', () => {

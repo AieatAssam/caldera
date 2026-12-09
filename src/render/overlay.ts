@@ -21,11 +21,7 @@ export interface Cube {
 
 export type OrderColourKind = Exclude<OrderKind, 'evacuate'>;
 
-const IDLE: Rgba = [238, 236, 226, 255];
-const WORKING: Rgba = [255, 176, 44, 255];
-const CARRYING: Rgba = [125, 90, 58, 255];
 const EVACUATING: Rgba = [60, 220, 230, 255];
-const SKIN: Rgba = [224, 172, 130, 255];
 const BEACON: Rgba = EVACUATING;
 const FLOW: Rgba = [255, 140, 30, 150];
 const CURSOR: Rgba = [255, 255, 255, 110];
@@ -37,7 +33,7 @@ const GHOST: Record<OrderKind, Rgba> = {
   road: [240, 230, 150, 140],
   charge: [230, 60, 200, 150],
   pump: [70, 150, 230, 140],
-  clear: [30, 110, 50, 140],
+  clear: [236, 250, 196, 150],
 };
 const FUSE_LIT: Rgba = [255, 70, 220, 230];
 const TINTS: readonly Rgba[] = [
@@ -90,21 +86,6 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   for (const p of parts) {
     out.set(p, o);
     o += p.length;
-  }
-  return out;
-}
-
-// Living, not-evacuated villagers as cube markers: a body cube and a head cube stacked on the surface. Superseded by
-// villagerBytes (people.ts) once main.ts draws that; kept so the current main.ts still compiles and shows villagers.
-export function villagerCubes(g: Game): Cube[] {
-  const W = g.world.w;
-  const out: Cube[] = [];
-  for (const v of g.villagers) {
-    if (!v.alive || v.evacuated) continue;
-    const y = g.terrain.top[v.x + v.z * W];
-    const body = v.evacuating ? EVACUATING : v.carrying > 0 ? CARRYING : v.task >= 0 ? WORKING : IDLE;
-    out.push({ x: v.x, y, z: v.z, rgba: body, emissive: 0 });
-    out.push({ x: v.x, y: y + 1, z: v.z, rgba: SKIN, emissive: 0 });
   }
   return out;
 }

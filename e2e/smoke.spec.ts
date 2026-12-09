@@ -75,6 +75,7 @@ const SHOT_OFF = 'e2e/screenshots/m2-fx-off.png';
 const SHOT_ON = 'e2e/screenshots/m2-fx-on.png';
 
 test('fx on adds warm glow over the same frame with fx off', async ({ page }) => {
+  test.setTimeout(180_000);
   const errors: string[] = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') errors.push(msg.text());
@@ -94,10 +95,17 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
     mkdirSync(dirname(path), { recursive: true });
     await page.screenshot({ path });
   };
-  await capture('&fx=0', SHOT_OFF);
-  await capture('', SHOT_ON);
+  // Framed on the vent, where the lava is: the whole-island view shows too little lava for the glow to measure.
+  await page.goto(`/?renderer=webgl2&seed=1&phase=eruption&stopAt=${STOP_TICK}`);
+  await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 30, undefined, { timeout: 90_000 });
+  const [vx, vz] = await page.evaluate(() => [window.__caldera.vents[0].x, window.__caldera.vents[0].z]);
+  const look = `&zoom=40&look=${vx},${(await page.evaluate(() => window.__caldera.topAt(window.__caldera.vents[0].x, window.__caldera.vents[0].z)))},${vz}`;
+  await capture(`&fx=0${look}`, SHOT_OFF);
+  await capture(look, SHOT_ON);
 
-  const warmCount = (path: string): Promise<number> => {
+  // Bright pixels (luminance above 200): the glow lifts lava and its surroundings. A hue-based count misses it, since
+  // glow turns orange lava yellow-white.
+  const brightCount = (path: string): Promise<number> => {
     const dataUrl = `data:image/png;base64,${readFileSync(path).toString('base64')}`;
     return page.evaluate(async (url: string) => {
       const img = new Image();
@@ -112,18 +120,14 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
       const px = ctx.getImageData(0, 0, img.width, img.height).data;
       let warm = 0;
       for (let i = 0; i < px.length; i += 4) {
-        const r = px[i];
-        const g = px[i + 1];
-        const b = px[i + 2];
-        // Warm against cool: fx glow turns orange lava yellow-white, which an orange-only test misses.
-        if (r > 120 && r > b + 60) warm++;
+        if (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2] > 200) warm++;
       }
       return warm;
     }, dataUrl);
   };
 
-  const off = await warmCount(SHOT_OFF);
-  const on = await warmCount(SHOT_ON);
+  const off = await brightCount(SHOT_OFF);
+  const on = await brightCount(SHOT_ON);
   expect(errors).toEqual([]);
   expect(on).toBeGreaterThanOrEqual(off * 1.3);
 });
@@ -347,6 +351,7 @@ const hazeChange = (page: Page, a: Buffer, b: Buffer): Promise<{ candidates: num
   );
 
 test('heat haze distorts the air above lava', async ({ page }) => {
+  test.setTimeout(180_000);
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(err.message));
   const vent = generateLevel(1).vents[0];

@@ -386,7 +386,15 @@ progress.bar::-moz-progress-bar {
   left: 50%;
   transform: translateX(-50%);
   margin: 0;
-  color: var(--dim);
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  max-width: 560px;
+}
+
+.hint p {
+  margin: 0;
 }
 
 .phase-bar {
@@ -674,4 +682,65 @@ progress.bar::-moz-progress-bar {
   margin: 0 0 8px;
   color: var(--dim);
   font-size: 11px;
+}
+
+/* Survey briefing: biome, hazard and modifier chips in the top bar, one hint line each in the survey hint. */
+#briefing .val {
+  color: var(--amber);
+  letter-spacing: 0.04em;
+}
+
+.survey-hints {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* Tutorial coach: the current step, bottom right; the control it asks for is outlined. */
+.coach {
+  position: absolute;
+  right: 12px;
+  bottom: 60px;
+  width: 280px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--cyan);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.coach p {
+  margin: 0 0 6px;
+}
+
+.coach-count {
+  color: var(--cyan);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.coach-skip {
+  font-size: 12px;
+}
+
+.coach-focus {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+/* Night: the scene is dimmed and warm glows sit on the vent and the village. */
+canvas.night {
+  filter: brightness(0.55) saturate(1.1);
+}
+
+.night-glow {
+  position: absolute;
+  width: 300px;
+  height: 300px;
+  margin: -150px 0 0 -150px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 190, 90, 0.7) 0%, rgba(255, 120, 40, 0.25) 35%, rgba(255, 120, 40, 0) 70%);
+  mix-blend-mode: screen;
 }

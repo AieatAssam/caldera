@@ -6,8 +6,9 @@ import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
 
 const SHOT_DIR = 'e2e/screenshots';
-// Floor for rock-grey pixels in the end frame. Measured on seed 1 at 1280x720: survey frame 17975, end frame 10261.
-const ROCK_PIXELS_MIN = 8000;
+// Floor for the share of rock-grey pixels in the end frame, with the end panel hidden. Measured on seed 1 at 1280x720:
+// 15937 of 921600 pixels (1.7 %). The panel itself covers the volcano, so it is hidden for this count only.
+const ROCK_FRACTION_MIN = 0.01;
 
 interface Column {
   x: number;
@@ -243,6 +244,11 @@ test('a full eruption reaches the end screen', async ({ page }) => {
   page.on('pageerror', (err) => errors.push(err.message));
 
   await page.goto('/?renderer=webgl2&seed=1&phase=eruption');
+  await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 10, undefined, {
+    timeout: 60_000,
+  });
+  // The game opens on a close view; F fits the whole island, where the volcano is in frame.
+  await page.keyboard.press('KeyF');
   await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.phase === 'over', undefined, {
     timeout: 170_000,
   });
@@ -258,8 +264,12 @@ test('a full eruption reaches the end screen', async ({ page }) => {
 
   mkdirSync(dirname(`${SHOT_DIR}/m3-end.png`), { recursive: true });
   await page.screenshot({ path: `${SHOT_DIR}/m3-end.png` });
-  // The volcano is still drawn after the eruption: the frame keeps rock-grey pixels (see the measured floor below).
-  expect(await rockPixels(page, `${SHOT_DIR}/m3-end.png`)).toBeGreaterThanOrEqual(ROCK_PIXELS_MIN);
+  await page.locator('.end').evaluate((el) => {
+    el.style.visibility = 'hidden';
+  });
+  await page.screenshot({ path: `${SHOT_DIR}/m3-end-island.png` });
+  const rock = await rockPixels(page, `${SHOT_DIR}/m3-end-island.png`);
+  expect(rock / (1280 * 720)).toBeGreaterThanOrEqual(ROCK_FRACTION_MIN);
   expect(errors).toEqual([]);
 });
 
@@ -281,6 +291,8 @@ test('camera fit keeps the vent and the island extremes clear of the HUD panels'
     await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 10, undefined, {
       timeout: 60_000,
     });
+    // The game opens on a close view; this test checks the whole-island fit, which F sets.
+    await page.keyboard.press('KeyF');
     mkdirSync(dirname(`${SHOT_DIR}/${shot}`), { recursive: true });
     await page.screenshot({ path: `${SHOT_DIR}/${shot}` });
 

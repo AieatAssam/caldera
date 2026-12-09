@@ -21,9 +21,9 @@ import {
   pipeCubes,
   previewCubes,
   roadCubes,
-  villagerCubes,
   type Cube,
 } from './render/overlay';
+import { villagerBytes } from './render/people';
 import { Smoke } from './render/particles';
 import { createRenderer } from './render/renderer';
 import { Hud, SPEEDS, type Session, type Speed } from './ui/hud';
@@ -32,12 +32,15 @@ import { Menu } from './ui/menu';
 import { ForecastView } from './ui/forecast-view';
 import { capsOf, gameOptionsOf, OPEN_CAPS, type Caps } from './ui/caps';
 import { browserStorage, ProfileStore, settle } from './ui/progress';
-import { localIsoDate, parseRoute, type GameRoute, type Route } from './ui/route';
+import { levelOptionsOf, localIsoDate, parseRoute, type GameRoute, type Route } from './ui/route';
+import { Coach } from './ui/coach';
 
 const TICK_MS = 1000 / 30;
 const MAX_STEPS_PER_FRAME = 8;
 // The island fills this share of the free area (the viewport minus HUD panels): a 6 % margin each side.
 const FIT_SPAN = 0.88;
+// World units visible vertically in the opening close view (a villager is about 2.2 units tall).
+const FOCUS_ZOOM = 44;
 const NO_BYTES: Uint8Array = new Uint8Array(0);
 // Title-screen turn: one full revolution in about 100 s.
 const ATTRACT_RAD_PER_MS = (2 * Math.PI) / 100_000;
@@ -72,6 +75,7 @@ interface CalderaDebug {
   readonly machines: number; // hired machines still alive
   readonly score: number; // total score; only meaningful once the phase is over
   readonly village: { readonly x: number; readonly z: number };
+  readonly zoom: number; // visible height in world units; a smaller number is closer
   readonly vents: readonly Point[];
   // The four land columns furthest in -x, +x, -z, +z: the extremes of the framed island.
   landExtremes(): Point[];
@@ -98,8 +102,10 @@ function levelFor(route: Route): Level {
     case 'campaign':
     case 'daily':
       return validatedLevel(route.index);
+    case 'tutorial':
+      return validatedLevel(TUTORIAL_LEVEL);
     case 'practice':
-      return generateLevel(route.seed);
+      return generateLevel(route.seed, levelOptionsOf(location.search));
   }
 }
 
@@ -118,12 +124,12 @@ async function main(): Promise<void> {
   const route = parseRoute(location.search, (date) => dailyIndex(date, LEVEL_COUNT));
   const run: GameRoute | null = route.kind === 'menu' ? null : route;
   // Campaign and daily runs are played with the profile's loadout; the raw seed path and the title view get everything.
-  const campaignLike = run !== null && (run.kind === 'campaign' || run.kind === 'daily');
+  const campaignLike = run !== null && run.kind !== 'practice';
   const caps: Caps = campaignLike ? capsOf(store.current) : OPEN_CAPS;
   const options: GameOptions | undefined = campaignLike ? gameOptionsOf(caps) : undefined;
   const level = levelFor(route);
   // The solver's plan is computed from the untouched level, before the live game takes that world.
-  const plan: Plan | null = run?.kind === 'campaign' && run.autoplan ? autoplanFor(level) : null;
+  const plan: Plan | null = (run?.kind === 'campaign' || run?.kind === 'tutorial') && run.autoplan ? autoplanFor(level) : null;
   const game = new Game(level, options);
   if (plan) {
     applyPlan(game, plan);
@@ -150,7 +156,7 @@ async function main(): Promise<void> {
   const canvas = canvasEl;
   const renderer = await createRenderer(canvas, prefer);
   renderer.setEffects(fx);
-  const mesher = new WorldMesher(world);
+  const mesher = new WorldMesher(world, game.buildings);
   const smoke = new Smoke();
   const camera = new Camera();
 
@@ -180,8 +186,17 @@ async function main(): Promise<void> {
   const uiRoot = document.getElementById('ui');
   if (!(uiRoot instanceof HTMLElement)) throw new Error('caldera: missing #ui element in index.html');
   uiRoot.hidden = !playing;
-  const mode = run?.kind === 'daily' ? 'DAILY' : run?.kind === 'campaign' ? `LEVEL ${run.index + 1}` : 'PRACTICE';
+  const mode =
+    run?.kind === 'daily' ? 'DAILY' : run?.kind === 'campaign' ? `LEVEL ${run.index + 1}` : run?.kind === 'tutorial' ? 'TUTORIAL' : 'PRACTICE';
   const hud = new Hud(uiRoot, { game, tools, session, caps, forecast, mode });
+  // The tutorial's coach panel and the night glow are added after the HUD, which rebuilds the root's markup.
+  const coach =
+    run?.kind === 'tutorial'
+      ? new Coach(appendElement(uiRoot, 'coach'), game, () => location.assign(location.pathname))
+      : null;
+  const night = level.modifiers?.includes('night') ?? false;
+  const glows = night ? [appendElement(uiRoot, 'night-glow', true), appendElement(uiRoot, 'night-glow', true)] : [];
+  canvas.classList.toggle('night', night);
   const screenRoot = document.getElementById('screen');
   if (!(screenRoot instanceof HTMLElement)) throw new Error('caldera: missing #screen element in index.html');
   screenRoot.hidden = playing;
@@ -191,8 +206,8 @@ async function main(): Promise<void> {
     x: Math.round(game.buildings.reduce((s, b) => s + b.def.x + b.def.w / 2, 0) / game.buildings.length),
     z: Math.round(game.buildings.reduce((s, b) => s + b.def.z + b.def.d / 2, 0) / game.buildings.length),
   };
-  // Start facing the quarter where the village is nearest the camera, so the volcano does not hide it.
-  camera.quarter = nearestQuarter(game, village);
+  // Start facing the quarter from which the villagers stand in front of their houses rather than behind them.
+  camera.quarter = visibleQuarter(game);
   // Fits the island into the part of the viewport the HUD leaves free. Re-run on F.
   const fitCamera = (): void => {
     const a = freeArea();
@@ -206,6 +221,15 @@ async function main(): Promise<void> {
       [(ndcX(a.right) - ndcX(a.left)) * FIT_SPAN, (ndcY(a.top) - ndcY(a.bottom)) * FIT_SPAN],
       vw / vh,
     );
+  };
+
+  // Centres the view between the village and the first vent at a zoom where houses and people read.
+  const focusCamera = (): void => {
+    const vent = level.vents[0];
+    const cx = Math.round((village.x + vent.x) / 2);
+    const cz = Math.round((village.z + vent.z) / 2);
+    camera.target = [cx + 0.5, terrain.top[cx + cz * W] + 0.5, cz + 0.5];
+    camera.zoom = FOCUS_ZOOM;
   };
 
   let frames = 0;
@@ -227,7 +251,7 @@ async function main(): Promise<void> {
     get unlocked() {
       return [...store.current.unlocked];
     },
-    level: run && run.kind !== 'practice' ? run.index : null,
+    level: run?.kind === 'campaign' || run?.kind === 'daily' ? run.index : null,
     isDaily: run?.kind === 'daily',
     get forecastCount() {
       return forecast.count;
@@ -280,6 +304,9 @@ async function main(): Promise<void> {
       return scoreOf(game).total;
     },
     village,
+    get zoom() {
+      return camera.zoom;
+    },
     vents: level.vents.map((v) => ({ x: v.x, z: v.z })),
     landExtremes: () => landExtremes(game),
     screenOf,
@@ -295,11 +322,17 @@ async function main(): Promise<void> {
   resize();
   // The HUD and canvas are laid out now, so the free area can be read from the panels.
   fitCamera();
-  // ?zoom=N sets the visible height in world units and ?look=x,y,z the camera target, for close-up checks.
+  // Games open on a close view between the village and the vent; F fits the whole island.
+  if (playing) focusCamera();
+  // ?zoom=N sets the visible height in world units. ?look=village or ?look=x,y,z sets the camera target, for close-up checks.
   const zoom = Number(params.get('zoom'));
   if (params.has('zoom') && Number.isFinite(zoom)) camera.zoom = zoom;
-  const look = (params.get('look') ?? '').split(',').map(Number);
-  if (look.length === 3 && look.every(Number.isFinite)) camera.target = [look[0], look[1], look[2]];
+  const look = params.get('look') ?? '';
+  if (look === 'village') camera.target = [village.x + 0.5, terrain.top[village.x + village.z * W] + 0.5, village.z + 0.5];
+  else {
+    const xyz = look.split(',').map(Number);
+    if (xyz.length === 3 && xyz.every(Number.isFinite)) camera.target = [xyz[0], xyz[1], xyz[2]];
+  }
   lastViewProj = camera.viewProj(aspect());
 
   // Survey overlays depend only on the terrain and the forecast, which do not change in survey: built once per change.
@@ -383,13 +416,13 @@ async function main(): Promise<void> {
 
     for (const r of mesher.update()) renderer.uploadRegion(r, mesher.meshes[r]);
     tools.sync();
-    const opaque: Cube[] = [
-      ...villagerCubes(game),
-      ...beaconCubes(level, terrain),
-      ...machineCubes(game),
-      ...pipeCubes(game),
-    ];
-    renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque)]));
+    coach?.update();
+    if (glows.length > 0) {
+      placeGlow(glows[0], screenOf(level.vents[0].x, level.vents[0].z));
+      placeGlow(glows[1], screenOf(village.x, village.z));
+    }
+    const opaque: Cube[] = [...beaconCubes(level, terrain), ...machineCubes(game), ...pipeCubes(game)];
+    renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque), villagerBytes(game, now / 1000)]));
 
     const translucent: Cube[] = [...ghostCubes(game, now / 1000), ...roadCubes(game)];
     const kind = tools.previewKind();
@@ -407,6 +440,24 @@ async function main(): Promise<void> {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+}
+
+// The tutorial plays the first validated level.
+const TUTORIAL_LEVEL = 0;
+
+// An element appended to the HUD root, after the markup the HUD built (first: before it).
+function appendElement(root: HTMLElement, className: string, first = false): HTMLElement {
+  const el = document.createElement('div');
+  el.className = className;
+  if (first) root.prepend(el);
+  else root.append(el);
+  return el;
+}
+
+// Centres a night glow on a screen point (CSS pixels).
+function placeGlow(el: HTMLElement, [x, y]: [number, number]): void {
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
 }
 
 // The solver's wall plan for a campaign level, applied by ?autoplan=1 (a test and demo hook, not a player feature).
@@ -446,22 +497,23 @@ function landColumns(game: Game): number[] {
   return out;
 }
 
-// The camera quarter whose eye side points most towards the village from the summit.
-function nearestQuarter(game: Game, village: Point): number {
-  const { terrain, world } = game;
-  const W = world.w;
-  let summit = 0;
-  for (let c = 1; c < terrain.top.length; c++) if (terrain.top[c] > terrain.top[summit]) summit = c;
-  const sx = summit % W;
-  const sz = Math.floor(summit / W);
+// The camera quarter from which the most villagers stand between the camera and their house, not behind it. Villagers
+// wait on the side of their house facing the first row of the grid, so the other sides hide them.
+function visibleQuarter(game: Game): number {
   let best = 0;
-  let bestScore = -Infinity;
+  let bestCount = -1;
   for (let q = 0; q < 4; q++) {
     // Same yaw as Camera: the eye sits along (sin yaw, cos yaw) from the target.
     const yaw = Math.PI / 4 + (q * Math.PI) / 2;
-    const score = (village.x - sx) * Math.sin(yaw) + (village.z - sz) * Math.cos(yaw);
-    if (score > bestScore) {
-      bestScore = score;
+    let count = 0;
+    for (const v of game.villagers) {
+      if (!v.alive) continue;
+      const def = game.level.buildings[v.home];
+      const dot = (v.x + 0.5 - (def.x + def.w / 2)) * Math.sin(yaw) + (v.z + 0.5 - (def.z + def.d / 2)) * Math.cos(yaw);
+      if (dot > 0) count++;
+    }
+    if (count > bestCount) {
+      bestCount = count;
       best = q;
     }
   }
