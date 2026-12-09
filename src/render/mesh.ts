@@ -1,8 +1,8 @@
-import { Mat, PROPS } from '../sim/materials';
+import { Mat } from '../sim/materials';
 import type { World } from '../sim/world';
 import type { Building } from '../game/game';
 import { COLOR, EMISSIVE, GRASS, isTranslucent } from './palette';
-import { CORNERS, DERIVED_NORMAL, Geometry } from './geometry';
+import { CORNERS, Geometry } from './geometry';
 import { emitHouse } from './houses';
 
 export { VERTEX_BYTES } from './geometry';
@@ -11,60 +11,299 @@ const REGION = 16;
 const DX = [1, -1, 0, 0, 0, 0];
 const DY = [0, 0, 1, -1, 0, 0];
 const DZ = [0, 0, 0, 0, 1, -1];
+const SIDES = [0, 1, 4, 5];
 const EMPTY = new Uint8Array(0);
 const LIQUID_TOP = 0.85; // exposed liquid surfaces sit this far up their cell
-const AO_STEP = 0.07; // darkening per taller neighbouring column at a top corner
-const AO_MIN = 0.8;
-const EPS = 1e-6;
+const AO_STEP = 0.1; // darkening of a surface corner per column standing higher there (the foot of a cut)
+const AO_MIN = 0.7;
+// Baked surface light: ambient plus a sun from the viewer's left in the default view (low enough that slopes facing
+// it brighten). A level top gets exactly 1, the shaders' value for a top face, so the surface matches cubes and houses.
+const SUN = [-0.19, 0.6, 0.78];
+const SUN_GAIN = 0.3;
+const AMBIENT = 1 - SUN_GAIN * SUN[1];
+// Steepness blend: a surface vertex whose normal has y >= CUT_FROM keeps its top colour; at CUT_FULL it is all cut colour.
+const CUT_FROM = 0.85;
+const CUT_FULL = 0.55;
+// Fan vertices: the four corners k = ox + 2*oz, then the column centre. FAN lists them counter-clockwise from above.
+const CENTRE = 4;
+const FAN = [0, 2, 3, 1];
 
-// Tops of these materials slope to the corner averages; WATER, LAVA and OIL keep flat, lowered tops.
-const SLOPED = new Uint8Array(256);
-for (const m of [Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat.ICE, Mat.OBSIDIAN]) SLOPED[m] = 1;
+// Natural ground: its top is a smooth surface. Each lattice corner joins the surrounding ground columns into clusters
+// whose heights differ by at most GAP between neighbours in sorted order (the larger GAP of the two materials); a
+// cluster shares one corner height, the mean of its tops, and a larger gap is a cut drawn as a vertical wall.
+const GROUND = new Uint8Array(256);
+const GAP = new Uint8Array(256);
+for (const m of [Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat.ICE, Mat.OBSIDIAN]) {
+  GROUND[m] = 1;
+  GAP[m] = 1;
+}
+// The cone, its flows and the ash and ice dressing it step two a column; steeper drops stay cliffs.
+for (const m of [Mat.ROCK, Mat.OBSIDIAN, Mat.ASH, Mat.ICE]) GAP[m] = 2;
 const LIQUID = new Uint8Array(256);
 for (const m of [Mat.WATER, Mat.LAVA, Mat.OIL]) LIQUID[m] = 1;
-// Per material: 1 when it is a surface for heights (not air, not gas), 1 when it is translucent.
-const SURFACE = new Uint8Array(256);
 const TRANSLUCENT = new Uint8Array(256);
-for (let m = 0; m < 256; m++) {
-  SURFACE[m] = m !== Mat.AIR && m < PROPS.length && PROPS[m].phase !== 'gas' ? 1 : 0;
-  TRANSLUCENT[m] = m < COLOR.length && isTranslucent(m) ? 1 : 0;
-}
+for (let m = 0; m < COLOR.length; m++) TRANSLUCENT[m] = isTranslucent(m) ? 1 : 0;
 
 export interface RegionMesh {
   opaque: Uint8Array; // vertex bytes
   translucent: Uint8Array;
 }
 
-// What the geometry depends on beyond the cells: hidden WOOD of standing buildings, and each column's surface.
-// surf[c] is the top y + 1 of the highest cell that is a surface and not hidden; 0 for an empty column.
+// What the geometry depends on beyond the cells. refreshScene recomputes it over the columns that changed and the
+// lattice around them, so any region meshes the same whether fresh or incremental. Cells below a column's ground are
+// inside the surface and never drawn; anything above (an overhang, a crust over lava, ash on a canopy) is cubes.
 export interface MeshScene {
   readonly w: World;
   readonly buildings: readonly Building[];
   readonly hidden: Uint8Array; // 1 = WOOD cell of a standing building: not drawn, the house stands in its place
-  readonly surf: Int16Array;
+  readonly ground: Int16Array; // per column: height of its natural ground, the unbroken run of GROUND cells from y=0
+  readonly mat: Uint8Array; // per column: its top ground material
+  readonly top: Float32Array; // per column: rgb of its surface (grass on exposed soil)
+  readonly cut: Float32Array; // per column: rgb of its walls and steep faces (soil under grass, else its own colour)
+  readonly corner: Float32Array; // per column and corner k: the height of its surface there
+  readonly centre: Float32Array; // per column: the height of its surface at its centre
+  readonly shade: Float32Array; // per column and corner k: darkening at the foot of a cut
+  readonly norm: Float32Array; // per column and fan vertex: sum of the area normals of its own fan triangles there
+  readonly rgb: Float32Array; // per column and fan vertex (corners, centre): lit surface colour
 }
 
-export function refreshScene(s: MeshScene): void {
-  const { w, hidden, surf } = s;
+const SCRATCH = { cols: new Int32Array(4), ks: new Int32Array(4), hs: new Float64Array(4), mix: new Float64Array(6) };
+
+// Recomputes the scene for a change in columns x0..x1, z0..z1 (inclusive; the whole world by default). Each stage
+// widens the area by what it reads: corners touch the changed columns, normals the columns of those corners, and the
+// lit corners the lattice around those columns.
+export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = s.w.d - 1): void {
+  const { w, hidden, ground, mat, top, cut, corner, centre, shade, norm, rgb } = s;
   hidden.fill(0);
   for (const b of s.buildings) if (!b.destroyed) for (const i of b.cells) hidden[i] = 1;
-  const layer = w.w * w.d;
+  const W = w.w;
+  const D = w.d;
+  const layer = W * D;
   const cells = w.cells;
-  for (let col = 0; col < layer; col++) {
-    let i = col + (w.h - 1) * layer;
-    let y = w.h - 1;
-    while (y >= 0 && (SURFACE[cells[i]] === 0 || hidden[i] === 1)) {
-      i -= layer;
-      y--;
+  for (let z = z0; z <= z1; z++)
+    for (let x = x0; x <= x1; x++) {
+      const col = x + z * W;
+      let n = 0;
+      while (n < w.h && GROUND[cells[col + n * layer]] === 1) n++;
+      ground[col] = n;
+      const y = n - 1; // the top ground cell
+      const i = col + y * layer;
+      const m = n === 0 ? Mat.AIR : cells[i];
+      mat[col] = m;
+      const jit = jitter(x, y, z);
+      const grass = m === Mat.SOIL && (y + 1 >= w.h || LIQUID[cells[i + layer]] === 0);
+      const c = COLOR[m];
+      const t = grass ? GRASS : c;
+      for (let ch = 0; ch < 3; ch++) {
+        top[col * 3 + ch] = t[ch] * jit;
+        cut[col * 3 + ch] = c[ch] * jit;
+      }
     }
-    surf[col] = y + 1;
+
+  // Corner heights: cluster the ground columns around each lattice corner.
+  const { cols, ks, hs, mix } = SCRATCH;
+  for (let pz = z0; pz <= z1 + 1; pz++)
+    for (let px = x0; px <= x1 + 1; px++) {
+      const n = gather(W, D, px, pz, cols, ks);
+      for (let a = 0; a < n; a++) hs[a] = ground[cols[a]];
+      // Insertion sort by height, at most four.
+      for (let a = 1; a < n; a++)
+        for (let b = a; b > 0 && hs[b] < hs[b - 1]; b--) {
+          swap(hs, b);
+          swapI(cols, b);
+          swapI(ks, b);
+        }
+      let start = 0;
+      for (let a = 1; a <= n; a++) {
+        if (a < n && hs[a] - hs[a - 1] <= Math.max(GAP[mat[cols[a]]], GAP[mat[cols[a - 1]]])) continue;
+        let sum = 0;
+        for (let b = start; b < a; b++) sum += hs[b];
+        const mean = sum / (a - start);
+        const ao = Math.max(AO_MIN, 1 - AO_STEP * (n - a));
+        for (let b = start; b < a; b++) {
+          corner[cols[b] * 4 + ks[b]] = mean;
+          shade[cols[b] * 4 + ks[b]] = ao;
+        }
+        start = a;
+      }
+    }
+
+  // Centres sit at the column's true height. On the cone's materials a column on a slope (not a ridge or a pit along
+  // either axis) takes the mean of its corners instead, so rough two-step slopes do not bump once per column.
+  // Smooth normals: each fan triangle's area normal is added to its three vertices; a corner shared by a cluster sums
+  // over the cluster, so every column draws it with the same colour.
+  const cx0 = Math.max(0, x0 - 1);
+  const cz0 = Math.max(0, z0 - 1);
+  const cx1 = Math.min(W - 1, x1 + 1);
+  const cz1 = Math.min(D - 1, z1 + 1);
+  for (let z = cz0; z <= cz1; z++)
+    for (let x = cx0; x <= cx1; x++) {
+      const col = x + z * W;
+      let g = ground[col];
+      if (GAP[mat[col]] > 1 && !extremum(ground, W, D, x, z)) {
+        const c4 = col * 4;
+        g = (corner[c4] + corner[c4 + 1] + corner[c4 + 2] + corner[c4 + 3]) / 4;
+      }
+      centre[col] = g;
+      norm.fill(0, col * 15, col * 15 + 15);
+      for (let t = 0; t < 4; t++) {
+        const ka = FAN[t];
+        const kb = FAN[(t + 1) % 4];
+        const ax = (ka & 1) - 0.5;
+        const az = (ka >> 1) - 0.5;
+        const ay = corner[col * 4 + ka] - g;
+        const bx = (kb & 1) - 0.5;
+        const bz = (kb >> 1) - 0.5;
+        const by = corner[col * 4 + kb] - g;
+        const nx = ay * bz - az * by;
+        const ny = az * bx - ax * bz;
+        const nz = ax * by - ay * bx;
+        add(norm, (col * 5 + ka) * 3, nx, ny, nz);
+        add(norm, (col * 5 + kb) * 3, nx, ny, nz);
+        add(norm, (col * 5 + CENTRE) * 3, nx, ny, nz);
+      }
+      const o = (col * 5 + CENTRE) * 3;
+      light(rgb, o, norm[o], norm[o + 1], norm[o + 2], top, col * 3, cut, col * 3, 1, 1);
+    }
+  for (let pz = cz0; pz <= cz1 + 1; pz++)
+    for (let px = cx0; px <= cx1 + 1; px++) {
+      const n = gather(W, D, px, pz, cols, ks);
+      for (let a = 0; a < n; a++) {
+        const h = corner[cols[a] * 4 + ks[a]];
+        let first = true;
+        for (let b = 0; b < a; b++) if (corner[cols[b] * 4 + ks[b]] === h) first = false;
+        if (!first) continue;
+        // a is the first member of its cluster: sum normals and colours over the cluster, then light it once.
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        let members = 0;
+        mix.fill(0);
+        for (let b = a; b < n; b++) {
+          const c = cols[b];
+          if (corner[c * 4 + ks[b]] !== h) continue;
+          const o = (c * 5 + ks[b]) * 3;
+          nx += norm[o];
+          ny += norm[o + 1];
+          nz += norm[o + 2];
+          for (let ch = 0; ch < 3; ch++) {
+            mix[ch] += top[c * 3 + ch];
+            mix[3 + ch] += cut[c * 3 + ch];
+          }
+          members++;
+        }
+        const o0 = (cols[a] * 5 + ks[a]) * 3;
+        // A little colour variation per lattice corner keeps large slopes from reading as flat paint.
+        const grain = 0.5 + 0.5 * jitter(px, 0, pz);
+        light(rgb, o0, nx, ny, nz, mix, 0, mix, 3, members, shade[cols[a] * 4 + ks[a]] * grain);
+        for (let b = a + 1; b < n; b++) {
+          if (corner[cols[b] * 4 + ks[b]] !== h) continue;
+          const o = (cols[b] * 5 + ks[b]) * 3;
+          rgb[o] = rgb[o0];
+          rgb[o + 1] = rgb[o0 + 1];
+          rgb[o + 2] = rgb[o0 + 2];
+        }
+      }
+    }
+}
+
+// A column higher or lower than both its neighbours along x or along z: a ridge, a pit, a berm or a trench.
+function extremum(ground: Int16Array, W: number, D: number, x: number, z: number): boolean {
+  if (x === 0 || z === 0 || x === W - 1 || z === D - 1) return false;
+  const col = x + z * W;
+  const g = ground[col];
+  const a = ground[col - 1];
+  const b = ground[col + 1];
+  const c = ground[col - W];
+  const d = ground[col + W];
+  return (g > a && g > b) || (g < a && g < b) || (g > c && g > d) || (g < c && g < d);
+}
+
+function add(a: Float32Array, o: number, x: number, y: number, z: number): void {
+  a[o] += x;
+  a[o + 1] += y;
+  a[o + 2] += z;
+}
+
+// Columns around lattice corner (px,pz) inside the world, with the index k of that corner in each column.
+function gather(W: number, D: number, px: number, pz: number, cols: Int32Array, ks: Int32Array): number {
+  let n = 0;
+  for (let dz = -1; dz <= 0; dz++)
+    for (let dx = -1; dx <= 0; dx++) {
+      const x = px + dx;
+      const z = pz + dz;
+      if (x < 0 || z < 0 || x >= W || z >= D) continue;
+      cols[n] = x + z * W;
+      ks[n] = -dx + 2 * -dz;
+      n++;
+    }
+  return n;
+}
+
+function swap(a: Float64Array, b: number): void {
+  const t = a[b];
+  a[b] = a[b - 1];
+  a[b - 1] = t;
+}
+
+function swapI(a: Int32Array, b: number): void {
+  const t = a[b];
+  a[b] = a[b - 1];
+  a[b - 1] = t;
+}
+
+// Writes the lit colour of a surface vertex with normal n (the shaders light it as a flat top, so this is all its light):
+// the top colour blended to the cut colour on steep ground, times the sun and the corner shade. top (at to) and cut (at
+// co) are rgb summed over `count` columns.
+function light(
+  out: Float32Array,
+  at: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  top: ArrayLike<number>,
+  to: number,
+  cut: ArrayLike<number>,
+  co: number,
+  count: number,
+  shade: number,
+): void {
+  const len = Math.hypot(nx, ny, nz);
+  const ux = nx / len;
+  const uy = ny / len;
+  const uz = nz / len;
+  const lit = (AMBIENT + SUN_GAIN * Math.max(0, ux * SUN[0] + uy * SUN[1] + uz * SUN[2])) * shade;
+  const t = Math.min(1, Math.max(0, (CUT_FROM - uy) / (CUT_FROM - CUT_FULL)));
+  for (let ch = 0; ch < 3; ch++) {
+    const a = top[to + ch];
+    const b = cut[co + ch];
+    out[at + ch] = ((a + (b - a) * t) / count) * lit;
   }
 }
 
 export function sceneOf(w: World, buildings: readonly Building[] = []): MeshScene {
-  const s: MeshScene = { w, buildings, hidden: new Uint8Array(w.cells.length), surf: new Int16Array(w.w * w.d) };
+  const layer = w.w * w.d;
+  const s: MeshScene = {
+    w,
+    buildings,
+    hidden: new Uint8Array(w.cells.length),
+    ground: new Int16Array(layer),
+    mat: new Uint8Array(layer),
+    top: new Float32Array(layer * 3),
+    cut: new Float32Array(layer * 3),
+    corner: new Float32Array(layer * 4),
+    centre: new Float32Array(layer),
+    shade: new Float32Array(layer * 4),
+    norm: new Float32Array(layer * 5 * 3),
+    rgb: new Float32Array(layer * 5 * 3),
+  };
   refreshScene(s);
   return s;
+}
+
+// The region layer that draws a column's surface: the one holding its top ground cell.
+function surfaceLayer(ground: number): number {
+  return Math.floor(Math.max(0, ground - 1) / REGION);
 }
 
 const opaqueSink = new Geometry();
@@ -75,14 +314,18 @@ class Mesher {
   private readonly cells: Uint8Array;
   private readonly meta: Uint8Array;
   private readonly hidden: Uint8Array;
-  private readonly surf: Int16Array;
+  private readonly ground: Int16Array;
+  private readonly corner: Float32Array;
+  private readonly centre: Float32Array;
+  private readonly rgb: Float32Array;
+  private readonly cut: Float32Array;
   private readonly buildings: readonly Building[];
   private readonly W: number;
   private readonly D: number;
   private readonly H: number;
   private readonly layer: number;
   private readonly corners = new Float64Array(12);
-  private readonly shades = new Float64Array(4);
+  private readonly colours = new Float64Array(12);
   private readonly rgba: number[] = [0, 0, 0, 0];
   private readonly grassRgba: number[] = [0, 0, 0, 0];
 
@@ -90,7 +333,11 @@ class Mesher {
     this.cells = w.cells;
     this.meta = w.meta;
     this.hidden = scene.hidden;
-    this.surf = scene.surf;
+    this.ground = scene.ground;
+    this.corner = scene.corner;
+    this.centre = scene.centre;
+    this.rgb = scene.rgb;
+    this.cut = scene.cut;
     this.buildings = scene.buildings;
     this.W = w.w;
     this.D = w.d;
@@ -98,151 +345,184 @@ class Mesher {
     this.layer = w.w * w.d;
   }
 
-  // Absolute height of the top of column (x,z) at corner (cx,cz) of layer L. The four columns around the corner
-  // average their effective heights: a column whose surface is at L counts as L, anything else as L+1, so a one-high
-  // step becomes a ramp and a cliff of two or more stays vertical. Liquids stay flat and drop when exposed.
-  private cornerTop(x: number, L: number, z: number, cx: number, cz: number): number {
-    const { W, D, surf } = this;
-    if (surf[x + z * W] !== L + 1) return L + 1;
-    const m = this.cells[x + z * W + L * this.layer];
-    if (LIQUID[m] === 1 && (L + 1 >= this.H || this.cells[x + z * W + (L + 1) * this.layer] === Mat.AIR)) return L + LIQUID_TOP;
-    if (SLOPED[m] === 0) return L + 1;
-    const px = x + cx;
-    const pz = z + cz;
-    let sum = 0;
-    let n = 0;
-    for (let qz = pz - 1; qz <= pz; qz++) {
-      if (qz < 0 || qz >= D) continue;
-      for (let qx = px - 1; qx <= px; qx++) {
-        if (qx < 0 || qx >= W) continue;
-        sum += surf[qx + qz * W] === L ? L : L + 1;
-        n++;
-      }
+  // One fan vertex of column col into slot s of corners/colours.
+  private fanVertex(col: number, x: number, z: number, v: number, s: number): void {
+    const c = this.corners;
+    if (v === CENTRE) {
+      c[s * 3] = x + 0.5;
+      c[s * 3 + 1] = this.centre[col];
+      c[s * 3 + 2] = z + 0.5;
+    } else {
+      c[s * 3] = x + (v & 1);
+      c[s * 3 + 1] = this.corner[col * 4 + v];
+      c[s * 3 + 2] = z + (v >> 1);
     }
-    const avg = sum / n;
-    return avg < L ? L : avg > L + 1 ? L + 1 : avg;
+    const o = (col * 5 + v) * 3;
+    this.colours[s * 3] = this.rgb[o];
+    this.colours[s * 3 + 1] = this.rgb[o + 1];
+    this.colours[s * 3 + 2] = this.rgb[o + 2];
   }
 
-  // Darkening for a top corner in a concave corner: one step per taller neighbouring column.
-  private cornerShade(x: number, L: number, z: number, cx: number, cz: number): number {
-    const { W, D, surf } = this;
-    const px = x + cx;
-    const pz = z + cz;
-    let taller = 0;
-    for (let qz = pz - 1; qz <= pz; qz++) {
-      if (qz < 0 || qz >= D) continue;
-      for (let qx = px - 1; qx <= px; qx++) {
-        if (qx < 0 || qx >= W || (qx === x && qz === z)) continue;
-        if (surf[qx + qz * W] > L + 1) taller++;
-      }
+  // The ground surface of a column: a flat quad when level, else a fan of four triangles around its centre; then a wall
+  // down each side where the neighbour's surface is lower along that edge.
+  private surface(out: Geometry, x: number, z: number): void {
+    const { W, D, corner, ground } = this;
+    const col = x + z * W;
+    const g = ground[col];
+    const c4 = col * 4;
+    const h0 = corner[c4];
+    if (g === 0 && h0 === 0 && corner[c4 + 1] === 0 && corner[c4 + 2] === 0 && corner[c4 + 3] === 0) return;
+    const m = this.centre[col];
+    if (h0 === m && corner[c4 + 1] === m && corner[c4 + 2] === m && corner[c4 + 3] === m) {
+      for (let s = 0; s < 4; s++) this.fanVertex(col, x, z, FAN[s], s);
+      out.quadRgb(this.corners, 2, this.colours, 255, 0);
+    } else {
+      this.fanVertex(col, x, z, CENTRE, 0);
+      this.fanVertex(col, x, z, FAN[0], 1);
+      this.fanVertex(col, x, z, FAN[1], 2);
+      this.fanVertex(col, x, z, FAN[2], 3);
+      out.quadRgb(this.corners, 2, this.colours, 255, 0);
+      this.fanVertex(col, x, z, FAN[2], 1);
+      this.fanVertex(col, x, z, FAN[3], 2);
+      this.fanVertex(col, x, z, FAN[0], 3);
+      out.quadRgb(this.corners, 2, this.colours, 255, 0);
     }
-    return Math.max(AO_MIN, 1 - AO_STEP * taller);
+    const cut = this.cut;
+    this.rgba[0] = cut[col * 3];
+    this.rgba[1] = cut[col * 3 + 1];
+    this.rgba[2] = cut[col * 3 + 2];
+    this.rgba[3] = 255;
+    for (const f of SIDES) {
+      const nx = x + DX[f];
+      const nz = z + DZ[f];
+      const inside = nx >= 0 && nz >= 0 && nx < W && nz < D;
+      const n = nx + nz * W;
+      if (inside && ground[n] >= g) continue;
+      const k = CORNERS[f];
+      let open = false;
+      for (let v = 0; v < 4; v++) {
+        const ox = k[v * 3];
+        const oz = k[v * 3 + 2];
+        let h = corner[c4 + ox + 2 * oz];
+        if (k[v * 3 + 1] === 0) {
+          const below = inside ? corner[n * 4 + (ox - DX[f]) + 2 * (oz - DZ[f])] : 0;
+          if (below < h) open = true;
+          h = below;
+        }
+        this.corners[v * 3] = x + ox;
+        this.corners[v * 3 + 1] = h;
+        this.corners[v * 3 + 2] = z + oz;
+      }
+      if (open) out.quad(this.corners, f, this.rgba, 0);
+    }
   }
 
-  // Emits one face of the cell (x,y,z) of material m. special: a side whose lowest edge drops to the neighbour's top,
-  // which lies at the base of this layer and may sag below it.
-  private face(out: Geometry, f: number, x: number, y: number, z: number, meta: number, m: number, grass: boolean, special: boolean): void {
+  // Height of column n's surface at the lower of its two corners on the edge it shares with column col across face f.
+  private edgeLow(n: number, f: number): number {
+    const k = CORNERS[f];
+    let low = Infinity;
+    for (let v = 0; v < 4; v++) {
+      if (k[v * 3 + 1] !== 1) continue;
+      const h = this.corner[n * 4 + (k[v * 3] - DX[f]) + 2 * (k[v * 3 + 2] - DZ[f])];
+      if (h < low) low = h;
+    }
+    return low;
+  }
+
+  // Emits one face of the cell (x,y,z) of material m. A side of a cell resting on the ground reaches down to the
+  // surface where it lies lower, so nothing standing on a slope floats.
+  private face(out: Geometry, f: number, x: number, y: number, z: number, meta: number, m: number, rgba: readonly number[], liquidTop: number): void {
     const k = CORNERS[f];
     const corners = this.corners;
+    const col = x + z * this.W;
+    const resting = f !== 2 && f !== 3 && y === this.ground[col];
     for (let v = 0; v < 4; v++) {
       const ox = k[v * 3];
-      const oy = k[v * 3 + 1];
       const oz = k[v * 3 + 2];
-      let h: number;
-      if (oy === 1) h = this.cornerTop(x, y, z, ox, oz);
-      else if (special) h = this.cornerTop(x + DX[f], y - 1, z + DZ[f], ox - DX[f], oz - DZ[f]);
-      else h = y;
+      let h = k[v * 3 + 1] === 1 ? y + liquidTop : y;
+      if (resting && k[v * 3 + 1] === 0) h = Math.min(y, this.corner[col * 4 + ox + 2 * oz]);
       corners[v * 3] = x + ox;
       corners[v * 3 + 1] = h;
       corners[v * 3 + 2] = z + oz;
     }
-    let normal = f;
-    let shade: Float64Array | null = null;
-    if (f === 2) {
-      const h0 = corners[1];
-      const flat = corners[4] === h0 && corners[7] === h0 && corners[10] === h0;
-      normal = flat ? 2 : DERIVED_NORMAL;
-      const top = CORNERS[2];
-      for (let v = 0; v < 4; v++) this.shades[v] = this.cornerShade(x, y, z, top[v * 3], top[v * 3 + 2]);
-      shade = this.shades;
-    }
     const e = (m === Mat.WOOD || m === Mat.OIL || m === Mat.LEAF) && meta > 0 ? 160 : EMISSIVE[m];
-    out.quad(corners, normal, grass ? this.grassRgba : this.rgba, e, shade);
-  }
-
-  // A side face of an opaque cell against an opaque neighbour is drawn only when that neighbour's top is lower at one
-  // of the shared corners, so the step between two sloped tops is closed from the higher side.
-  private stepLower(f: number, x: number, y: number, z: number): boolean {
-    const k = CORNERS[f];
-    for (let v = 0; v < 4; v++) {
-      if (k[v * 3 + 1] !== 1) continue;
-      const ox = k[v * 3];
-      const oz = k[v * 3 + 2];
-      const own = this.cornerTop(x, y, z, ox, oz);
-      const there = this.cornerTop(x + DX[f], y, z + DZ[f], ox - DX[f], oz - DZ[f]);
-      if (there < own - EPS) return true;
-    }
-    return false;
+    out.quad(corners, f, rgba, e);
   }
 
   region(rx: number, ry: number, rz: number): RegionMesh {
     opaqueSink.n = 0;
     translucentSink.n = 0;
-    const { W, D, H, layer, cells, meta, hidden, surf } = this;
+    const { W, D, H, layer, cells, meta, hidden, ground } = this;
     const x0 = rx * REGION;
     const y0 = ry * REGION;
     const z0 = rz * REGION;
     const x1 = Math.min(x0 + REGION, W);
     const y1 = Math.min(y0 + REGION, H);
     const z1 = Math.min(z0 + REGION, D);
-    for (let y = y0; y < y1; y++)
-      for (let z = z0; z < z1; z++)
-        for (let x = x0; x < x1; x++) {
-          const i = x + z * W + y * layer;
+    for (let z = z0; z < z1; z++)
+      for (let x = x0; x < x1; x++) {
+        const col = x + z * W;
+        if (surfaceLayer(ground[col]) === ry) this.surface(opaqueSink, x, z);
+        for (let y = Math.max(y0, ground[col]); y < y1; y++) {
+          const i = col + y * layer;
           const m = cells[i];
           if (m === Mat.AIR || hidden[i] === 1) continue;
           const trans = TRANSLUCENT[m] === 1;
           const out = trans ? translucentSink : opaqueSink;
           const jit = jitter(x, y, z);
           const rgb = COLOR[m];
-          this.rgba[0] = Math.round(rgb[0] * jit);
-          this.rgba[1] = Math.round(rgb[1] * jit);
-          this.rgba[2] = Math.round(rgb[2] * jit);
+          this.rgba[0] = rgb[0] * jit;
+          this.rgba[1] = rgb[1] * jit;
+          this.rgba[2] = rgb[2] * jit;
           this.rgba[3] = rgb[3];
+          const above = y + 1 < H ? cells[i + layer] : Mat.AIR;
+          const liquidTop = LIQUID[m] === 1 && above === Mat.AIR ? LIQUID_TOP : 1;
           for (let f = 0; f < 6; f++) {
             const cx = x + DX[f];
             const cy = y + DY[f];
             const cz = z + DZ[f];
             // Out of the world reads as AIR, except below y=0 which is ROCK so the underside is never drawn.
             const inside = cx >= 0 && cy >= 0 && cz >= 0 && cx < W && cy < H && cz < D;
-            const j = inside ? cx + cz * W + cy * layer : -1;
-            const nb = cy < 0 ? Mat.ROCK : inside ? cells[j] : Mat.AIR;
-            if (nb === Mat.AIR || (!trans && TRANSLUCENT[nb] === 1)) {
+            const n = cx + cz * W;
+            const nb = cy < 0 ? Mat.ROCK : inside ? cells[n + cy * layer] : Mat.AIR;
+            let show: boolean;
+            if (inside && f !== 2 && f !== 3 && cy < ground[n]) {
+              // Beside the neighbour's ground: shown where that surface lies below this cell's top along the edge.
+              show = y + liquidTop > this.edgeLow(n, f);
+            } else {
               // Translucent faces only show against air; opaque faces show against air or translucent.
-              const grass = f === 2 && m === Mat.SOIL && nb === Mat.AIR;
-              if (grass) {
-                this.grassRgba[0] = Math.round(GRASS[0] * jit);
-                this.grassRgba[1] = Math.round(GRASS[1] * jit);
-                this.grassRgba[2] = Math.round(GRASS[2] * jit);
-                this.grassRgba[3] = rgb[3];
-              }
-              const side = f !== 2 && f !== 3;
-              const special = side && inside && cy === y && surf[cx + cz * W] === y;
-              this.face(out, f, x, y, z, meta[i], m, grass, special);
-              continue;
+              show = nb === Mat.AIR || (!trans && TRANSLUCENT[nb] === 1);
             }
-            // Opaque cell against an opaque neighbour: only a step down on that side needs its own face.
-            if (trans || f === 2 || f === 3 || !inside || hidden[j] === 1 || surf[cx + cz * W] !== y + 1) continue;
-            if (this.stepLower(f, x, y, z)) this.face(out, f, x, y, z, meta[i], m, false, false);
+            if (!show) continue;
+            const grass = f === 2 && m === Mat.SOIL && nb === Mat.AIR;
+            let paint = this.rgba;
+            if (grass) {
+              this.grassRgba[0] = GRASS[0] * jit;
+              this.grassRgba[1] = GRASS[1] * jit;
+              this.grassRgba[2] = GRASS[2] * jit;
+              this.grassRgba[3] = rgb[3];
+              paint = this.grassRgba;
+            }
+            this.face(out, f, x, y, z, meta[i], m, paint, liquidTop);
           }
         }
+      }
     for (let k = 0; k < this.buildings.length; k++) {
       const b = this.buildings[k];
       if (b.destroyed) continue;
       if (Math.floor(b.def.x / REGION) === rx && Math.floor(b.floor / REGION) === ry && Math.floor(b.def.z / REGION) === rz)
-        emitHouse(opaqueSink, b, k);
+        emitHouse(opaqueSink, b, k, this.footing(b));
     }
     return { opaque: opaqueSink.bytes(), translucent: translucentSink.bytes() };
+  }
+
+  // The lowest surface corner under a building's footprint: its plinth reaches down to it.
+  private footing(b: Building): number {
+    let low = b.floor;
+    for (let z = b.def.z; z < b.def.z + b.def.d; z++)
+      for (let x = b.def.x; x < b.def.x + b.def.w; x++)
+        for (let k = 0; k < 4; k++) low = Math.min(low, this.corner[(x + z * this.W) * 4 + k]);
+    return low;
   }
 }
 
@@ -280,6 +560,9 @@ export function meshChunks(w: World): Uint8Array {
   return g.bytes();
 }
 
+// A cell's geometry reads columns up to two away (corner clusters and the normals and walls built on them).
+const REACH = 2;
+
 export class WorldMesher {
   readonly nx: number;
   readonly ny: number;
@@ -291,6 +574,7 @@ export class WorldMesher {
   private prevMeta: Uint8Array;
   private prevDestroyed: Uint8Array;
   private primed = false;
+  private readonly changedCols = [0, 0, -1, -1]; // x0, z0, x1, z1 of the columns changed this update; empty when x1 < x0
 
   constructor(w: World, buildings: readonly Building[] = []) {
     this.w = w;
@@ -311,49 +595,70 @@ export class WorldMesher {
     return Math.floor(x / REGION) + Math.floor(z / REGION) * this.nx + Math.floor(y / REGION) * this.nx * this.nz;
   }
 
-  // Marks every region whose geometry can depend on cell i: its own, and the columns one step away, two layers down
-  // and one up (corner heights and step faces read those).
+  // Marks every region whose geometry can depend on cell i: all layers over the columns within REACH (a column's
+  // surface moves between layers as its ground changes), and the region of any house whose footing reads them.
   private markAround(dirty: Uint8Array, i: number): void {
     const { w } = this;
     const x = i % w.w;
     const z = Math.floor(i / w.w) % w.d;
-    const y = Math.floor(i / (w.w * w.d));
-    const rx1 = Math.floor(Math.min(w.w - 1, x + 1) / REGION);
-    const rz1 = Math.floor(Math.min(w.d - 1, z + 1) / REGION);
-    const ry1 = Math.floor(Math.min(w.h - 1, y + 1) / REGION);
-    for (let ry = Math.floor(Math.max(0, y - 2) / REGION); ry <= ry1; ry++)
-      for (let rz = Math.floor(Math.max(0, z - 1) / REGION); rz <= rz1; rz++)
-        for (let rx = Math.floor(Math.max(0, x - 1) / REGION); rx <= rx1; rx++)
-          dirty[rx + rz * this.nx + ry * this.nx * this.nz] = 1;
+    const box = this.changedCols;
+    if (box[2] < box[0]) {
+      box[0] = box[2] = x;
+      box[1] = box[3] = z;
+    } else {
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], z);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], z);
+    }
+    const rx0 = Math.floor(Math.max(0, x - REACH) / REGION);
+    const rx1 = Math.floor(Math.min(w.w - 1, x + REACH) / REGION);
+    const rz0 = Math.floor(Math.max(0, z - REACH) / REGION);
+    const rz1 = Math.floor(Math.min(w.d - 1, z + REACH) / REGION);
+    for (let ry = 0; ry < this.ny; ry++)
+      for (let rz = rz0; rz <= rz1; rz++)
+        for (let rx = rx0; rx <= rx1; rx++) dirty[rx + rz * this.nx + ry * this.nx * this.nz] = 1;
+    for (const b of this.scene.buildings) {
+      const d = b.def;
+      if (x >= d.x - 1 && x <= d.x + d.w && z >= d.z - 1 && z <= d.z + d.d) dirty[this.regionOf(d.x, b.floor, d.z)] = 1;
+    }
+  }
+
+  private markIfChanged(dirty: Uint8Array, i: number): void {
+    if (this.w.cells[i] !== this.prevCells[i] || this.w.meta[i] !== this.prevMeta[i]) this.markAround(dirty, i);
   }
 
   // Re-mesh every region that changed since the last call; returns their indices.
   update(): number[] {
     const { w, scene } = this;
     const dirty = new Uint8Array(this.meshes.length);
-    let stale = !this.primed;
-    if (!this.primed) {
-      dirty.fill(1);
-    } else {
-      // ponytail: full-array diff per frame; have the sim report dirty regions if worlds grow past ~500k cells
-      for (let i = 0; i < w.cells.length; i++) {
-        if (w.cells[i] === this.prevCells[i] && w.meta[i] === this.prevMeta[i]) continue;
-        this.markAround(dirty, i);
-        stale = true;
-      }
-      scene.buildings.forEach((b, k) => {
-        const d = b.destroyed ? 1 : 0;
-        if (d === this.prevDestroyed[k]) return;
-        for (const i of b.cells) this.markAround(dirty, i);
-        dirty[this.regionOf(b.def.x, b.floor, b.def.z)] = 1;
-        this.prevDestroyed[k] = d;
-        stale = true;
-      });
+    const box = this.changedCols;
+    box[0] = box[1] = 0;
+    box[2] = box[3] = -1;
+    // The scene was refreshed when constructed: from then on only the changed columns need it.
+    if (!this.primed) dirty.fill(1);
+    // ponytail: full-array diff per frame, four cells a word; have the sim report dirty regions if worlds grow past ~2M cells
+    const words = w.cells.length >> 2;
+    const cells = new Uint32Array(w.cells.buffer, w.cells.byteOffset, words);
+    const meta = new Uint32Array(w.meta.buffer, w.meta.byteOffset, words);
+    const prevCells = new Uint32Array(this.prevCells.buffer, 0, words);
+    const prevMeta = new Uint32Array(this.prevMeta.buffer, 0, words);
+    for (let k = 0; k < words; k++) {
+      if (cells[k] === prevCells[k] && meta[k] === prevMeta[k]) continue;
+      for (let i = k * 4; i < k * 4 + 4; i++) this.markIfChanged(dirty, i);
     }
+    for (let i = words * 4; i < w.cells.length; i++) this.markIfChanged(dirty, i);
+    scene.buildings.forEach((b, k) => {
+      const d = b.destroyed ? 1 : 0;
+      if (d === this.prevDestroyed[k]) return;
+      for (const i of b.cells) this.markAround(dirty, i);
+      dirty[this.regionOf(b.def.x, b.floor, b.def.z)] = 1;
+      this.prevDestroyed[k] = d;
+    });
     this.prevCells.set(w.cells);
     this.prevMeta.set(w.meta);
     this.primed = true;
-    if (stale) refreshScene(scene);
+    if (box[2] >= box[0]) refreshScene(scene, box[0], box[1], box[2], box[3]);
 
     const changed: number[] = [];
     const mesher = new Mesher(w, scene);

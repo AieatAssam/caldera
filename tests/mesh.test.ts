@@ -45,6 +45,14 @@ function verts(bytes: Uint8Array): V[] {
   return out;
 }
 
+// Vertices with exact positions (integer part + fraction / 255).
+function exact(bytes: Uint8Array): V[] {
+  return verts(bytes).map((v, k) => {
+    const o = k * VERTEX_BYTES;
+    return { ...v, x: v.x + bytes[o + 9] / 255, y: v.y + bytes[o + 10] / 255, z: v.z + bytes[o + 11] / 255 };
+  });
+}
+
 function faces(bytes: Uint8Array): number {
   return bytes.length / FACE_BYTES;
 }
@@ -68,12 +76,16 @@ describe('meshRegion faces', () => {
     for (let k = 0; k < 6; k++) expect(vs.filter((v) => v.n === k).length).toBe(6);
   });
 
-  it('ROCK at y=0 draws no underside', () => {
+  it('a lone ground cell on the floor is a mound: centre at its top, corners at its cluster mean, no underside', () => {
     const w = new World(16, 16, 16, 1);
     w.set(5, 0, 5, Mat.ROCK);
-    const m = meshRegion(w, 0, 0, 0);
-    expect(faces(m.opaque)).toBe(5);
-    expect(verts(m.opaque).some((v) => v.n === 3)).toBe(false);
+    const vs = exact(meshRegion(w, 0, 0, 0).opaque);
+    expect(vs.some((v) => v.n === 3)).toBe(false);
+    expect(vs.some((v) => Math.abs(v.x - 5.5) < 0.01 && v.y === 1 && Math.abs(v.z - 5.5) < 0.01)).toBe(true);
+    // Corner (5,5) joins the rock top 1 with three empty columns: one cluster (gap 1 <= 2), mean 0.25.
+    const corner = vs.filter((v) => v.x === 5 && v.z === 5);
+    expect(corner.length).toBeGreaterThan(0);
+    for (const v of corner) expect(v.y).toBeCloseTo(0.25, 2);
   });
 
   it('two adjacent ROCK cells draw 10 faces', () => {
@@ -235,31 +247,53 @@ describe('grass on exposed soil', () => {
 });
 
 describe('WorldMesher', () => {
-  it('first update returns every region; no change returns none; edits dirty the right regions', () => {
+  it('first update returns every region; no change returns none; an edit dirties every layer over the columns within two', () => {
     const w = new World(32, 32, 32, 1);
     const m = new WorldMesher(w);
     expect([m.nx, m.ny, m.nz]).toEqual([2, 2, 2]);
     expect(m.update()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(m.update()).toEqual([]);
 
+    // Columns x 1..5, z 1..5 lie in rx 0, rz 0: regions 0 (ry 0) and 4 (ry 1).
     w.set(3, 3, 3, Mat.ROCK);
-    expect(m.update()).toEqual([0]);
+    expect(m.update()).toEqual([0, 4]);
     expect(faces(m.meshes[0].opaque)).toBe(6);
 
-    // x=15 borders x=16: regions (rx 0, ry 1, rz 0) = 4 and (rx 1, ry 1, rz 0) = 5.
+    // Columns x 13..17 straddle rx 0 and 1; z 3..7 is rz 0.
     w.set(15, 20, 5, Mat.ROCK);
-    expect(m.update()).toEqual([4, 5]);
+    expect(m.update()).toEqual([0, 1, 4, 5]);
   });
 
-  it('a meta-only change dirties the region', () => {
+  it('a meta-only change dirties the regions over its column', () => {
     const w = new World(32, 32, 32, 1);
     const m = new WorldMesher(w);
     m.update();
     w.set(20, 2, 20, Mat.WOOD, 0);
-    expect(m.update()).toEqual([3]);
+    expect(m.update()).toEqual([3, 7]);
     expect(m.update()).toEqual([]);
     w.set(20, 2, 20, Mat.WOOD, 40);
-    expect(m.update()).toEqual([3]);
+    expect(m.update()).toEqual([3, 7]);
+  });
+
+  it('digging and filling at a region border matches a fresh mesh', () => {
+    const g = new Game(generateLevel(1));
+    const w = g.world;
+    const m = new WorldMesher(w, g.buildings);
+    m.update();
+    let z = 0;
+    while (sceneOf(w).ground[16 + z * w.w] <= 7) z++;
+    const top = sceneOf(w).ground[16 + z * w.w] - 1;
+    const edits: [number, number, number, number][] = [
+      [16, top, z, Mat.AIR], // a one-deep pit on the border
+      [15, top + 1, z, Mat.SOIL], // a one-high berm beside it
+      [15, top + 2, z, Mat.SOIL], // now two high: a cut
+      [16, top - 1, z, Mat.AIR], // the pit two deep
+    ];
+    for (const [x, y, zz, mat] of edits) {
+      w.set(x, y, zz, mat);
+      m.update();
+      expect(stale(m, w, g.buildings)).toEqual([]);
+    }
   });
 });
 
@@ -282,6 +316,118 @@ describe('meshChunks', () => {
   });
 });
 
+// Regions whose incremental mesh differs from a fresh meshing of the world.
+function stale(m: WorldMesher, w: World, buildings: Game['buildings']): number[] {
+  const scene = sceneOf(w, buildings);
+  const out: number[] = [];
+  for (let r = 0; r < m.meshes.length; r++) {
+    const fresh = meshRegion(w, r % m.nx, Math.floor(r / (m.nx * m.nz)), Math.floor(r / m.nx) % m.nz, scene);
+    const same =
+      fresh.opaque.length === m.meshes[r].opaque.length &&
+      fresh.translucent.length === m.meshes[r].translucent.length &&
+      fresh.opaque.every((v, i) => v === m.meshes[r].opaque[i]) &&
+      fresh.translucent.every((v, i) => v === m.meshes[r].translucent[i]);
+    if (!same) out.push(r);
+  }
+  return out;
+}
+
+const GROUND = new Set<number>([Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat.ICE, Mat.OBSIDIAN]);
+
+// A generated island with everything but natural ground removed: the cone, coast cliffs, beaches and village slopes.
+function bareIsland(seed: number): World {
+  const src = generateLevel(seed).world;
+  const w = new World(src.w, src.h, src.d, seed);
+  for (let i = 0; i < src.cells.length; i++) w.cells[i] = GROUND.has(src.cells[i]) ? src.cells[i] : Mat.AIR;
+  return w;
+}
+
+// Every opaque vertex of every region, positions as exact multiples of 1/255 (integer part * 255 + fraction).
+function allVertices(w: World): { p: number[]; n: number; rgb: string }[] {
+  const scene = sceneOf(w);
+  const out: { p: number[]; n: number; rgb: string }[] = [];
+  const nx = Math.ceil(w.w / 16);
+  const ny = Math.ceil(w.h / 16);
+  const nz = Math.ceil(w.d / 16);
+  for (let ry = 0; ry < ny; ry++)
+    for (let rz = 0; rz < nz; rz++)
+      for (let rx = 0; rx < nx; rx++) {
+        const m = meshRegion(w, rx, ry, rz, scene);
+        expect(m.translucent.length).toBe(0);
+        const b = m.opaque;
+        for (let o = 0; o < b.length; o += VERTEX_BYTES)
+          out.push({
+            p: [b[o] * 255 + b[o + 9], b[o + 1] * 255 + b[o + 10], b[o + 2] * 255 + b[o + 11]],
+            n: b[o + 3],
+            rgb: `${b[o + 4]},${b[o + 5]},${b[o + 6]}`,
+          });
+      }
+  return out;
+}
+
+describe('ground surface is watertight', () => {
+  it('every surface, wall and skirt edge is matched, across region borders, with no gap up a cut', () => {
+    const vs = allVertices(bareIsland(1));
+    const directed = new Map<string, number>();
+    const vertical = new Map<string, [number, number][]>();
+    let triangles = 0;
+    for (let t = 0; t < vs.length; t += 3) {
+      const tri = [vs[t].p, vs[t + 1].p, vs[t + 2].p];
+      const a = tri[1].map((c, i) => c - tri[0][i]);
+      const b = tri[2].map((c, i) => c - tri[0][i]);
+      const cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      if (cross.every((c) => c === 0)) continue; // the zero-height end of a wall that tapers out
+      triangles++;
+      for (let e = 0; e < 3; e++) {
+        const p = tri[e];
+        const q = tri[(e + 1) % 3];
+        if (p[0] === q[0] && p[2] === q[2]) {
+          const line = `${p[0]},${p[2]}`;
+          const list = vertical.get(line) ?? [];
+          list.push([Math.min(p[1], q[1]), Math.max(p[1], q[1])]);
+          vertical.set(line, list);
+        } else if (p[1] !== 0 || q[1] !== 0) {
+          const key = `${p.join(',')}>${q.join(',')}`;
+          directed.set(key, (directed.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    expect(triangles).toBeGreaterThan(30_000);
+    // Each edge is used once each way: two faces meet there with consistent winding, no gap, no T-junction.
+    const open: string[] = [];
+    for (const [key, n] of directed) {
+      const [p, q] = key.split('>');
+      if (n !== 1 || directed.get(`${q}>${p}`) !== 1) open.push(key);
+    }
+    expect(open.slice(0, 5)).toEqual([]);
+    // Up a corner line where walls meet, every stretch is covered by an even number of wall edges.
+    const gaps: string[] = [];
+    for (const [line, spans] of vertical) {
+      const ys = [...new Set(spans.flat())].sort((u, v) => u - v);
+      for (let k = 0; k + 1 < ys.length; k++) {
+        const mid = (ys[k] + ys[k + 1]) / 2;
+        const cover = spans.filter(([lo, hi]) => lo < mid && mid < hi).length;
+        if (cover % 2 !== 0) gaps.push(`${line} @${mid / 255}`);
+      }
+    }
+    expect(gaps.slice(0, 5)).toEqual([]);
+  });
+
+  it('a surface vertex has one colour wherever columns share it, so slopes shade without seams', () => {
+    const colours = new Map<string, Set<string>>();
+    for (const v of allVertices(bareIsland(1))) {
+      if (v.n !== 2) continue;
+      const key = v.p.join(',');
+      const set = colours.get(key) ?? new Set<string>();
+      set.add(v.rgb);
+      colours.set(key, set);
+    }
+    const seams = [...colours].filter(([, set]) => set.size > 1);
+    expect(colours.size).toBeGreaterThan(10_000);
+    expect(seams.slice(0, 5)).toEqual([]);
+  });
+});
+
 describe('WorldMesher over a whole eruption', () => {
   it('keeps every region equal to a fresh meshing of the world after 2700 ticks of sim', () => {
     const g = new Game(generateLevel(1));
@@ -294,20 +440,6 @@ describe('WorldMesher over a whole eruption', () => {
       if (t % 3 === 0) m.update();
     }
     m.update();
-    const scene = sceneOf(g.world, g.buildings);
-    const stale: number[] = [];
-    for (let r = 0; r < m.meshes.length; r++) {
-      const rx = r % m.nx;
-      const rz = Math.floor(r / m.nx) % m.nz;
-      const ry = Math.floor(r / (m.nx * m.nz));
-      const fresh = meshRegion(g.world, rx, ry, rz, scene);
-      const same =
-        fresh.opaque.length === m.meshes[r].opaque.length &&
-        fresh.translucent.length === m.meshes[r].translucent.length &&
-        fresh.opaque.every((v, i) => v === m.meshes[r].opaque[i]) &&
-        fresh.translucent.every((v, i) => v === m.meshes[r].translucent[i]);
-      if (!same) stale.push(r);
-    }
-    expect(stale).toEqual([]);
+    expect(stale(m, g.world, g.buildings)).toEqual([]);
   }, 60_000);
 });

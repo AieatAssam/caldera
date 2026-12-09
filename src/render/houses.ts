@@ -16,8 +16,9 @@ const BRICK = rgba(140, 64, 46);
 
 // A standing house over a building footprint: plastered walls on a dark plinth with timber posts and beams, a gabled
 // roof with eaves in a colour chosen by index, a chimney, a door and two windows a side. Barns (12+ columns) are
-// larger, with red walls, a grey roof and a wide door. The ridge runs along the footprint's long side.
-export function emitHouse(g: Geometry, b: Building, index: number): void {
+// larger, with red walls, a grey roof and a wide door. The ridge runs along the footprint's long side. The plinth reaches
+// down to footing, the lowest ground surface under the footprint, so the house never floats over a slope.
+export function emitHouse(g: Geometry, b: Building, index: number, footing: number = b.floor): void {
   const d = b.def;
   const barn = d.w * d.d >= 12;
   const alongX = d.w >= d.d;
@@ -40,7 +41,7 @@ export function emitHouse(g: Geometry, b: Building, index: number): void {
   };
 
   solid(a0, a1, y0, wallTop, c0, c1, wall);
-  solid(a0 - 0.04, a1 + 0.04, y0 - 0.05, y0 + 0.3, c0 - 0.04, c1 + 0.04, PLINTH);
+  solid(a0 - 0.04, a1 + 0.04, Math.min(footing, y0) - 0.05, y0 + 0.3, c0 - 0.04, c1 + 0.04, PLINTH);
   for (const a of [a0, a1 - 0.12])
     for (const c of [c0, c1 - 0.12]) solid(a - 0.02, a + 0.12, y0 + 0.3, wallTop, c - 0.02, c + 0.14, TIMBER);
   solid(a0, a1, wallTop - 0.22, wallTop - 0.12, c1, c1 + 0.05, TIMBER);
@@ -69,7 +70,7 @@ export function emitHouse(g: Geometry, b: Building, index: number): void {
 
   // Roof planes from each eave up to the ridge, and gable triangles closing both ends under the ridge.
   const plane = (pts: [number, number, number][], outward: [number, number, number]): void => {
-    g.quad(pts.flat(), DERIVED_NORMAL, roof, 0, null, outward);
+    g.quad(pts.flat(), DERIVED_NORMAL, roof, 0, outward);
   };
   plane(
     [at(a0 - ov, wallTop, c0 - ov), at(a1 + ov, wallTop, c0 - ov), at(a1 + ov, ridgeY, cm), at(a0 - ov, ridgeY, cm)],
@@ -85,6 +86,6 @@ export function emitHouse(g: Geometry, b: Building, index: number): void {
   ] as const) {
     const gable = [...at(a, wallTop, c0), ...at(a, wallTop, c1), ...at(a, ridgeY, cm), ...at(a, ridgeY, cm)];
     const outward = alongX ? [s, 0, 0] : [0, 0, s];
-    g.quad(gable, DERIVED_NORMAL, wall, 0, null, outward);
+    g.quad(gable, DERIVED_NORMAL, wall, 0, outward);
   }
 }

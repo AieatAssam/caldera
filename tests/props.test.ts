@@ -98,46 +98,108 @@ describe('house model', () => {
   });
 });
 
-describe('sloped terrain', () => {
+describe('ground surface', () => {
   // Rock below y=3. Columns with x < 4 have soil up to y=4 (surface 5); x >= 4 have soil up to y=3 (surface 4).
-  function step(): World {
+  function step(high = 4, mat: number = Mat.SOIL): World {
     const w = new World(10, 8, 10, 1);
     fill(w, 0, 0, 0, 9, 2, 9, Mat.ROCK);
-    fill(w, 0, 3, 0, 3, 4, 9, Mat.SOIL);
-    fill(w, 4, 3, 0, 9, 3, 9, Mat.SOIL);
+    fill(w, 0, 3, 0, 3, high, 9, mat);
+    fill(w, 4, 3, 0, 9, 3, 9, mat);
+    return w;
+  }
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
+  const centre = (v: { x: number; z: number }): boolean => near(v.x % 1, 0.5) && near(v.z % 1, 0.5);
+  // Vertices of faces drawn across the lattice line x=4 inside the world: walls between the step's two sides.
+  const wallsAt4 = (bytes: Uint8Array): ReturnType<typeof decode> =>
+    decode(bytes).filter((v, k, all) => {
+      const face = all.slice(k - (k % 6), k - (k % 6) + 6);
+      return face.every((p) => near(p.x, 4)) && v.z > 0 && v.z < 10;
+    });
+
+  it('a one-high step shares one height per lattice corner: the mean of the columns around it', () => {
+    const tops = decode(meshRegion(step(), 0, 0, 0).opaque).filter((v) => near(v.x, 4) && v.y > 4.2 && v.y < 4.8);
+    // Lattice corner (4, z) is shared by columns (3,z-1),(4,z-1),(3,z),(4,z): tops 5,4,5,4 -> 4.5.
+    expect(tops.length).toBeGreaterThan(0);
+    for (const v of tops) expect(v.y).toBeCloseTo(4.5, 2);
+  });
+
+  it('a one-high step is one continuous slope: no wall, no sliver along the shared edge', () => {
+    expect(wallsAt4(meshRegion(step(), 0, 0, 0).opaque)).toEqual([]);
+  });
+
+  it('every column centre sits at its true height, whatever its corners do', () => {
+    const vs = decode(meshRegion(step(), 0, 0, 0).opaque).filter(centre);
+    expect(vs.length).toBeGreaterThan(0);
+    for (const v of vs) expect(v.y).toBeCloseTo(v.x < 4 ? 5 : 4, 2);
+  });
+
+  it('on rock a column on a slope centres at its corner mean, while a rock ridge keeps its crest', () => {
+    // Rock step of two: column (3,z) has corners 6 on x=3 and 5 on x=4, and is no ridge, so its centre is 5.5.
+    const slope = decode(meshRegion(step(5, Mat.ROCK), 0, 0, 0).opaque).filter((v) => centre(v) && near(v.x, 3.5));
+    expect(slope.length).toBeGreaterThan(0);
+    for (const v of slope) expect(v.y).toBeCloseTo(5.5, 2);
+    const w = new World(10, 8, 10, 1);
+    fill(w, 0, 0, 0, 9, 3, 9, Mat.ROCK);
+    fill(w, 5, 4, 0, 5, 5, 9, Mat.ROCK);
+    const ridge = decode(meshRegion(w, 0, 0, 0).opaque).filter((v) => centre(v) && near(v.x, 5.5) && v.z > 1 && v.z < 9);
+    expect(ridge.length).toBeGreaterThan(0);
+    for (const v of ridge) expect(v.y).toBeCloseTo(6, 2);
+  });
+
+  it('a soil cut of two is a vertical soil wall from the low surface to the high one', () => {
+    const w = step(5);
+    const walls = wallsAt4(meshRegion(w, 0, 0, 0).opaque);
+    expect(walls.length).toBeGreaterThan(0);
+    expect(Math.min(...walls.map((v) => v.y))).toBeCloseTo(4, 2);
+    expect(Math.max(...walls.map((v) => v.y))).toBeCloseTo(6, 2);
+    const soil = COLOR[Mat.SOIL];
+    for (const v of walls) expect(Math.abs(v.r - soil[0]) + Math.abs(v.g - soil[1]) + Math.abs(v.b - soil[2])).toBeLessThan(40);
+    // Its top edge is flat at the high surface: the cut is not smoothed away.
+    const tops = decode(meshRegion(w, 0, 0, 0).opaque).filter((v) => near(v.x, 4) && v.y > 5.5 && v.z > 0 && v.z < 10);
+    for (const v of tops) expect(v.y).toBeCloseTo(6, 2);
+  });
+
+  it('rock slopes span a drop of two (the cone) and keep a wall for a drop of three', () => {
+    expect(wallsAt4(meshRegion(step(5, Mat.ROCK), 0, 0, 0).opaque)).toEqual([]);
+    const cliff = wallsAt4(meshRegion(step(6, Mat.ROCK), 0, 0, 0).opaque);
+    expect(Math.max(...cliff.map((v) => v.y)) - Math.min(...cliff.map((v) => v.y))).toBeCloseTo(3, 2);
+  });
+
+  // Flat soil with its surface at 6, and one row z=5 dug down by `depth` or raised by -depth.
+  function earthwork(depth: number): World {
+    const w = new World(12, 10, 12, 1);
+    fill(w, 0, 0, 0, 11, 5, 11, Mat.SOIL);
+    if (depth > 0) fill(w, 0, 6 - depth, 5, 11, 5, 5, Mat.AIR);
+    else fill(w, 0, 6, 5, 11, 5 - depth, 5, Mat.SOIL);
     return w;
   }
 
-  it('a one-high step slopes the high top to the average of its four columns at the shared corner', () => {
-    const w = step();
-    const m = meshRegion(w, 0, 0, 0);
-    const tops = decode(m.opaque).filter((v) => v.x === 4 && v.y > 4.2 && v.y < 4.8);
-    // Lattice corner (4, z) is shared by columns (3,z-1),(4,z-1),(3,z),(4,z): effective heights 5,4,5,4 -> 4.5.
-    expect(tops.length).toBeGreaterThan(0);
-    for (const v of tops) expect(v.y).toBeCloseTo(4.5, 1);
+  it('a one-deep trench and a one-high berm keep their full depth and height along their centre line', () => {
+    for (const [depth, floor] of [
+      [1, 5],
+      [-1, 7],
+    ]) {
+      const vs = decode(meshRegion(earthwork(depth), 0, 0, 0).opaque).filter(centre);
+      const line = vs.filter((v) => near(v.z, 5.5));
+      expect(line.length).toBeGreaterThan(0);
+      for (const v of line) expect(v.y).toBeCloseTo(floor, 2);
+      for (const v of vs.filter((p) => p.z < 4 || p.z > 7)) expect(v.y).toBeCloseTo(6, 2);
+    }
   });
 
-  it('a one-high step has no crack: the high side closes down to the low surface along the shared edge', () => {
-    const vs = decode(meshRegion(step(), 0, 0, 0).opaque);
-    // The step face from the high column reaches the low surface (y=4) at the shared lattice line x=4.
-    const lowEdge = vs.filter((v) => v.x === 4 && v.y > 3.9 && v.y < 4.1);
-    expect(lowEdge.length).toBeGreaterThan(0);
-    // Every lattice point on that line is drawn on both sides of the wall, so the step is watertight there.
-    const zs = new Set(lowEdge.map((v) => v.z));
-    for (let z = 1; z <= 8; z++) expect(zs.has(z)).toBe(true);
-  });
-
-  it('a cliff of two stays vertical: its top corners are flat at the high surface', () => {
-    const w = new World(10, 8, 10, 1);
-    fill(w, 0, 0, 0, 9, 2, 9, Mat.ROCK);
-    fill(w, 0, 3, 0, 3, 5, 9, Mat.SOIL);
-    fill(w, 4, 3, 0, 9, 3, 9, Mat.SOIL);
-    const vs = decode(meshRegion(w, 0, 0, 0).opaque);
-    const topCorners = vs.filter((v) => v.x === 4 && v.y > 5.5);
-    expect(topCorners.length).toBeGreaterThan(0);
-    for (const v of topCorners) expect(v.y).toBeCloseTo(6, 2);
-    // The wall under the cliff top runs from the lower surface to the upper one with no sloped corners.
-    for (const v of vs.filter((p) => p.x === 4 && p.y >= 4 && p.y <= 6)) expect(Math.abs(v.y - Math.round(v.y))).toBeLessThan(0.01);
+  it('a two-deep trench and a two-high berm have vertical walls the full height of the cut', () => {
+    for (const [depth, lo, hi] of [
+      [2, 4, 6],
+      [-2, 6, 8],
+    ]) {
+      const vs = decode(meshRegion(earthwork(depth), 0, 0, 0).opaque);
+      const walls = vs.filter((v, k) => {
+        const face = vs.slice(k - (k % 6), k - (k % 6) + 6);
+        return face.every((p) => near(p.z, depth > 0 ? 5 : 6)) && v.x > 0 && v.x < 12;
+      });
+      expect(Math.min(...walls.map((v) => v.y))).toBeCloseTo(lo, 2);
+      expect(Math.max(...walls.map((v) => v.y))).toBeCloseTo(hi, 2);
+    }
   });
 
   it('liquid tops stay flat and drop to 0.85 where exposed', () => {
@@ -149,6 +211,36 @@ describe('sloped terrain', () => {
     const tops = vs.filter((v) => v.y > 4.5);
     expect(tops.length).toBeGreaterThan(0);
     for (const v of tops) expect(v.y).toBeCloseTo(4.85, 2);
+  });
+
+  it('water on a slope reaches down to the ground surface, so no gap shows under it', () => {
+    const w = step();
+    w.set(3, 5, 5, Mat.WATER);
+    const water = decode(meshRegion(w, 0, 0, 0).translucent);
+    // Column (3,5) rests at 5; its corners on x=4 sit at 4.5, so its +x side reaches down to 4.5, not just to 5.
+    expect(water.length).toBeGreaterThan(0);
+    expect(Math.min(...water.map((v) => v.y))).toBeCloseTo(4.5, 2);
+  });
+
+  it("a house's plinth reaches the lowest surface corner under its footprint", () => {
+    const w = new World(16, 10, 16, 1);
+    fill(w, 0, 0, 0, 15, 4, 15, Mat.SOIL);
+    fill(w, 0, 0, 0, 5, 5, 15, Mat.SOIL); // x <= 5 one higher: the footprint x 4..6 straddles the step
+    fill(w, 4, 6, 4, 6, 7, 6, Mat.WOOD);
+    const b = hut(4, 4, 3, 3, 6);
+    const cells = [];
+    for (let y = 6; y <= 7; y++) for (let z = 4; z <= 6; z++) for (let x = 4; x <= 6; x++) cells.push(w.idx(x, y, z));
+    b.cells = Int32Array.from(cells);
+    const scene = sceneOf(w, [b]);
+    let lowest = Infinity;
+    for (let z = 4; z <= 6; z++) for (let x = 4; x <= 6; x++) for (let k = 0; k < 4; k++) lowest = Math.min(lowest, scene.corner[(x + z * 16) * 4 + k]);
+    expect(lowest).toBeLessThan(6);
+    const house = new Geometry();
+    emitHouse(house, b, 0, lowest);
+    expect(Math.min(...decode(house.bytes()).map((v) => v.y))).toBeLessThanOrEqual(lowest);
+    // The region mesh carries that house: something under the footprint (the plinth) reaches below the surface there.
+    const under = decode(meshRegion(w, 0, 0, 0, scene).opaque).filter((v) => v.x > 3.9 && v.x < 7.1 && v.z > 3.9 && v.z < 7.1);
+    expect(Math.min(...under.map((v) => v.y))).toBeLessThan(lowest - 0.01);
   });
 });
 

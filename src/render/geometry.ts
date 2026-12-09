@@ -36,14 +36,13 @@ export class Geometry {
     return this.out.slice(0, this.n);
   }
 
-  // c holds four corners (x,y,z each) counter-clockwise seen from outside; shade multiplies each corner's rgb.
+  // c holds four corners (x,y,z each) counter-clockwise seen from outside.
   // With outward given the winding is flipped when it faces inward, so callers need not order corners exactly.
   quad(
     c: ArrayLike<number>,
     normal: number,
     rgba: readonly number[],
     emissive: number,
-    shade: ArrayLike<number> | null = null,
     outward: readonly number[] | null = null,
   ): void {
     let order = TRI;
@@ -57,19 +56,33 @@ export class Geometry {
       const dot = (ay * bz - az * by) * outward[0] + (az * bx - ax * bz) * outward[1] + (ax * by - ay * bx) * outward[2];
       if (dot < 0) order = TRI_REVERSED;
     }
-    if (this.n + 6 * VERTEX_BYTES > this.out.length) {
-      const grown = new Uint8Array(this.out.length * 2);
-      grown.set(this.out);
-      this.out = grown;
-    }
+    this.reserve();
     const out = this.out;
     let o = this.n;
     for (let j = 0; j < 6; j++) {
       const k = order[j] * 3;
-      const s = shade ? shade[order[j]] : 1;
-      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal | (this.window ? WINDOW_BIT : 0), rgba, s, emissive);
+      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal | (this.window ? WINDOW_BIT : 0), rgba[0], rgba[1], rgba[2], rgba[3], emissive);
     }
     this.n = o;
+  }
+
+  // Like quad, with a colour per corner: rgb holds r,g,b for each of the four corners of c, alpha is shared.
+  quadRgb(c: ArrayLike<number>, normal: number, rgb: ArrayLike<number>, alpha: number, emissive: number): void {
+    this.reserve();
+    const out = this.out;
+    let o = this.n;
+    for (let j = 0; j < 6; j++) {
+      const k = TRI[j] * 3;
+      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal, rgb[k], rgb[k + 1], rgb[k + 2], alpha, emissive);
+    }
+    this.n = o;
+  }
+
+  private reserve(): void {
+    if (this.n + 6 * VERTEX_BYTES <= this.out.length) return;
+    const grown = new Uint8Array(this.out.length * 2);
+    grown.set(this.out);
+    this.out = grown;
   }
 
   private vertex(
@@ -79,8 +92,10 @@ export class Geometry {
     y: number,
     z: number,
     normal: number,
-    rgba: readonly number[],
-    shade: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
     emissive: number,
   ): number {
     const xi = Math.floor(x);
@@ -90,10 +105,10 @@ export class Geometry {
     out[o + 1] = clampByte(yi);
     out[o + 2] = clampByte(zi);
     out[o + 3] = normal;
-    out[o + 4] = Math.min(255, Math.round(rgba[0] * shade));
-    out[o + 5] = Math.min(255, Math.round(rgba[1] * shade));
-    out[o + 6] = Math.min(255, Math.round(rgba[2] * shade));
-    out[o + 7] = rgba[3];
+    out[o + 4] = Math.min(255, Math.round(r));
+    out[o + 5] = Math.min(255, Math.round(g));
+    out[o + 6] = Math.min(255, Math.round(b));
+    out[o + 7] = a;
     out[o + 8] = emissive;
     out[o + 9] = Math.round((x - xi) * 255);
     out[o + 10] = Math.round((y - yi) * 255);
@@ -137,7 +152,7 @@ export function box(
       m[3] * axis[0] + m[4] * axis[1] + m[5] * axis[2],
       m[6] * axis[0] + m[7] * axis[1] + m[8] * axis[2],
     ];
-    g.quad(boxCorners, DERIVED_NORMAL, rgba, emissive, null, outward);
+    g.quad(boxCorners, DERIVED_NORMAL, rgba, emissive, outward);
   }
 }
 

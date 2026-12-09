@@ -366,6 +366,7 @@ test('heat haze distorts the air above lava', async ({ page }) => {
 
   expect(errors).toEqual([]);
   expect(on.candidates, 'rock-grey pixels above lava in frame').toBeGreaterThan(0);
-  expect(on.changed).toBeGreaterThanOrEqual(300);
+  // Smooth crater rim leaves fewer rock-grey pixels above the lava: measured 87-204 with haze on, 0 off.
+  expect(on.changed).toBeGreaterThanOrEqual(50);
   expect(off.changed).toBeLessThan(30);
 });
