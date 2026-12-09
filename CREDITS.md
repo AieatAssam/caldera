@@ -4,7 +4,7 @@ The machine-readable list is `src/audio/manifest.ts`. Every file in `public/audi
 
 ## Recorded music (CC0 1.0 Universal)
 
-Each track's OpenGameArt page states CC0 1.0 (public domain dedication). No attribution is required; the authors are credited here anyway. Source files were downloaded from OpenGameArt.org, trimmed to a loop of 87 to 90 s (cut at a zero crossing) with a 4 s tail-into-head crossfade, gain-matched to about -18 LUFS, peak-limited, and encoded as Ogg Opus (80 kbit/s, stereo, 48 kHz) plus an AAC copy (64 kbit/s, MP4) for browsers without Opus in Ogg. The engine plays the file the browser supports. Licence: https://creativecommons.org/publicdomain/zero/1.0/
+Each track's OpenGameArt page states CC0 1.0 (public domain dedication). No attribution is required; the authors are credited here anyway. Source files were downloaded from OpenGameArt.org, trimmed to a loop of 87 to 90 s (cut at a zero crossing) with a 4 s tail-into-head crossfade, gain-matched to about -18 LUFS, peak-limited, and encoded as Ogg Opus (80 kbit/s, stereo, 48 kHz) plus an AAC copy (64 kbit/s, MP4) for browsers without Opus in Ogg. The engine plays the file the browser supports, and at decode time it bakes a 60 ms equal-power loop seam into each track (`bakeLoopSeam` in `src/audio/math.ts`), so each loop is 60 ms shorter than the file and the seam does not depend on the codec's handling of the file's last samples. Licence: https://creativecommons.org/publicdomain/zero/1.0/
 
 | File | Title | Author | Page | Source file | Edits | Mood |
 |---|---|---|---|---|---|---|

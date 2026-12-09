@@ -154,6 +154,21 @@ export function equalPowerCurves(n: number): { out: Float32Array; in: Float32Arr
   return { out, in: fadeIn };
 }
 
+// Loop seam for a recorded track, baked in place before it loops. The first `fade` samples of each channel become an
+// equal-power blend of the continuation past the loop end (the tail) into the head, and the loop plays [0, length - fade).
+// The wrap is then the file's own continuation (an ordinary sample step), so the encoder's handling of the last
+// samples never reaches the loop. Returns the loop length in samples. A clip shorter than twice the fade is left as it is.
+export function bakeLoopSeam(channels: Float32Array[], fade: number): number {
+  const n = channels[0].length;
+  if (n < 2 * fade) return n;
+  const loop = n - fade;
+  const { out, in: fadeIn } = equalPowerCurves(fade);
+  for (const x of channels) {
+    for (let i = 0; i < fade; i++) x[i] = x[i] * fadeIn[i] + x[loop + i] * out[i];
+  }
+  return loop;
+}
+
 // Linear gain for a bus duck: attack 0.05 s to the depth, hold for hold seconds, release 0.25 s back to 1.
 // Sampled at `rate` per second, starting at 1 so it can be set as a value curve at the current time.
 export function duckCurve(depthDb: number, hold: number, rate = 200): { values: Float32Array; duration: number } {

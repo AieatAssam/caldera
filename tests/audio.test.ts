@@ -4,7 +4,7 @@ import { EVENT_CUES } from '../src/audio/cues';
 import { GAME_EVENT_KINDS, type GameEvent, type GameEventKind } from '../src/audio/events';
 import { MANIFEST } from '../src/audio/manifest';
 import { dangerOf, type DangerView } from '../src/audio/danger';
-import { duckCurve, equalPowerCurves, groupEvents, layerTargets, musicTrackFor, parseVolumes, serializeVolumes, smoothDanger, spatial, defaultVolumes, type Listener, type Phase } from '../src/audio/math';
+import { bakeLoopSeam, duckCurve, equalPowerCurves, groupEvents, layerTargets, musicTrackFor, parseVolumes, serializeVolumes, smoothDanger, spatial, defaultVolumes, type Listener, type Phase } from '../src/audio/math';
 import { Mat } from '../src/sim/materials';
 import { Camera, project } from '../src/render/camera';
 import { World } from '../src/sim/world';
@@ -439,6 +439,23 @@ describe('recorded music', () => {
         expect(fadeIn[i]).toBeGreaterThanOrEqual(fadeIn[i - 1]);
       }
     }
+  });
+
+  it('bakes the loop seam: the loop is N minus the fade, opens on the tail and closes on the head', () => {
+    const n = 1000;
+    const fade = 100;
+    const x = Float32Array.from({ length: n }, (_, i) => Math.sin(i / 7));
+    const orig = Float32Array.from(x);
+    expect(bakeLoopSeam([x], fade)).toBe(n - fade);
+    expect(x[0]).toBeCloseTo(orig[n - fade], 6);
+    expect(x[fade - 1]).toBeCloseTo(orig[fade - 1], 6);
+    for (let i = fade; i < n; i++) expect(x[i]).toBe(orig[i]);
+  });
+
+  it('leaves a clip shorter than twice the fade untouched', () => {
+    const x = Float32Array.from([0.5, -0.5, 0.25]);
+    expect(bakeLoopSeam([x], 2)).toBe(3);
+    expect(Array.from(x)).toEqual([0.5, -0.5, 0.25]);
   });
 
   it('ducks 4 dB for 1.5 s with a short attack and release, and returns to unity', () => {

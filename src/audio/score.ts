@@ -1,8 +1,10 @@
-import { equalPowerCurves, type TrackId } from './math';
+import { bakeLoopSeam, equalPowerCurves, type TrackId } from './math';
 
 // Recorded music: one looped source per track, all running once decoded. Only the selected track is audible,
 // and a change between tracks is an equal-power crossfade. The synthesised stems stand in until a track is ready.
 export const CROSSFADE = 2.5; // seconds
+// Equal-power blend at each track's loop point (see bakeLoopSeam): long enough to hide the seam, short enough to keep the beat.
+export const LOOP_FADE = 0.06; // seconds
 const TRACKS: readonly TrackId[] = ['survey', 'prepare', 'eruption'];
 const CURVE_POINTS = 250; // 100 points per second over the crossfade
 
@@ -37,9 +39,13 @@ export class Score {
   }
 
   attach(track: TrackId, clip: AudioBuffer, now: number): void {
+    const channels = Array.from({ length: clip.numberOfChannels }, (_, c) => clip.getChannelData(c));
+    const loop = bakeLoopSeam(channels, Math.round(LOOP_FADE * clip.sampleRate));
     const src = this.ctx.createBufferSource();
     src.buffer = clip;
     src.loop = true;
+    src.loopStart = 0;
+    src.loopEnd = loop / clip.sampleRate;
     src.connect(this.gains[track]);
     src.start(now);
     this.ready.add(track);
