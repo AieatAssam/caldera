@@ -20,6 +20,8 @@ export const COLOR: readonly [number, number, number, number][] = [
   [66, 46, 30, 255], // MUD
   [214, 236, 248, 235], // ICE
   [150, 196, 52, 110], // FUMES
+  [62, 44, 36, 255], // PDC: dark block-and-ash, glowing (EMISSIVE)
+  [128, 108, 90, 190], // SURGE: grey-brown ash cloud
 ];
 
 // Top face of exposed SOIL (see mesh.ts).
@@ -29,7 +31,7 @@ export const DRY_GRASS: readonly [number, number, number, number] = [190, 160, 7
 export const DRY_GRASS_HEIGHT = 0.3;
 
 export const EMISSIVE: readonly number[] = COLOR.map((_, m) =>
-  m === Mat.LAVA || m === Mat.FIRE ? 255 : 0,
+  m === Mat.LAVA || m === Mat.FIRE ? 255 : m === Mat.PDC ? 170 : m === Mat.SURGE ? 50 : 0,
 );
 
 export function isTranslucent(mat: number): boolean {

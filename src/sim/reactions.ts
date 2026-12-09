@@ -80,7 +80,7 @@ function hasHotFace(i: number, x: number, y: number, z: number): boolean {
     const j = face(k, i, x, y, z);
     if (j < 0) continue;
     const m = cells[j];
-    if (m === Mat.LAVA || m === Mat.FIRE || (BURNABLE[m] === 1 && meta[j] > 0)) return true;
+    if (m === Mat.LAVA || m === Mat.FIRE || m === Mat.PDC || (BURNABLE[m] === 1 && meta[j] > 0)) return true;
   }
   return false;
 }
@@ -165,7 +165,23 @@ for (const m of [
   Mat.ICE,
   Mat.MUD,
   Mat.FUMES,
+  Mat.PDC,
+  Mat.SURGE,
 ]) REACTIVE[m] = 1;
+
+// PDC deposit and surge cloud: timed (meta = ticks left; the deposit cools to ASH, the cloud clears to AIR). Both
+// flash one adjacent WATER cell to STEAM per tick (shallow water is boiled off, not a barrier).
+function pyro(i: number, x: number, y: number, z: number, m: number, mt: number): void {
+  next[curBlock] = 1;
+  for (let k = 0; k < 6; k++) {
+    const j = face(k, i, x, y, z);
+    if (j < 0 || cells[j] !== Mat.WATER || claimed[j]) continue;
+    emit(j, Mat.STEAM, 0);
+    break;
+  }
+  if (mt <= 1) emit(i, m === Mat.PDC ? Mat.ASH : Mat.AIR, 0);
+  else emit(i, m, mt - 1);
+}
 
 // Water: one adjacent ash may become mud (the water is used up); a thin film on soil or sand soaks away.
 function water(w: World, x: number, y: number, z: number, i: number): void {
@@ -262,6 +278,7 @@ export function react(w: World): void {
           else if (m === Mat.ICE) ice(w, x, y, z, i);
           else if (m === Mat.MUD) mud(w, x, y, z, i);
           else if (m === Mat.FIRE) fire(x, y, z, i, mt);
+          else if (m === Mat.PDC || m === Mat.SURGE) pyro(i, x, y, z, m, mt);
           else if (m === Mat.GAS) {
             if (hasHotFace(i, x, y, z)) emit(i, Mat.FIRE, GAS_FLASH_TICKS);
           } else if (m === Mat.FUMES) {

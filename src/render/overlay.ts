@@ -34,6 +34,7 @@ const GHOST: Record<OrderKind, Rgba> = {
   charge: [240, 80, 220, 235],
   pump: [90, 170, 255, 225],
   clear: [240, 255, 200, 225],
+  shelter: [200, 170, 255, 230],
 };
 const FUSE_LIT: Rgba = [255, 70, 220, 230];
 const TINTS: readonly Rgba[] = [

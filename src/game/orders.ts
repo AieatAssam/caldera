@@ -4,7 +4,7 @@ import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
 import { COSTS } from './economy';
 
-export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump' | 'clear';
+export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump' | 'clear' | 'shelter';
 
 export type OrderSpec =
   | { kind: 'trench'; x0: number; z0: number; x1: number; z1: number; depth: number; priority?: number }
@@ -14,6 +14,9 @@ export type OrderSpec =
   | { kind: 'charge'; x: number; z: number; radius: number; depth?: number; priority?: number }
   | { kind: 'pump'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'clear'; x0: number; z0: number; x1: number; z1: number; priority?: number }
+  // A dug-in, earth-roofed bunker over the rectangle (SHELTER_MIN..SHELTER_MAX columns a side): every column is cut
+  // SHELTER_DEPTH down. When finished, villagers take cover in it whenever the alarm is up (see Game.takeCover).
+  | { kind: 'shelter'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'evacuate' };
 
 // What a spec resolves to: task columns, each column's target top, and the pump outlet (-1 otherwise).
@@ -86,7 +89,10 @@ const SAFE_KEEP = 2; // no borrow pit or spoil within this many columns of the s
 const SLOT = 65536;
 // Carrying token for dynamite; not a Mat.
 const DYNAMITE = 255;
-const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear'];
+const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear', 'shelter'];
+export const SHELTER_MIN = 2;
+export const SHELTER_MAX = 4;
+export const SHELTER_DEPTH = 1; // one step down, so villagers can walk in
 const STATUSES: Order['status'][] = ['open', 'done', 'cancelled'];
 
 // The cell an order is reported at (the safe point for an evacuation).
@@ -102,7 +108,7 @@ function inRange(v: number, lo: number, hi: number): boolean {
 
 // Earthworks: the orders that cut or fill the ground and so have dig/fill modes.
 export function isEarth(o: Order): boolean {
-  return o.kind === 'trench' || o.kind === 'berm' || o.kind === 'dam' || o.kind === 'road';
+  return o.kind === 'trench' || o.kind === 'berm' || o.kind === 'dam' || o.kind === 'road' || o.kind === 'shelter';
 }
 
 function insideWorld(w: { w: number; d: number }, x: number, z: number): boolean {
@@ -126,6 +132,15 @@ export function planOrder(g: Game, spec: OrderSpec): Plan | null {
     return { cols: [col], targets: [t.top[col]], outlet: -1 };
   }
   if (spec.kind === 'clear') return clearPlan(g, spec);
+  if (spec.kind === 'shelter') {
+    if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
+    const [xa, xb] = [Math.min(spec.x0, spec.x1), Math.max(spec.x0, spec.x1)];
+    const [za, zb] = [Math.min(spec.z0, spec.z1), Math.max(spec.z0, spec.z1)];
+    if (!inRange(xb - xa + 1, SHELTER_MIN, SHELTER_MAX) || !inRange(zb - za + 1, SHELTER_MIN, SHELTER_MAX)) return null;
+    const cols: number[] = [];
+    for (let z = za; z <= zb; z++) for (let x = xa; x <= xb; x++) cols.push(x + z * w.w);
+    return { cols, targets: cols.map((c) => Math.max(0, groundUnder(g, c) - SHELTER_DEPTH)), outlet: -1 };
+  }
   if (spec.kind === 'pump') {
     if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
     const c0 = spec.x0 + spec.z0 * w.w;
@@ -718,7 +733,8 @@ export class OrderBook {
     return { spoil, pit };
   }
 
-  private drop(v: Villager): void {
+  // Releases the villager's task and anything it was doing for it.
+  drop(v: Villager): void {
     this.release(v, v.id);
     if (v.carrying === DYNAMITE) v.carrying = 0;
     if (!v.evacuating) v.path = null;

@@ -1,4 +1,4 @@
-// Builds the 60-level campaign into src/game/levels.json. Run with `npm run levels`.
+// Builds the 65-level campaign into src/game/levels.json. Run with `npm run levels`.
 // Each slot has a requested option set (SLOT table below) and its own seed window (slot i scans seeds
 // 100*i+1 .. 100*i+24), so slots are independent and run in parallel child processes (`--slot i` prints one slot).
 // When no seed in the window validates for the requested options, slots 20-59 try the next simpler set (drop a
@@ -39,7 +39,18 @@ interface SlotResult {
   reasons: string[]; // per seed tried: 'ok' or why it was rejected
 }
 
-const COUNT = 60;
+// Pyroclastic slots: built as slots 60-64 (their own seed windows) and played at PYRO_AT onward, one new thing each:
+// the pyroclastic flow first, then the lateral blast, each then on another biome. They never fall back.
+const PYRO: Options[] = [
+  { biome: 'jungle', hazards: ['lava', 'pdc'], modifiers: [] },
+  { biome: 'desert', hazards: ['lava', 'pdc'], modifiers: [] },
+  { biome: 'jungle', hazards: ['lava', 'blast'], modifiers: [] },
+  { biome: 'farmland', hazards: ['lava', 'pdc'], modifiers: [] },
+  { biome: 'desert', hazards: ['lava', 'blast'], modifiers: [] },
+];
+const PYRO_FIRST = 60;
+const PYRO_AT = 21;
+const COUNT = PYRO_FIRST + PYRO.length;
 const WINDOW = 100; // seeds per slot
 const TRIES = 24; // seeds tried for the requested option set before falling back
 const FALLBACK_TRIES = 12; // ... and for each simpler set
@@ -75,6 +86,7 @@ const POOL: Modifier[] = ['rain', 'night', 'quake', 'secondVent'];
 const mod = (k: number, n: number): Modifier => POOL[(k + (k >> 2) + n) % 4];
 
 function requested(slot: number): Options {
+  if (slot >= PYRO_FIRST) return PYRO[slot - PYRO_FIRST];
   if (slot < 10) return DEFAULT;
   if (slot < 20) return ONE_NEW[slot - 10];
   const k = slot - 20;
@@ -100,7 +112,7 @@ function buildSlot(slot: number): SlotResult {
   const reasons: string[] = [];
   let scanned = 0;
   const diversion = DIVERSION_SLOTS.includes(slot);
-  for (let cur: Options | null = want; cur; cur = slot < 20 ? null : simpler(cur)) {
+  for (let cur: Options | null = want; cur; cur = slot < 20 || slot >= PYRO_FIRST ? null : simpler(cur)) {
     for (let j = 1; j <= (cur === want ? TRIES : FALLBACK_TRIES); j++) {
       const seed = diversion ? (Math.floor((WINDOW * slot) / SPILL_EVERY) + j) * SPILL_EVERY : WINDOW * slot + j;
       scanned++;
@@ -193,10 +205,11 @@ if (slotArg >= 0) {
   const diversions = results
     .filter((r) => isDiversion(r.slot))
     .sort((a, b) => a.entry.par - b.entry.par || a.entry.seed - b.entry.seed);
-  const campaign = results.map((r, k) => {
+  const main = results.slice(0, PYRO_FIRST).map((r, k) => {
     if (isDiversion(k)) return diversions[DIVERSION_SLOTS.indexOf(k)];
     return k < 10 ? (walls.shift() ?? r) : r;
   });
+  const campaign = [...main.slice(0, PYRO_AT), ...results.slice(PYRO_FIRST), ...main.slice(PYRO_AT)];
   const entries = campaign.map((r) => r.entry);
   writeFileSync(OUT, JSON.stringify(entries, null, 2) + '\n');
 

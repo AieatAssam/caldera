@@ -17,6 +17,8 @@ export const Mat = {
   MUD: 15,
   ICE: 16,
   FUMES: 17,
+  PDC: 18,
+  SURGE: 19,
 } as const;
 
 export const PROPS: readonly {
@@ -48,6 +50,10 @@ export const PROPS: readonly {
   { name: 'ice', phase: 'static', density: 100, flammable: false, structural: true, viscosity: 1 },
   // Density 0: displaces nothing, so it only moves into AIR (the spec's 0.5 does not fit the integer table).
   { name: 'fumes', phase: 'gas', density: 0, flammable: false, structural: false, viscosity: 1, sinks: true },
+  // Pyroclastic density current deposit: hot block-and-ash that lies like powder; meta = heat ticks left, then ASH.
+  { name: 'pdc', phase: 'powder', density: 14, flammable: false, structural: false, viscosity: 1 },
+  // Dilute surge / blast cloud: hot ash-laden gas that rises (co-PDC lift-off); meta = ticks left, then AIR.
+  { name: 'surge', phase: 'gas', density: 1, flammable: false, structural: false, viscosity: 1 },
 ];
 
 // Typed lookup tables for the hot loops (indexed by material id; 256 entries so any byte is safe).

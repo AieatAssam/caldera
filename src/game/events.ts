@@ -3,7 +3,8 @@
 //
 // Conventions: `cause` on order-added, order-done, order-cancelled and order-rejected is the order kind (or, for
 // order-rejected, the human reason); on dig and place it is 'villager' or 'machine'; on villager-dead, building-lost
-// and building-damaged it is the mechanism ('lava', 'fire', 'flood', 'mud', 'fumes', 'ash-load', 'blast', 'collapse').
+// and building-damaged it is the mechanism ('lava', 'fire', 'flood', 'mud', 'fumes', 'ash-load', 'blast', 'collapse', and from pyroclastic
+// currents 'pdc' (dense flow), 'surge', 'lateral-blast' cause 'blast', and 'ballistic').
 // 'wall-breached' is only raised for berms and dams. ignite, quench and chunk-land are aggregated per 8^3 block per
 // tick, with n = the count, and anchored at the first cell of the block that reported.
 
@@ -27,6 +28,12 @@ export type GameEventKind =
   | 'lahar'
   | 'dam-burst'
   | 'quake'
+  | 'pdc-warn'
+  | 'pdc-start'
+  | 'surge'
+  | 'blast-warn'
+  | 'lateral-blast'
+  | 'shelter-enter'
   | 'ignite'
   | 'quench'
   | 'chunk-land'

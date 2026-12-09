@@ -1,6 +1,7 @@
 import { Mat } from '../sim/materials';
 import type { Game } from './game';
 import type { Level } from './level';
+import { BLAST, BLAST_TOP, solidTop, SURGE } from './pdc';
 
 // Hazard and modifier runtime, called from Game.step before the sim tick. Every draw uses world.rng.
 export const ASHFALL_RATE = 3; // ASH cells per tick
@@ -24,6 +25,30 @@ export const RAIN_EVERY = 4; // ticks between rain drops
 export const RAIN_RADIUS = 24; // around the village centre
 const QUAKE_SAMPLES = 240; // (was 120: the island has four times the columns)
 const FUMES_REACH = 10;
+// Pyroclastic flow (hazard 'pdc'): a lava dome grows in the crater from PDC_TICK - PDC_LEAD of preparation (one cell
+// every DOME_EVERY ticks: the visible warning, with the alarm) and collapses at PDC_TICK into PDC_PARCELS dense
+// parcels toward the village plus SURGE_RAYS surge rays over +-SURGE_SPREAD. Preparation, not eruption: the crew is
+// out on the earthworks, so the counter is a shelter they can reach in the lead time and leave afterwards, not an
+// evacuation that ends the work (Unzen 1991, Merapi 2010: short warnings, surges overspill the valleys).
+export const PDC_TICK = 1100;
+export const PDC_LEAD = 300;
+const DOME_EVERY = 30;
+export const PDC_PARCELS = 40;
+export const SURGE_RAYS = 41;
+export const SURGE_SPREAD = 0.7; // radians either side of the vent-village line
+export const SURGE_E0 = 8; // head (cells) the column-collapse surge starts with
+// Lateral blast (hazard 'blast'): the flank toward the village bulges from BLAST_TICK - BLAST_LEAD (a soil layer on a
+// BULGE_HALF patch BULGE_OUT columns out every DOME_EVERY ticks), then blows out at BLAST_TICK: BLAST_RAYS rays over a
+// half circle centred on the village, and BALLISTICS blocks thrown into the same sector.
+export const BLAST_TICK = 1100;
+export const BLAST_LEAD = 300;
+export const BLAST_RAYS = 121;
+const BULGE_OUT = 8;
+const BULGE_HALF = 2;
+export const BALLISTICS = 16;
+const BALLISTIC_MAX = 48;
+// The alarm ends once nothing is in flight and at least ALL_CLEAR ticks have passed since the collapse or blast.
+const ALL_CLEAR = 90;
 
 // Runs the hazards and modifiers active for the current phase. Rain works in prepare and eruption, the fumarole from
 // GAS_SEEP_LEAD ticks before the eruption; everything else only in eruption.
@@ -36,6 +61,11 @@ export function runHazards(g: Game): void {
   if (f && g.phase === 'prepare' && g.phaseTick === g.level.prepTicks - GAS_SEEP_LEAD) g.emit('gas-seep', f.x, f.z);
   if (f && (g.phase === 'eruption' || (g.phase === 'prepare' && g.phaseTick >= g.level.prepTicks - GAS_SEEP_LEAD)))
     seep(g, f.x, f.z);
+  if (g.phase === 'prepare') {
+    if (hazards.includes('pdc')) domeCollapse(g);
+    if (hazards.includes('blast')) lateralBlast(g);
+  }
+  if (g.currents.active) g.currents.step(g);
   if (g.phase !== 'eruption') return;
   if (hazards.includes('gas') && g.phaseTick % FUMES_INTERVAL === 0) fumes(g);
   if (hazards.includes('ashfall')) ashfall(g);
@@ -270,4 +300,89 @@ function blast(g: Game, col: number): void {
   const x = col % w.w;
   const z = (col - x) / w.w;
   g.explodeAt(x, g.terrain.top[col] - 1, z, QUAKE_RADIUS, 'quake');
+}
+
+// Unit vector from the main vent to the village centre.
+function towardVillage(g: Game): { ux: number; uz: number } {
+  const v = g.level.vents[0];
+  const c = villageCentre(g);
+  const len = Math.hypot(c.x - v.x, c.z - v.z) || 1;
+  return { ux: (c.x - v.x) / len, uz: (c.z - v.z) / len };
+}
+
+function endAlarm(g: Game, at: number): void {
+  if (g.alarm && g.phaseTick >= at + ALL_CLEAR && !g.currents.active) g.alarm = false;
+}
+
+// See PDC_TICK. The dome is OBSIDIAN stacked on the vent; its height becomes the collapse's starting head.
+function domeCollapse(g: Game): void {
+  const w = g.world;
+  const v = g.level.vents[0];
+  const t = g.phaseTick;
+  if (t === PDC_TICK - PDC_LEAD) {
+    g.alarm = true;
+    g.emit('pdc-warn', v.x, v.z, { y: v.y });
+  }
+  if (t >= PDC_TICK - PDC_LEAD && t < PDC_TICK && (PDC_TICK - t) % DOME_EVERY === 0) {
+    let y = v.y;
+    while (y < w.h - 1 && w.get(v.x, y, v.z) === Mat.OBSIDIAN) y++;
+    if (w.get(v.x, y, v.z) === Mat.AIR) w.set(v.x, y, v.z, Mat.OBSIDIAN);
+  }
+  if (t === PDC_TICK) {
+    let y = v.y;
+    while (y < w.h && w.get(v.x, y, v.z) === Mat.OBSIDIAN) w.set(v.x, y++, v.z, Mat.AIR);
+    g.terrain.rescan(v.x, v.z);
+    const { ux, uz } = towardVillage(g);
+    const head = y - v.y; // the dome's height
+    g.currents.collapse(v.x, v.z, ux, uz, PDC_PARCELS, head);
+    g.currents.fan(g, SURGE, v.x, v.z, Math.atan2(uz, ux), SURGE_SPREAD, SURGE_RAYS, SURGE_E0, y);
+    g.emit('pdc-start', v.x, v.z, { y: v.y, n: PDC_PARCELS });
+    g.emit('surge', v.x, v.z, { y, n: SURGE_RAYS });
+  }
+  if (t > PDC_TICK) endAlarm(g, PDC_TICK);
+}
+
+// See BLAST_TICK. The blast starts BLAST_TOP above the highest ground near the vent (the summit it decapitates).
+function lateralBlast(g: Game): void {
+  const w = g.world;
+  const v = g.level.vents[0];
+  const t = g.phaseTick;
+  const { ux, uz } = towardVillage(g);
+  const bx = Math.round(v.x + ux * BULGE_OUT);
+  const bz = Math.round(v.z + uz * BULGE_OUT);
+  if (t === BLAST_TICK - BLAST_LEAD) {
+    g.alarm = true;
+    g.emit('blast-warn', bx, bz);
+  }
+  if (t >= BLAST_TICK - BLAST_LEAD && t < BLAST_TICK && (BLAST_TICK - t) % DOME_EVERY === 0) {
+    for (let z = bz - BULGE_HALF; z <= bz + BULGE_HALF; z++)
+      for (let x = bx - BULGE_HALF; x <= bx + BULGE_HALF; x++) {
+        if (x < 0 || z < 0 || x >= w.w || z >= w.d) continue;
+        const y = g.terrain.top[x + z * w.w];
+        if (y < w.h && w.get(x, y, z) === Mat.AIR) w.set(x, y, z, Mat.SOIL);
+      }
+    g.terrain.rescan(bx, bz, BULGE_HALF);
+  }
+  if (t === BLAST_TICK) {
+    let src = 0;
+    for (let dz = -6; dz <= 6; dz++)
+      for (let dx = -6; dx <= 6; dx++)
+        if (w.inBounds(v.x + dx, 0, v.z + dz)) src = Math.max(src, solidTop(g, v.x + dx, v.z + dz));
+    g.explodeAt(bx, g.terrain.top[bx + bz * w.w] - 1, bz, 3, 'blast');
+    const a = Math.atan2(uz, ux);
+    g.currents.fan(g, BLAST, v.x, v.z, a, Math.PI / 2, BLAST_RAYS, src + BLAST_TOP);
+    g.emit('lateral-blast', bx, bz, { n: BLAST_RAYS });
+    for (let k = 0; k < BALLISTICS; k++) {
+      const ang = a + ((w.rng.float() * 2 - 1) * Math.PI) / 3;
+      const r = BOMB_MIN + w.rng.int(BALLISTIC_MAX - BOMB_MIN + 1);
+      const x = Math.round(v.x + Math.cos(ang) * r);
+      const z = Math.round(v.z + Math.sin(ang) * r);
+      if (x < 0 || z < 0 || x >= w.w || z >= w.d) continue;
+      const y = g.terrain.top[x + z * w.w];
+      if (y < w.h && w.get(x, y, z) === Mat.AIR) w.set(x, y, z, Mat.GRAVEL);
+      g.impact(x, z);
+      g.emit('bomb', x, z, { y, cause: 'ballistic' });
+    }
+  }
+  if (t > BLAST_TICK) endAlarm(g, BLAST_TICK);
 }

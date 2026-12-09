@@ -329,6 +329,86 @@
     "scanned": 1
   },
   {
+    "seed": 6001,
+    "biome": "jungle",
+    "hazards": [
+      "lava",
+      "pdc"
+    ],
+    "modifiers": [],
+    "budget": 440,
+    "par": 291,
+    "cost": 291,
+    "baselineTicksToLoss": 0,
+    "planSummary": "front wall m3 h2 r0 + shelter",
+    "counter": "shelter",
+    "scanned": 1
+  },
+  {
+    "seed": 6101,
+    "biome": "desert",
+    "hazards": [
+      "lava",
+      "pdc"
+    ],
+    "modifiers": [],
+    "budget": 540,
+    "par": 357,
+    "cost": 357,
+    "baselineTicksToLoss": 0,
+    "planSummary": "front wall m3 h2 r0 + shelter",
+    "counter": "shelter",
+    "scanned": 1
+  },
+  {
+    "seed": 6201,
+    "biome": "jungle",
+    "hazards": [
+      "lava",
+      "blast"
+    ],
+    "modifiers": [],
+    "budget": 580,
+    "par": 386,
+    "cost": 386,
+    "baselineTicksToLoss": 0,
+    "planSummary": "front wall m3 h2 r0 + shelter",
+    "counter": "shelter",
+    "scanned": 1
+  },
+  {
+    "seed": 6301,
+    "biome": "farmland",
+    "hazards": [
+      "lava",
+      "pdc"
+    ],
+    "modifiers": [],
+    "budget": 450,
+    "par": 297,
+    "cost": 297,
+    "baselineTicksToLoss": 0,
+    "planSummary": "front wall m5 h2 r0 + shelter",
+    "counter": "shelter",
+    "scanned": 1
+  },
+  {
+    "seed": 6402,
+    "biome": "desert",
+    "hazards": [
+      "lava",
+      "blast"
+    ],
+    "modifiers": [],
+    "budget": 570,
+    "par": 375,
+    "cost": 375,
+    "baselineTicksToLoss": 0,
+    "planSummary": "front wall m5 h2 r0 + shelter",
+    "counter": "shelter",
+    "scanned": 2
+  },
+  {
     "seed": 2101,
     "biome": "desert",
     "hazards": [

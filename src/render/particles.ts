@@ -138,7 +138,8 @@ function flameColour(age: number, life: number): [number, number, number, number
 function hotChance(w: World, i: number): number {
   const m = w.cells[i];
   if (m === Mat.LAVA) return SPAWN_LAVA;
-  if (m === Mat.FIRE || ((m === Mat.WOOD || m === Mat.OIL) && w.meta[i] > 0)) return SPAWN_BURNING;
+  // A pyroclastic deposit throws flames (incandescent fragments) and dark plumes; a surge cloud churns dark.
+  if (m === Mat.FIRE || m === Mat.PDC || m === Mat.SURGE || ((m === Mat.WOOD || m === Mat.OIL) && w.meta[i] > 0)) return SPAWN_BURNING;
   return 0;
 }
 

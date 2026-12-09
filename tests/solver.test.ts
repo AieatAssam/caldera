@@ -54,8 +54,8 @@ function handLevel(vent: { x: number; y: number; z: number; rate: number }, carv
 }
 
 describe('validated level list', () => {
-  it('holds 60 entries with budget = budgetFor(cost), par = cost, distinct seeds and at least 6 plan families, none above half', () => {
-    expect(LEVEL_COUNT).toBe(60);
+  it('holds 65 entries with budget = budgetFor(cost), par = cost, distinct seeds and at least 6 plan families, none above half', () => {
+    expect(LEVEL_COUNT).toBe(65);
     expect(new Set(LEVELS.map((e) => e.seed)).size).toBe(LEVEL_COUNT);
     for (const e of LEVELS) {
       expect(e.budget).toBe(budgetFor(e.cost));
@@ -106,6 +106,26 @@ describe('validated level list', () => {
         const level = levelOf(e);
         expect(acceptable(runPlan(level, cheapestPlainWall(level).plan, e.budget, true)), `level ${i} wall`).toBe(false);
       }
+    },
+    600_000,
+  );
+
+  it(
+    'introduces the pyroclastic flow (3 levels) and the lateral blast (2) after level 20, one new thing each, countered by a shelter that the plain wall lacks',
+    () => {
+      const pyro = [...LEVELS.entries()].filter(([, e]) => e.hazards.includes('pdc') || e.hazards.includes('blast'));
+      expect(pyro.filter(([, e]) => e.hazards.includes('pdc')).length).toBeGreaterThanOrEqual(3);
+      expect(pyro.filter(([, e]) => e.hazards.includes('blast')).length).toBeGreaterThanOrEqual(2);
+      for (const [i, e] of pyro) {
+        expect(i, `level ${i}`).toBeGreaterThan(20);
+        expect(e.hazards.length, `level ${i} hazards`).toBe(2);
+        expect(e.modifiers, `level ${i} modifiers`).toEqual([]);
+        expect(e.counter, `level ${i} counter`).toBe('shelter');
+        const level = levelOf(e);
+        expect(acceptable(runPlan(level, cheapestPlainWall(level).plan, 0, true)), `level ${i} plain wall`).toBe(false);
+      }
+      // The first one comes before the first blast.
+      expect(pyro[0][1].hazards).toContain('pdc');
     },
     600_000,
   );

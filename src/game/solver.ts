@@ -6,7 +6,7 @@ import { Game } from './game';
 import type { Hazard, Level, Modifier } from './level';
 import type { OrderSpec } from './orders';
 import { SEA } from './procgen';
-import { DX, DZ } from './terrain';
+import { DX, DZ, Terrain } from './terrain';
 
 // One player order at a phase-relative tick: it is placed just before the step that advances that phase from
 // `tick` (survey orders are placed before the prepare phase starts). Plans only ever hold the starting loadout's
@@ -44,7 +44,7 @@ export interface Solution {
   evaluated: number; // candidate plans simulated
 }
 
-const STARTER_ORDERS: readonly OrderSpec['kind'][] = ['trench', 'berm', 'dam', 'road', 'clear', 'evacuate', 'charge'];
+const STARTER_ORDERS: readonly OrderSpec['kind'][] = ['trench', 'berm', 'dam', 'road', 'clear', 'evacuate', 'charge', 'shelter'];
 
 // Whether a spec is in the starting loadout (see Action).
 export function starterSpec(spec: OrderSpec): boolean {
@@ -273,12 +273,70 @@ function counters(level: Level, key: Hazard | Modifier, wall: Wall): Counter[] {
       const lines = wallLines(level, wall.margin + DOUBLE_GAP, wall.shape, wall.ret, v.x, v.z);
       return [{ tag: 'double wall', specs: berms(lines, wall.height) }];
     }
+    case 'pdc':
+    case 'blast': {
+      // A shelter the crew reaches inside the alarm's lead time, on the lee side of the houses (out of the gully, so
+      // the dense flow cannot bury it), clear of the wall's own columns.
+      const spec = shelterSpec(level, wall);
+      return spec ? [{ tag: 'shelter', specs: [spec] }] : [];
+    }
     case 'gas':
       // Out before the fumarole on the way to the safe point opens; the work must be done by then.
       return [{ tag: 'early evacuation', specs: [], evacuateAt: level.prepTicks - GAS_SEEP_LEAD - EVAC_HEADSTART }];
     default:
       return [];
   }
+}
+
+const SHELTER_SIDE = 3;
+// A SHELTER_SIDE square of level, dry, walkable columns 1-4 columns outside the houses' box on the side away from the
+// main vent, off the wall's lines and every footprint; the one facing most away from the vent, then nearest the
+// centre. Null when none fits.
+function shelterSpec(level: Level, wall: Wall): OrderSpec | null {
+  const { buildings: b, world: w } = level;
+  const t = new Terrain(level.world);
+  const v = level.vents[0];
+  const bx0 = Math.min(...b.map((q) => q.x));
+  const bz0 = Math.min(...b.map((q) => q.z));
+  const bx1 = Math.max(...b.map((q) => q.x + q.w - 1));
+  const bz1 = Math.max(...b.map((q) => q.z + q.d - 1));
+  const cx = (bx0 + bx1) / 2;
+  const cz = (bz0 + bz1) / 2;
+  const len = Math.hypot(cx - v.x, cz - v.z) || 1;
+  const onWall = (x: number, z: number): boolean =>
+    wall.lines.some(([ax, az, ex, ez]) => x >= Math.min(ax, ex) && x <= Math.max(ax, ex) && z >= Math.min(az, ez) && z <= Math.max(az, ez));
+  let best: OrderSpec | null = null;
+  let bestScore = -Infinity;
+  for (let z0 = bz0 - 4 - SHELTER_SIDE; z0 <= bz1 + 4; z0++)
+    for (let x0 = bx0 - 4 - SHELTER_SIDE; x0 <= bx1 + 4; x0++) {
+      const x1 = x0 + SHELTER_SIDE - 1;
+      const z1 = z0 + SHELTER_SIDE - 1;
+      if (x0 < 1 || z0 < 1 || x1 >= w.w - 1 || z1 >= w.d - 1) continue;
+      // Outside the box by 1-4 columns (Chebyshev gap between the square and the box).
+      const gap = Math.max(bx0 - x1, x0 - bx1, bz0 - z1, z0 - bz1);
+      if (gap < 2 || gap > 5) continue;
+      let lo = Infinity;
+      let hi = -Infinity;
+      let ok = true;
+      for (let z = z0; z <= z1 && ok; z++)
+        for (let x = x0; x <= x1 && ok; x++) {
+          const c = x + z * w.w;
+          ok = t.walkable(x, z) && t.topMat[c] !== Mat.WATER && !onWall(x, z) && !nearVillage(level, x, z, 1);
+          lo = Math.min(lo, t.top[c]);
+          hi = Math.max(hi, t.top[c]);
+        }
+      if (!ok || hi - lo > 1) continue;
+      const mx = (x0 + x1) / 2;
+      const mz = (z0 + z1) / 2;
+      const d = Math.hypot(mx - cx, mz - cz) || 1;
+      const away = ((mx - cx) * (cx - v.x) + (mz - cz) * (cz - v.z)) / (d * len);
+      const score = away * 100 - d;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { kind: 'shelter', x0, z0, x1, z1 };
+      }
+    }
+  return best;
 }
 
 // Every way of picking one counter per featured key (the cartesian product, in key order).

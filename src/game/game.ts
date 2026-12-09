@@ -10,6 +10,7 @@ import { runHazards } from './hazards';
 import { findPathToAny } from './path';
 import { DX, DZ, Terrain } from './terrain';
 import { EVENT_CAP, type GameEvent, type GameEventKind } from './events';
+import { CAUSES, Currents, DENSE, P_DAMAGE, P_DESTROY } from './pdc';
 
 export type Phase = 'survey' | 'prepare' | 'eruption' | 'over';
 // Where an evacuating villager is: on its way, stuck with no route to the safe point, or safe.
@@ -50,6 +51,8 @@ export interface Villager {
   evacAt: number;
   evacGap: number;
   evacReported: boolean;
+  // Taking cover: heading for, or inside, a finished shelter while the alarm is up (see Game.alarm).
+  sheltering: boolean;
 }
 
 export interface Building {
@@ -206,6 +209,15 @@ export class Game {
   spent = 0;
   trenchLava = false; // lava has reached a completed trench column (see RunOutcome)
   blastTick = -1; // world tick of the latest blast (building damage cause)
+  // Pyroclastic currents and blasts in flight (pdc.ts), and the alarm a collapse or blast warning raises: while it is
+  // up, villagers who are not evacuating take cover in the nearest finished shelter order, then go back to work.
+  readonly currents: Currents;
+  alarm = false;
+  // Building index + 1 for every column of a footprint (0 = none): where blasts and currents hit buildings.
+  private readonly owner: Int16Array;
+  // Columns of finished shelters, rebuilt when their count changes (orders only ever finish, never un-finish).
+  private readonly shelterCols: Uint8Array;
+  private shelterCount = 0;
   private readonly walkTicks: number;
   private readonly exposureLimit: number;
   private events: GameEvent[] = [];
@@ -237,6 +249,12 @@ export class Game {
       destroyed: false,
     }));
     this.budget = level.budget;
+    this.currents = new Currents(level.world.w, level.world.d);
+    this.owner = new Int16Array(level.world.w * level.world.d);
+    this.shelterCols = new Uint8Array(level.world.w * level.world.d);
+    level.buildings.forEach((b, k) => {
+      for (let z = b.z; z < b.z + b.d; z++) for (let x = b.x; x < b.x + b.w; x++) this.owner[x + z * level.world.w] = k + 1;
+    });
     this.orders = new OrderBook(this);
     this.fleet = new Fleet(this);
     const allowed = this.options.machines;
@@ -272,6 +290,7 @@ export class Game {
           evacAt: 0,
           evacGap: 0,
           evacReported: false,
+          sheltering: false,
         });
     });
   }
@@ -289,6 +308,7 @@ export class Game {
     for (const v of this.villagers) {
       if (!v.alive || v.evacuated) continue;
       v.evacuating = true;
+      v.sheltering = false;
       v.evacReported = false;
       this.setEvacPath(v);
       n++;
@@ -372,6 +392,7 @@ export class Game {
       this.emitVents();
     }
     runHazards(this);
+    if (this.currents.hits.length > 0) this.applyCurrents();
     simStep(this.world);
     this.terrain.refreshAwake();
     this.orders.update();
@@ -433,6 +454,7 @@ export class Game {
           v.task,
           v.work,
           ...(v.evacuating ? [v.evacRev, v.evacAt, v.evacGap, +v.evacReported] : []),
+          ...(v.sheltering ? ['s'] : []),
         ].join(' '),
       );
     for (const b of this.buildings)
@@ -443,6 +465,11 @@ export class Game {
     const fleetNums: number[] = [];
     this.fleet.hashInto((n) => fleetNums.push(n));
     parts.push(fleetNums.join(','));
+    if (this.currents.active || this.alarm) {
+      const cur: number[] = [+this.alarm];
+      this.currents.hashInto((n) => cur.push(n));
+      parts.push(cur.join(','));
+    }
     return fnv1a(parts.join('|'));
   }
 
@@ -495,6 +522,81 @@ export class Game {
     }
   }
 
+  // A building footprint or a finished shelter's column: blasts do not flatten timber there.
+  structureAt(col: number): boolean {
+    return this.owner[col] > 0 || this.shelterAt(col);
+  }
+
+  // Whether col is a column of a finished shelter order.
+  shelterAt(col: number): boolean {
+    const done = this.orders.orders.filter((o) => o.kind === 'shelter' && o.status === 'done');
+    if (done.length !== this.shelterCount) {
+      this.shelterCount = done.length;
+      this.shelterCols.fill(0);
+      for (const o of done) for (const tk of o.tasks) this.shelterCols[tk.col] = 1;
+    }
+    return this.shelterCols[col] === 1;
+  }
+
+  // This tick's current and blast hits (pdc.ts): villagers there die unless inside a shelter (a dense flow buries a
+  // shelter too, as at Kaliadem in 2006); buildings take the worst pressure on their footprint: damaged from
+  // P_DAMAGE, destroyed from P_DESTROY.
+  private applyCurrents(): void {
+    const { hitP, hitCause } = this.currents;
+    const W = this.world.w;
+    for (const v of this.villagers) {
+      if (!v.alive || v.evacuated) continue;
+      const c = v.x + v.z * W;
+      if (hitP[c] === 0) continue;
+      if (hitCause[c] !== DENSE && v.sheltering && this.shelterAt(c)) continue;
+      this.kill(v, CAUSES[hitCause[c]]);
+    }
+    const worst = new Map<number, number>();
+    for (const c of this.currents.hits) {
+      const b = this.owner[c] - 1;
+      if (b >= 0 && hitP[c] > (worst.get(b) ?? 0)) worst.set(b, hitP[c]);
+    }
+    for (const [k, p] of worst) {
+      const b = this.buildings[k];
+      if (b.destroyed || p < P_DAMAGE) continue;
+      const c = b.def.x + b.def.z * W;
+      const cause = CAUSES[hitCause[this.currents.hits.find((h) => this.owner[h] - 1 === k && hitP[h] === p) ?? c]];
+      this.damage(b, cause);
+      if (p >= P_DESTROY) {
+        this.lose(b, cause);
+        this.wreck(b);
+      }
+    }
+  }
+
+  // A building destroyed by pressure: its upper timber is blown away (the floor ring stays as rubble).
+  private wreck(b: Building): void {
+    const w = this.world;
+    for (const i of b.cells) {
+      if (w.cells[i] !== Mat.WOOD) continue;
+      const x = i % w.w;
+      const r = (i - x) / w.w;
+      const z = r % w.d;
+      const y = (r - z) / w.d;
+      if (y > b.floor) w.set(x, y, z, Mat.AIR);
+    }
+    this.terrain.rescan(b.def.x + (b.def.w >> 1), b.def.z + (b.def.d >> 1), Math.max(b.def.w, b.def.d));
+  }
+
+  // Ballistic block impact at (x, z): kills villagers on that column or beside it outside a shelter and damages a
+  // building it lands on (roof penetration needs only ~400-1000 J, RESEARCH-PDC.md 1.6).
+  impact(x: number, z: number): void {
+    const W = this.world.w;
+    for (const v of this.villagers) {
+      if (!v.alive || v.evacuated || Math.abs(v.x - x) + Math.abs(v.z - z) > 1) continue;
+      if (v.sheltering && this.shelterAt(v.x + v.z * W)) continue;
+      this.kill(v, 'ballistic');
+    }
+    if (x < 0 || z < 0 || x >= W || z >= this.world.d) return;
+    const b = this.owner[x + z * W] - 1;
+    if (b >= 0 && !this.buildings[b].destroyed) this.damage(this.buildings[b], 'ballistic');
+  }
+
   private kill(v: Villager, cause: string): void {
     v.alive = false;
     v.path = null;
@@ -510,6 +612,11 @@ export class Game {
     if (isHot(w.get(v.x, feetY, v.z)) || isHot(w.get(v.x, feetY + 1, v.z))) {
       const lava = w.get(v.x, feetY, v.z) === Mat.LAVA || w.get(v.x, feetY + 1, v.z) === Mat.LAVA;
       this.kill(v, lava ? 'lava' : 'fire');
+      return;
+    }
+    // Hot PDC deposit underfoot (the column top is the deposit itself).
+    if (t.topMat[col] === Mat.PDC) {
+      this.kill(v, 'pdc');
       return;
     }
     let add = 0;
@@ -530,8 +637,41 @@ export class Game {
       this.kill(v, cause);
       return;
     }
+    if (!v.evacuating && this.takeCover(v)) return;
     if (this.brain && !v.evacuating && this.brain(this, v)) return;
     this.move(v);
+  }
+
+  // While the alarm is up a villager walks to the nearest finished shelter and stays inside; when it ends, back to work.
+  // Returns true when the villager is busy taking cover (the work brain is skipped). Retries a failed search every
+  // EVAC_RETRY_TICKS.
+  private takeCover(v: Villager): boolean {
+    if (!this.alarm) {
+      if (v.sheltering) {
+        v.sheltering = false;
+        v.path = null;
+      }
+      return false;
+    }
+    const W = this.world.w;
+    if (!this.orders.orders.some((o) => o.kind === 'shelter' && o.status === 'done')) return false;
+    if (!v.sheltering) {
+      v.sheltering = true;
+      v.path = null;
+      this.orders.drop(v);
+    }
+    if (this.shelterAt(v.x + v.z * W)) {
+      v.path = null;
+      return true;
+    }
+    if (!v.path && (this.world.tick + v.id) % EVAC_RETRY_TICKS === 0) {
+      v.path = findPathToAny(this.terrain, v.x, v.z, (x, z) => this.shelterAt(x + z * W));
+      v.pathPos = 0;
+      if (this.shelterAt(v.x + v.z * W) || !v.path) return true;
+    }
+    this.move(v);
+    if (this.shelterAt(v.x + v.z * W)) this.emit('shelter-enter', v.x, v.z, { id: v.id });
+    return true;
   }
 
   // Public so the orders brain can walk villagers along a path it set.

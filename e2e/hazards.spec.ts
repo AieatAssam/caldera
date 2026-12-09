@@ -233,4 +233,29 @@ test.describe('m7 hazard visuals and counters', () => {
     await expect(page.locator('#end-counter')).toContainText('a firebreak ring 1-2 columns out from the houses');
     await page.screenshot({ path: `${SHOT}/m7-lost.png` });
   });
+
+  // Pyroclastic hazards: the survey chip and hint on the campaign level, then the effect itself on a practice run of the
+  // same options, frozen (stopAt) a few seconds after the collapse or blast in preparation (hazards.ts PDC_TICK and
+  // BLAST_TICK are 1100).
+  for (const [hazard, chip, hint, stopAt] of [
+    ['pdc', 'PYROCLASTIC FLOW', 'Pyroclastic flow: a dome grows in the crater', 1150],
+    ['blast', 'LATERAL BLAST', 'Lateral blast: the flank bulges', 1125],
+  ] as const)
+    test(`a ${hazard} level shows its chip and hint, and the ${hazard} reads on screen`, async ({ page }) => {
+      test.setTimeout(240_000);
+      const list = await campaignList(page);
+      await page.goto(`/?renderer=webgl2&level=${entryWith(list, hazard, null)}`);
+      await ready(page);
+      await expect(page.locator('#chips')).toContainText(chip);
+      await expect(page.locator('#survey-hints')).toContainText(hint);
+
+      await page.goto(`/?renderer=webgl2&seed=2&hazards=lava,${hazard}&speed=4&stopAt=${stopAt}`);
+      await ready(page);
+      await page.getByRole('button', { name: 'Begin preparation', exact: true }).click();
+      await page.waitForFunction((t) => window.__caldera.tick >= t, stopAt, { timeout: 200_000, polling: 100 });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOT}/px-${hazard}.png` });
+      // The current has done its work: people caught in the open died of it.
+      expect(await page.evaluate(() => window.__caldera.dead), 'casualties from the current').toBeGreaterThan(0);
+    });
 });

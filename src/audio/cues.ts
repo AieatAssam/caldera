@@ -261,6 +261,14 @@ export const EVENT_CUES: Record<GameEventKind, { group: VoiceGroup; cue: Cue }> 
   lahar: { group: 'alert', cue: lahar },
   'dam-burst': { group: 'alert', cue: damBurst },
   quake: { group: 'alert', cue: quake },
+  // Pyroclastic currents and the blast reuse the synthesised cues: warnings rumble like a quake swarm, the collapse
+  // rumbles like a lahar, a surge rushes like a dam burst, the blast is the blast cue.
+  'pdc-warn': { group: 'alert', cue: quake },
+  'pdc-start': { group: 'alert', cue: lahar },
+  surge: { group: 'alert', cue: damBurst },
+  'blast-warn': { group: 'alert', cue: quake },
+  'lateral-blast': { group: 'alert', cue: blast },
+  'shelter-enter': { group: 'world', cue: arrival },
   ignite: { group: 'world', cue: ignite },
   quench: { group: 'world', cue: quench },
   'chunk-land': { group: 'world', cue: chunk },

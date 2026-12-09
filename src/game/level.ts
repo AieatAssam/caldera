@@ -17,7 +17,7 @@ export interface BuildingDef {
 }
 
 export const BIOMES = ['jungle', 'glacier', 'desert', 'farmland'] as const;
-export const HAZARDS = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas'] as const;
+export const HAZARDS = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas', 'pdc', 'blast'] as const;
 export const MODIFIERS = ['secondVent', 'quake', 'rain', 'night'] as const;
 export type Biome = (typeof BIOMES)[number];
 export type Hazard = (typeof HAZARDS)[number];
