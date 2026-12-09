@@ -113,8 +113,11 @@ export function runPlan(level: Level, plan: Plan, budget = 0, stopOnLoss = false
 export const PRESSURE_ONLY: readonly (Hazard | Modifier)[] = ['night', 'rain', 'ashfall'];
 // Hazards that do real damage but that no starter plan was found to answer better than a lava wall does: the flood
 // drowns houses near its spring (hazards.flood), yet with that spring 0 of 12 farmland seeds had a plain lava plan
-// that lost (at FLOOD_RATE 2 and 4; the burst water also quenches lava, which helps the plain plan). Not featured.
-export const NOT_DECISIVE: readonly (Hazard | Modifier)[] = ['flood'];
+// that lost (at FLOOD_RATE 2 and 4; the burst water also quenches lava, which helps the plain plan). The lahar: the
+// cheapest plain wall saved 23 of the 24 glacier seeds of campaign slot 28 under the rules before 425eb93 and all 24
+// after, and 22 of 24 jungle seeds (slot 18). Its mud is stiff (a cell resting on mud never moves sideways), so it
+// piles at the wall face without spilling over and bakes to soil where the lava meets it. Not featured.
+export const NOT_DECISIVE: readonly (Hazard | Modifier)[] = ['flood', 'lahar'];
 
 // The featured hazards and modifiers of a level, in a fixed order.
 export function featured(level: Pick<Level, 'hazards' | 'modifiers'>): (Hazard | Modifier)[] {
@@ -145,7 +148,6 @@ interface Counter {
   tag: string;
   specs: OrderSpec[];
   evacuateAt?: number; // prepare tick of an early evacuation (instead of eruption tick 0)
-  wall?: { lines: Line[]; height: number }; // replaces the lava wall
 }
 
 const MARGINS = [3, 4, 5];
@@ -254,14 +256,6 @@ function counters(level: Level, key: Hazard | Modifier, wall: Wall): Counter[] {
       const lines = wallLines(level, wall.margin + DOUBLE_GAP, wall.shape, wall.ret, v.x, v.z);
       return [{ tag: 'double wall', specs: berms(lines, wall.height) }];
     }
-    case 'lahar': {
-      // The mud comes down the gully ahead of the lava, more of it than a lava wall holds.
-      const v = level.vents[0];
-      return [
-        { tag: 'high wall', specs: [], wall: { lines: wall.lines, height: wall.height + 1 } },
-        { tag: 'ring wall', specs: [], wall: { lines: wallLines(level, wall.margin, 'closed', 0, v.x, v.z), height: wall.height } },
-      ];
-    }
     case 'gas':
       // Out before the fumarole on the way to the safe point opens; the work must be done by then.
       return [{ tag: 'early evacuation', specs: [], evacuateAt: level.prepTicks - GAS_SEEP_LEAD - EVAC_HEADSTART }];
@@ -281,8 +275,7 @@ function combos(level: Level, keys: (Hazard | Modifier)[], wall: Wall): Counter[
 }
 
 function candidate(probe: Game, wall: Wall, extra: Counter[]): Candidate {
-  const base = extra.reduce<{ lines: Line[]; height: number }>((b, c) => c.wall ?? b, wall);
-  const specs = [...berms(base.lines, base.height), ...extra.flatMap((c) => c.specs)];
+  const specs = [...berms(wall.lines, wall.height), ...extra.flatMap((c) => c.specs)];
   const estimate = specs.reduce((sum, s) => sum + Math.max(0, estimateCost(probe, s)), 0);
   const actions: Action[] = specs.map((spec) => ({ phase: 'survey', tick: 0, spec }));
   const early = extra.filter((c) => c.evacuateAt !== undefined).map((c) => c.evacuateAt ?? 0);

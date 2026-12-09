@@ -190,6 +190,13 @@ if (slotArg >= 0) {
   process.stdout.write(
     `\nplan families (counter): ${[...families].sort((a, b) => b[1] - a[1]).map(([f, n]) => `${f} x${n}`).join('; ')}\n`,
   );
+  const spread = (xs: number[], f: (x: number) => string): string => {
+    const o = [...xs].sort((a, b) => a - b);
+    return `min ${f(o[0])} median ${f(o[o.length >> 1])} max ${f(o[o.length - 1])}`;
+  };
+  process.stdout.write(
+    `par ${spread(entries.map((e) => e.par), String)}; par / budget ${spread(entries.map((e) => e.par / e.budget), (x) => x.toFixed(2))}\n`,
+  );
   const rejects = new Map<string, number>();
   for (const r of results)
     for (const line of r.reasons) {

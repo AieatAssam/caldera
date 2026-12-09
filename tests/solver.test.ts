@@ -4,7 +4,7 @@ import { BIOMES, HAZARDS, MODIFIERS, type BuildingDef, type Level } from '../src
 import { LEVELS, LEVEL_COUNT, validatedLevel } from '../src/game/levels';
 import { generateLevel } from '../src/game/procgen';
 import { applyPlan, featured, NOT_DECISIVE, PRESSURE_ONLY, runPlan, solve, starterSpec, type Plan } from '../src/game/solver';
-import { budgetFor, validateLevel } from '../src/game/validate';
+import { acceptable, budgetFor, EVACUATE_FIRST, PAR_FLOOR, validateLevel } from '../src/game/validate';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 
@@ -75,8 +75,10 @@ describe('validated level list', () => {
 
   it('covers every biome, hazard and modifier, each featured one with its counter (exclusions listed by name)', () => {
     // Pressure only (no counter of their own) and not decisive (no plan beats a lava wall on it): present, not featured.
+    // Lahar joined flood after measurement: the cheapest plain wall saved 23 of 24 slot-28 glacier seeds before the
+    // 425eb93 rule changes and all 24 after (see DECISIONS.md, 'Lahar, par floor').
     expect(PRESSURE_ONLY).toEqual(['night', 'rain', 'ashfall']);
-    expect(NOT_DECISIVE).toEqual(['flood']);
+    expect(NOT_DECISIVE).toEqual(['flood', 'lahar']);
     const biomes = new Set(LEVELS.map((e) => e.biome));
     const present = new Set([...LEVELS.flatMap((e) => e.hazards), ...LEVELS.flatMap((e) => e.modifiers)]);
     for (const b of BIOMES) expect(biomes.has(b), `biome ${b}`).toBe(true);
@@ -86,6 +88,18 @@ describe('validated level list', () => {
       expect(countered.has(k), `${k} countered somewhere`).toBe(true);
     for (const [i, e] of LEVELS.entries()) expect(e.counter !== '', `level ${i} counter`).toBe(featured(e).length > 0);
   });
+
+  it(
+    'no level is near free: evacuating at preparation tick 0 and building nothing loses every one, and par clears the floor',
+    () => {
+      for (const [i, entry] of LEVELS.entries()) {
+        expect(acceptable(runPlan(levelOf(entry), EVACUATE_FIRST, 0, true)), `level ${i} evacuation alone`).toBe(false);
+        expect(entry.par, `level ${i} par`).toBeGreaterThanOrEqual(PAR_FLOOR * entry.budget);
+        expect(entry.par, `level ${i} par`).toBeGreaterThan(0);
+      }
+    },
+    600_000,
+  );
 
   it(
     `re-proves the first ${SEEDS_CHECKED} campaign levels from scratch: doing nothing loses, a fresh solve wins within budget`,

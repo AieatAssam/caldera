@@ -5,6 +5,13 @@ import { cheapestPlainWall, featured, runPlan, solve, type Outcome, type Plan } 
 export const SLACK = 1.5;
 // At most this share of the villagers may die in the solver's plan.
 export const MAX_DEAD_SHARE = 0.1;
+// Par floor: the cheapest known plan that saves a level must cost at least this share of its budget. The known plans
+// are evacuating everyone at preparation tick 0 while building nothing (cost 0, below any floor: checked first, since
+// it dominates evacuating any later) and the solver's (par, which SLACK puts at about 2/3 of the budget). A par of 0
+// is always too cheap (a budget of 0 would mean unlimited).
+export const PAR_FLOOR = 0.15;
+// Building nothing and walking everyone to the safe point at once.
+export const EVACUATE_FIRST: Plan = { actions: [{ phase: 'prepare', tick: 0, spec: { kind: 'evacuate' } }] };
 
 export function budgetFor(cost: number): number {
   return Math.ceil((cost * SLACK) / 10) * 10;
@@ -28,19 +35,25 @@ export function acceptable(o: Outcome): boolean {
   return o.saved && o.dead <= MAX_DEAD_SHARE * o.villagers;
 }
 
-// A level is valid when doing nothing loses the village, the solver saves it with few casualties, and replaying the
-// solver's plan with the player's budget (budgetFor(cost)) still saves it. Par is the solver's cost.
+// A level is valid when doing nothing loses the village, evacuating alone does not save it, the solver saves it with
+// few casualties, par is at least PAR_FLOOR of the budget, and replaying the solver's plan with the player's budget
+// (budgetFor(cost)) still saves it. Par is the solver's cost.
 // A level with featured hazards or modifiers (see solver.featured) must also need its counter: the par plan of its
 // cheapest plain lava wall and the par plan of its plain twin (same island and village, lava only) are both not
 // acceptable on it; the solver's plan then always has a counter.
 export function validateLevel(level: Level): Validation {
   const baseline = runPlan(level, { actions: [] }, 0, true);
   if (baseline.saved) return { ok: false, reason: 'no-intervention run does not lose', baseline };
+  if (acceptable(runPlan(level, EVACUATE_FIRST, 0, true)))
+    return { ok: false, reason: 'near free: evacuating at preparation tick 0 and building nothing saves it', baseline };
   const sol = solve(level);
   if (!sol) return { ok: false, reason: 'solver failed: no candidate plan saves the village', baseline };
   const { plan, cost, summary, counter } = sol;
   if (sol.outcome.dead > MAX_DEAD_SHARE * sol.outcome.villagers)
     return { ok: false, reason: 'solver failed: its best plan loses too many villagers', baseline, plan, cost };
+  const budget = budgetFor(cost);
+  if (cost === 0 || cost < PAR_FLOOR * budget)
+    return { ok: false, reason: `near free: par ${cost} of a ${budget} budget`, baseline, plan, cost };
   // The twin check comes after the solve: most rejected seeds fail the solve, and the twin costs a second one.
   let plainSummary: string | undefined;
   if (featured(level).length > 0) {
@@ -55,7 +68,6 @@ export function validateLevel(level: Level): Validation {
     if (acceptable(runPlan(level, plain.plan, 0, true)))
       return { ok: false, reason: `hazard does not matter: the plain lava plan (${plain.summary}) saves it`, baseline };
   }
-  const budget = budgetFor(cost);
   const replay = runPlan(level, plan, budget);
   if (!replay.saved) return { ok: false, reason: 'solver plan fails within the budget', baseline, plan, cost, budget };
   return { ok: true, baseline, plan, summary, counter, plainSummary, cost, budget, par: cost };
