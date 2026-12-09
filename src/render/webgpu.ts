@@ -17,7 +17,7 @@ struct Scene {
   windowsLit: f32,
   rain: f32,
   erupt: f32,
-  pad1: f32,
+  fog: f32,
   pad2: f32,
   right: vec4f, // screen-right and screen-up directions in world space, for the billboard pass
   up: vec4f,
@@ -41,6 +41,7 @@ struct VsOut {
   @location(3) derived: f32,
   @location(4) emissive: f32,
   @location(5) window: f32,
+  @location(6) flag: f32, // SURFACE_BIT: foam on water tops, mud
 }
 
 // Camera-facing quads: one instance per particle (centre, half extents along the screen axes, colour), drawn lit as
@@ -62,6 +63,7 @@ fn vs_billboard(@builtin(vertex_index) vi: u32, b: BillIn) -> VsOut {
   o.derived = 0.0;
   o.emissive = 0.0;
   o.window = 0.0;
+  o.flag = 0.0;
   let clip = scene.viewProj * vec4f(o.world, 1.0);
   o.clip = vec4f(clip.xy, clip.z * 0.5 + clip.w * 0.5, clip.w);
   return o;
@@ -79,6 +81,7 @@ fn vs(v: VsIn) -> VsOut {
   o.normal = select(axes[0], axes[min(n, 5u)], n < 6u);
   o.derived = select(0.0, 1.0, n == 6u);
   o.window = select(0.0, 1.0, (raw & 64u) != 0u);
+  o.flag = select(0.0, 1.0, (raw & 128u) != 0u);
   o.emissive = v.aux.x;
   let c = scene.viewProj * vec4f(o.world, 1.0);
   o.clip = vec4f(c.xy, c.z * 0.5 + c.w * 0.5, c.w);
@@ -104,7 +107,8 @@ fn vnoise(p: vec2f) -> f32 {
   return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), u.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), u.x), u.y);
 }
 
-// Same light and materials as the GLSL: ambient 0.5 plus 0.7 of the sun; lava, water and windows picked by their vertex data.
+// Same light and materials as the GLSL: ambient 0.5 plus 0.7 of the sun; lava, water, mud and windows picked by their
+// vertex data. Water carries foam on its shore, mud a slow creep, and everything far or low takes the haze.
 fn lit(v: VsOut) -> vec4f {
   let flicker = 1.0 + 0.06 * sin(scene.time * 6.0 + v.world.x * 1.7 + v.world.y * 2.3 + v.world.z * 0.9);
   let derived = abs(normalize(cross(dpdx(v.world), dpdy(v.world))));
@@ -119,6 +123,12 @@ fn lit(v: VsOut) -> vec4f {
   let emissive = emissive_of(v);
   let lava = !window && v.emissive > 0.5 && v.color.a > 0.99 && v.color.r > 0.9 && v.color.b < 0.25;
   let water = !window && v.color.a > 0.5 && v.color.a < 0.65 && v.color.b > v.color.r * 1.8;
+  let mud = !window && v.flag > 0.5 && v.color.a > 0.99;
+  if (mud) {
+    let q = v.world.xz;
+    let creep = 0.6 * vnoise(q * 1.3 + vec2f(scene.time * 0.02, scene.time * 0.015)) + 0.4 * vnoise(q * 3.1 - vec2f(scene.time * 0.03, 0.0));
+    base = base * (0.9 + 0.2 * creep);
+  }
   var glowing = base * flicker * (1.0 + 0.3 * scene.night);
   if (lava) {
     let q = v.world.xz;
@@ -131,6 +141,7 @@ fn lit(v: VsOut) -> vec4f {
     glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * 0.6);
   }
   var col = mix(base * light * tint, glowing, emissive);
+  var alpha = v.color.a;
   if (water) {
     let q = v.world.xz;
     let rip = vec2f(sin(q.x * 1.6 + scene.time * 0.9 + sin(q.y * 1.3 - scene.time * 0.5)), cos(q.y * 1.5 - scene.time * 0.8 + sin(q.x * 1.1)));
@@ -138,8 +149,18 @@ fn lit(v: VsOut) -> vec4f {
     let glint = pow(max(dot(wn, normalize(SUN + vec3f(0.0, 1.0, 0.0))), 0.0), 60.0);
     col = col * (0.97 + 0.03 * rip.x);
     col = col + vec3f(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - scene.night * 0.6);
+    let edge = v.flag + 0.25 * (vnoise(q * 2.2 + vec2f(scene.time * 0.5, scene.time * 0.3)) - 0.5) + 0.12 * sin(scene.time * 2.0 + q.x * 3.0 + q.y * 2.0);
+    let foam = smoothstep(0.55, 0.7, edge) * (1.0 - scene.night * 0.5);
+    col = mix(col, vec3f(0.94, 0.97, 1.0), foam * 0.9);
+    alpha = mix(alpha, 0.96, foam);
   }
-  return vec4f(col, v.color.a);
+  let erupt = scene.windowsLit * (1.0 - scene.night);
+  let far = smoothstep(0.33, 0.46, v.clip.z);
+  let low = 1.0 - smoothstep(0.0, 6.0, v.world.y);
+  let haze = clamp((0.38 * far + 0.12 * low) * (1.0 + 0.3 * erupt), 0.0, 0.5) * scene.fog * (1.0 - emissive);
+  let haze_col = mix(mix(vec3f(0.36, 0.41, 0.46), vec3f(0.45, 0.27, 0.17), erupt), vec3f(0.08, 0.1, 0.16), scene.night);
+  col = mix(col, haze_col, haze);
+  return vec4f(col, alpha);
 }
 
 struct FxOut {
@@ -216,7 +237,7 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
 const SAMPLES = 4;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth24plus';
 const SCENE_FORMAT: GPUTextureFormat = 'rgba8unorm';
-const UNIFORM_FLOATS = 32; // mat4 viewProj, time, aspect, night, windowsLit, rain, 3 pad, right and up (16-byte aligned)
+const UNIFORM_FLOATS = 32; // mat4 viewProj, time, aspect, night, windowsLit, rain, erupt, fog, pad, right and up (16-byte aligned)
 const NIGHT_SKY: GPUColor = { r: 0x08 / 255, g: 0x0b / 255, b: 0x16 / 255, a: 1 };
 const SKY: GPUColor = { r: 0x1b / 255, g: 0x23 / 255, b: 0x30 / 255, a: 1 };
 const ALPHA: GPUBlendComponent = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' };
@@ -609,6 +630,7 @@ function buildGpu(device: GPUDevice, context: GPUCanvasContext, format: GPUTextu
       uniforms[19] = lighting.windowsLit ? 1 : 0;
       uniforms[20] = lighting.rain ? 1 : 0;
       uniforms[21] = lighting.windowsLit && !lighting.night ? 1 : 0;
+      uniforms[22] = lighting.fx ? 1 : 0;
       // Screen-right and screen-up in world space: the rows of viewProj, normalised.
       const right = Math.hypot(viewProj[0], viewProj[4], viewProj[8]) || 1;
       const up = Math.hypot(viewProj[1], viewProj[5], viewProj[9]) || 1;

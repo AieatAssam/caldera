@@ -17,6 +17,11 @@ const LIFE_MIN = 40;
 const LIFE_SPAN = 51; // lives 40..90 ticks
 const FLAME_MIN = 10;
 const FLAME_SPAN = 8; // flames live 10..17 ticks and do not rise
+const MAX_STEAM = 500;
+const STEAM_SPAWN = 0.5; // chance per sampled steam cell
+const STEAM_RISE_EVERY = 1; // steam climbs a cell a tick
+const STEAM_LIFE_MIN = 12;
+const STEAM_LIFE_SPAN = 16; // steam lives 12..27 ticks
 const POINT_SCALE = 128; // point size byte: half width in voxels = byte / 128
 
 // A camera-facing quad drawn by the renderer's billboard pass: centre x,y,z and half width and height along the screen
@@ -103,6 +108,7 @@ interface Puff {
   life: number;
   flame: boolean; // flames stay put and glow; smoke rises
   dark: boolean; // born over a burning cell: a dense plume
+  steam: boolean; // white vapour from a quench: rises a cell a tick and thins out
 }
 
 // Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a]. Dark plumes start darker.
@@ -115,6 +121,12 @@ export function puffColour(age: number, life: number, dark = false): [number, nu
   }
   const grey = lerp(70, 150);
   return [grey, grey, grey, lerp(130, 15)];
+}
+
+// Steam is white and bright from the quench, then fades to nothing over its short life.
+export function steamColour(age: number, life: number): [number, number, number, number] {
+  const t = Math.min(1, age / life);
+  return [246, 248, 250, Math.round(200 * (1 - t))];
 }
 
 // Flame colour: white-yellow at birth, deep orange as it dies, fading out.
@@ -133,6 +145,7 @@ function hotChance(w: World, i: number): number {
 export class Smoke {
   readonly maxPuffs: number;
   private puffs: Puff[] = [];
+  private vapour: Puff[] = []; // steam, on its own budget so an eruption's smoke cannot starve a quench
   private rng = new Rng(0x5a0e);
 
   constructor(maxPuffs = 1500) {
@@ -140,7 +153,7 @@ export class Smoke {
   }
 
   get count(): number {
-    return this.puffs.length;
+    return this.puffs.length + this.vapour.length;
   }
 
   // Call once per sim tick.
@@ -149,9 +162,9 @@ export class Smoke {
     this.spawn(w);
   }
 
-  // One point per puff or flame: 12 bytes each, tagged so the renderer draws billboards. Smoke grows as it ages.
+  // One point per puff, flame or steam puff: 12 bytes each, tagged so the renderer draws billboards. Smoke grows as it ages.
   vertices(): Uint8Array {
-    const out = new Uint8Array(this.puffs.length * VERTEX_BYTES);
+    const out = new Uint8Array(this.count * VERTEX_BYTES);
     let o = 0;
     for (const p of this.puffs) {
       const t = Math.min(1, p.age / p.life);
@@ -163,28 +176,30 @@ export class Smoke {
       }
       o += VERTEX_BYTES;
     }
+    for (const p of this.vapour) {
+      const t = Math.min(1, p.age / p.life);
+      writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, steamColour(p.age, p.life), 0.22 + 0.3 * t);
+      o += VERTEX_BYTES;
+    }
     return out;
   }
 
   private advance(w: World): void {
-    let n = 0;
-    for (const p of this.puffs) {
-      p.age++;
-      if (p.age >= p.life) continue;
-      if (p.flame || this.rise(w, p)) this.puffs[n++] = p;
-    }
-    this.puffs.length = n;
+    advanceList(this.puffs, (p) => p.flame || this.rise(w, p));
+    advanceList(this.vapour, (p) => this.rise(w, p));
   }
 
   // Returns false when the puff has to die (blocked, or it left the world).
   private rise(w: World, p: Puff): boolean {
-    if (p.age % RISE_EVERY !== 0) return true;
+    if (p.age % (p.steam ? STEAM_RISE_EVERY : RISE_EVERY) !== 0) return true;
     const dx = this.rng.int(WIND_DRIFT_ONE_IN) === 0 ? 1 : 0;
     const dz = this.rng.int(3) - 1;
     const x = p.x + dx;
     const y = p.y + 1;
     const z = p.z + dz;
-    if (!w.inBounds(x, y, z) || w.cells[w.idx(x, y, z)] !== Mat.AIR) return false;
+    if (!w.inBounds(x, y, z)) return false;
+    const c = w.cells[w.idx(x, y, z)];
+    if (c !== Mat.AIR && c !== Mat.STEAM) return false;
     p.x = x;
     p.y = y;
     p.z = z;
@@ -194,8 +209,14 @@ export class Smoke {
   private spawn(w: World): void {
     const n = w.cells.length;
     const layer = w.w * w.d;
-    for (let s = 0; s < SAMPLES_PER_TICK && this.puffs.length < this.maxPuffs; s++) {
+    for (let s = 0; s < SAMPLES_PER_TICK; s++) {
       const i = this.rng.int(n);
+      if (w.cells[i] === Mat.STEAM) {
+        // A quench's steam cell vents white vapour from where it formed, whether or not air lies above.
+        if (this.vapour.length < MAX_STEAM && this.rng.float() < STEAM_SPAWN) this.vapour.push(this.puffAt(w, i, false, false));
+        continue;
+      }
+      if (this.puffs.length >= this.maxPuffs) continue;
       const chance = hotChance(w, i);
       if (chance === 0 || this.rng.float() >= chance) continue;
       const above = i + layer;
@@ -203,17 +224,41 @@ export class Smoke {
       // Lava breathes grey smoke; a burning cell gives a dark plume, or a short flame for a share of its spawns.
       const burning = w.cells[i] !== Mat.LAVA;
       const flame = burning && this.rng.float() < FLAME_SHARE;
-      this.puffs.push({
-        x: i % w.w,
-        y: Math.floor(i / layer) + 1,
-        z: Math.floor(i / w.w) % w.d,
-        age: 0,
-        life: flame ? FLAME_MIN + this.rng.int(FLAME_SPAN) : LIFE_MIN + this.rng.int(LIFE_SPAN),
-        flame,
-        dark: burning && !flame,
-      });
+      this.puffs.push(this.puffAt(w, i, flame, burning && !flame));
     }
   }
+
+  // A new puff in cell i. Flames and smoke start one cell above their cell; steam starts in its own cell.
+  private puffAt(w: World, i: number, flame: boolean, dark: boolean): Puff {
+    const layer = w.w * w.d;
+    const steam = w.cells[i] === Mat.STEAM;
+    const life = steam
+      ? STEAM_LIFE_MIN + this.rng.int(STEAM_LIFE_SPAN)
+      : flame
+        ? FLAME_MIN + this.rng.int(FLAME_SPAN)
+        : LIFE_MIN + this.rng.int(LIFE_SPAN);
+    return {
+      x: i % w.w,
+      y: Math.floor(i / layer) + (steam ? 0 : 1),
+      z: Math.floor(i / w.w) % w.d,
+      age: 0,
+      life,
+      flame,
+      dark,
+      steam,
+    };
+  }
+}
+
+// Ages each puff by a tick and keeps those that survive (keep returns false for the ones that die).
+function advanceList(list: Puff[], keep: (p: Puff) => boolean): void {
+  let n = 0;
+  for (const p of list) {
+    p.age++;
+    if (p.age >= p.life) continue;
+    if (keep(p)) list[n++] = p;
+  }
+  list.length = n;
 }
 
 // Cosmetic falling particles (rain streaks, ash flecks). They step by frame time, so they keep falling while the sim is

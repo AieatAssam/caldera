@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
-import { Fall, Smoke, pointInstances, puffColour } from '../src/render/particles';
+import { Fall, Smoke, pointInstances, puffColour, steamColour } from '../src/render/particles';
 import { VERTEX_BYTES } from '../src/render/mesh';
 import { BILLBOARD_BYTES } from '../src/render/particles';
 import { SMOKE_POINT } from '../src/render/geometry';
@@ -115,6 +115,51 @@ describe('Smoke', () => {
       expect(v[o + 7]).toBeLessThanOrEqual(130);
       expect(v[o + 7]).toBeGreaterThanOrEqual(15);
     }
+  });
+});
+
+// A quenched pool: one steam cell over lava's place, in a room of air, with rock below.
+function steamPool(): World {
+  const w = new World(16, 24, 16, 7);
+  for (let x = 0; x < w.w; x++)
+    for (let z = 0; z < w.d; z++) w.set(x, 0, z, Mat.ROCK);
+  for (let x = 4; x < 12; x++) for (let z = 4; z < 12; z++) w.set(x, 1, z, Mat.STEAM);
+  return w;
+}
+
+describe('steam', () => {
+  it('vents white puffs from steam cells, not from air above lava', () => {
+    const w = steamPool();
+    const s = new Smoke();
+    for (let t = 0; t < 40; t++) s.update(w);
+    expect(s.count).toBeGreaterThan(0);
+    const v = s.vertices();
+    for (let o = 0; o < v.length; o += VERTEX_BYTES) {
+      expect(v[o + 3]).toBe(SMOKE_POINT);
+      expect(v[o + 4]).toBeGreaterThan(230); // white, not grey smoke
+      expect(v[o + 5]).toBeGreaterThan(230);
+      expect(v[o + 6]).toBeGreaterThan(230);
+    }
+  });
+
+  it('has its own budget, so a full smoke list does not starve it', () => {
+    const w = steamPool();
+    const s = new Smoke(0);
+    for (let t = 0; t < 40; t++) s.update(w);
+    expect(s.count).toBeGreaterThan(0);
+  });
+
+  it('rises a cell a tick, faster than smoke, and fades to nothing', () => {
+    const w = new World(8, 24, 8, 3);
+    for (let x = 0; x < 8; x++) for (let z = 0; z < 8; z++) w.set(x, 0, z, Mat.ROCK);
+    w.set(4, 1, 4, Mat.STEAM);
+    const s = new Smoke();
+    s.update(w);
+    const first = maxTop(s.vertices());
+    s.update(w);
+    expect(maxTop(s.vertices())).toBeGreaterThan(first);
+    expect(steamColour(0, 20)[3]).toBeGreaterThan(steamColour(10, 20)[3]);
+    expect(steamColour(20, 20)[3]).toBe(0);
   });
 });
 

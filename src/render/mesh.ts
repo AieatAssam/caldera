@@ -2,7 +2,7 @@ import { Mat } from '../sim/materials';
 import { BLOCK_SHIFT, type World } from '../sim/world';
 import type { Building } from '../game/game';
 import { colourOf, COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
-import { CORNERS, Geometry } from './geometry';
+import { CORNERS, Geometry, SHADOW_TAG } from './geometry';
 import { emitHouse } from './houses';
 
 export { VERTEX_BYTES } from './geometry';
@@ -13,6 +13,12 @@ const DY = [0, 0, 1, -1, 0, 0];
 const DZ = [0, 0, 0, 0, 1, -1];
 const SIDES = [0, 1, 4, 5];
 const EMPTY = new Uint8Array(0);
+const ALL_CORNERS = 15; // Geometry.quad flags: every corner of the face
+// Tree blob shadows: an outer and an inner square, as inset from the column edge and alpha.
+const SHADOW_RINGS: readonly [number, number][] = [
+  [0.12, 90],
+  [0.3, 110],
+];
 const LIQUID_TOP = 0.85; // exposed liquid surfaces sit this far up their cell
 const AO_STEP = 0.1; // darkening of a surface corner per column standing higher there (the foot of a cut)
 const AO_MIN = 0.7;
@@ -376,21 +382,22 @@ class Mesher {
     const h0 = corner[c4];
     if (g === 0 && h0 === 0 && corner[c4 + 1] === 0 && corner[c4 + 2] === 0 && corner[c4 + 3] === 0) return;
     const m = this.centre[col];
-    // Ground that is lava is a glowing sheet: its surface and walls carry the emissive value.
+    // Ground that is lava is a glowing sheet: its surface and walls carry the emissive value. Mud is flagged (matte, creeping).
     const e = EMISSIVE[this.mat[col]];
+    const flags = this.mat[col] === Mat.MUD ? ALL_CORNERS : 0;
     if (h0 === m && corner[c4 + 1] === m && corner[c4 + 2] === m && corner[c4 + 3] === m) {
       for (let s = 0; s < 4; s++) this.fanVertex(col, x, z, FAN[s], s);
-      out.quadRgb(this.corners, 2, this.colours, 255, e);
+      out.quadRgb(this.corners, 2, this.colours, 255, e, flags);
     } else {
       this.fanVertex(col, x, z, CENTRE, 0);
       this.fanVertex(col, x, z, FAN[0], 1);
       this.fanVertex(col, x, z, FAN[1], 2);
       this.fanVertex(col, x, z, FAN[2], 3);
-      out.quadRgb(this.corners, 2, this.colours, 255, e);
+      out.quadRgb(this.corners, 2, this.colours, 255, e, flags);
       this.fanVertex(col, x, z, FAN[2], 1);
       this.fanVertex(col, x, z, FAN[3], 2);
       this.fanVertex(col, x, z, FAN[0], 3);
-      out.quadRgb(this.corners, 2, this.colours, 255, e);
+      out.quadRgb(this.corners, 2, this.colours, 255, e, flags);
     }
     const cut = this.cut;
     this.rgba[0] = cut[col * 3];
@@ -418,7 +425,7 @@ class Mesher {
         this.corners[v * 3 + 1] = h;
         this.corners[v * 3 + 2] = z + oz;
       }
-      if (open) out.quad(this.corners, f, this.rgba, e);
+      if (open) out.quad(this.corners, f, this.rgba, e, null, flags);
     }
   }
 
@@ -451,7 +458,58 @@ class Mesher {
       corners[v * 3 + 2] = z + oz;
     }
     const e = (m === Mat.WOOD || m === Mat.OIL || m === Mat.LEAF) && meta > 0 ? 160 : EMISSIVE[m];
-    out.quad(corners, f, rgba, e);
+    let flags = m === Mat.MUD ? ALL_CORNERS : 0;
+    if (m === Mat.WATER && f === 2 && liquidTop === LIQUID_TOP) flags = this.shoreMask(x, y, z);
+    out.quad(corners, f, rgba, e, null, flags);
+  }
+
+  // Corners of a water top that meet land: corner v is set when a face neighbour along its x or z side is land. Those
+  // corners carry the shoreline foam; the flag fades inland.
+  private shoreMask(x: number, y: number, z: number): number {
+    const k = CORNERS[2];
+    let mask = 0;
+    for (let v = 0; v < 4; v++) {
+      const ox = k[v * 3] ? 1 : -1;
+      const oz = k[v * 3 + 2] ? 1 : -1;
+      if (this.landAt(x + ox, y, z) || this.landAt(x, y, z + oz)) mask |= 1 << v;
+    }
+    return mask;
+  }
+
+  // Whether column (x, z) is land at the water level y: its natural ground reaches down to within one voxel of y and its
+  // first cell above the ground is not water (a neighbouring sea floor is water, not shore). Covers banks, walls and steps.
+  private landAt(x: number, y: number, z: number): boolean {
+    if (x < 0 || z < 0 || x >= this.W || z >= this.D) return false;
+    const col = x + z * this.W;
+    const g = this.ground[col];
+    return g > 0 && g < this.H && g >= y - 1 && this.cells[col + g * this.layer] !== Mat.WATER;
+  }
+
+  // Blob shadow under a tree: a dark translucent square on the ground under its trunk base, lifted off the surface and
+  // following the slope (bilinear corner heights). The trunk is the WOOD cell resting on the column's natural ground.
+  private trunkShadow(out: Geometry, x: number, z: number): void {
+    const col = x + z * this.W;
+    const n = this.ground[col];
+    if (n >= this.H) return;
+    const i = col + n * this.layer;
+    if (this.cells[i] !== Mat.WOOD || this.hidden[i] === 1) return;
+    const c = this.corner;
+    const c4 = col * 4;
+    const lift = 0.04;
+    for (const [inset, alpha] of SHADOW_RINGS) {
+      const lo = inset;
+      const hi = 1 - inset;
+      const pts = [lo, lo, hi, lo, hi, hi, lo, hi];
+      for (let v = 0; v < 4; v++) {
+        const u = pts[v * 2];
+        const w = pts[v * 2 + 1];
+        this.corners[v * 3] = x + u;
+        this.corners[v * 3 + 1] =
+          (1 - u) * (1 - w) * c[c4] + u * (1 - w) * c[c4 + 1] + (1 - u) * w * c[c4 + 2] + u * w * c[c4 + 3] + lift;
+        this.corners[v * 3 + 2] = z + w;
+      }
+      out.quad(this.corners, SHADOW_TAG, [0, 0, 0, alpha], 0, [0, 1, 0]);
+    }
   }
 
   region(rx: number, ry: number, rz: number): RegionMesh {
@@ -467,7 +525,10 @@ class Mesher {
     for (let z = z0; z < z1; z++)
       for (let x = x0; x < x1; x++) {
         const col = x + z * W;
-        if (surfaceLayer(ground[col]) === ry) this.surface(opaqueSink, x, z);
+        if (surfaceLayer(ground[col]) === ry) {
+          this.surface(opaqueSink, x, z);
+          this.trunkShadow(translucentSink, x, z);
+        }
         for (let y = Math.max(y0, ground[col]); y < y1; y++) {
           const i = col + y * layer;
           const m = cells[i];

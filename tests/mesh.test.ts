@@ -6,6 +6,7 @@ import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, GRASS } from '../src/render/palette
 import { VERTEX_BYTES, meshChunks, meshRegion, sceneOf, WorldMesher } from '../src/render/mesh';
 import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
+import { SHADOW_TAG } from '../src/render/geometry';
 
 const FACE_BYTES = 6 * VERTEX_BYTES;
 const NORMALS = [
@@ -534,5 +535,62 @@ describe('WorldMesher sees every write site', () => {
     m.update();
     expect(w.dirtyCount).toBe(0);
     expect(m.update()).toEqual([]);
+  });
+});
+
+// Every vertex of one layer of the world, opaque or translucent, from its region meshes.
+function layerVerts(w: World, translucent: boolean): V[] {
+  const out: V[] = [];
+  const scene = sceneOf(w);
+  for (let ry = 0; ry < Math.ceil(w.h / 16); ry++)
+    for (let rz = 0; rz < Math.ceil(w.d / 16); rz++)
+      for (let rx = 0; rx < Math.ceil(w.w / 16); rx++) {
+        const m = meshRegion(w, rx, ry, rz, scene);
+        out.push(...verts(translucent ? m.translucent : m.opaque));
+      }
+  return out;
+}
+
+describe('surface flags and tree shadows', () => {
+  it('flags only the water-top corners that meet land (the shore), not open sea', () => {
+    const w = new World(8, 8, 8, 1);
+    for (let x = 0; x < 8; x++) for (let z = 0; z < 8; z++) w.set(x, 0, z, Mat.ROCK);
+    for (let x = 0; x < 4; x++) for (let z = 0; z < 8; z++) {
+      w.set(x, 1, z, Mat.ROCK);
+      w.set(x, 2, z, Mat.ROCK);
+    }
+    for (let x = 4; x < 8; x++) for (let z = 0; z < 8; z++) w.set(x, 1, z, Mat.WATER);
+    const flagged = layerVerts(w, true).filter((v) => v.n & 128);
+    expect(flagged.length).toBeGreaterThan(0);
+    // The shore is the water column at x=4 against the land at x=3; corners sit at x=4 only.
+    for (const v of flagged) expect(v.x).toBe(4);
+  });
+
+  it('flags every corner of mud, and none of the rock beside it', () => {
+    const w = new World(8, 8, 8, 1);
+    for (let x = 0; x < 8; x++) for (let z = 0; z < 8; z++) w.set(x, 0, z, Mat.ROCK);
+    for (let x = 0; x < 4; x++) for (let z = 0; z < 8; z++) w.set(x, 1, z, Mat.MUD);
+    for (let x = 4; x < 8; x++) for (let z = 0; z < 8; z++) w.set(x, 1, z, Mat.ROCK);
+    const opaque = layerVerts(w, false);
+    const flagged = opaque.filter((v) => v.n & 128);
+    expect(flagged.length).toBeGreaterThan(0);
+    for (const v of flagged) expect(v.x).toBeLessThanOrEqual(4);
+  });
+
+  it('puts a blob shadow under a trunk resting on the ground', () => {
+    const w = new World(8, 8, 8, 1);
+    for (let x = 0; x < 8; x++) for (let z = 0; z < 8; z++) {
+      w.set(x, 0, z, Mat.ROCK);
+      w.set(x, 1, z, Mat.SOIL);
+    }
+    w.set(2, 2, 2, Mat.WOOD);
+    const shadows = layerVerts(w, true).filter((v) => (v.n & 63) === SHADOW_TAG);
+    expect(shadows.length).toBeGreaterThan(0);
+    for (const v of shadows) {
+      expect(v.x).toBeGreaterThanOrEqual(2);
+      expect(v.x).toBeLessThanOrEqual(3);
+      expect(v.z).toBeGreaterThanOrEqual(2);
+      expect(v.z).toBeLessThanOrEqual(3);
+    }
   });
 });

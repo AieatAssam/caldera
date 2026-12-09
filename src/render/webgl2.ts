@@ -18,11 +18,14 @@ out float vEmissive;
 out vec3 vNormal;
 out float vDerived;
 out float vWindow;
+out float vFlag;
 void main() {
   vec3 p = aPos + aAux.yzw;
-  // Window glass carries WINDOW_BIT (64) on the normal byte; the normal index is what is left.
-  vWindow = step(64.0, aNormal);
-  float n = aNormal - 64.0 * vWindow;
+  // SURFACE_BIT (128) flags foam and mud; WINDOW_BIT (64) marks window glass; the normal index is what is left.
+  vFlag = step(128.0, aNormal);
+  float raw = aNormal - 128.0 * vFlag;
+  vWindow = step(64.0, raw);
+  float n = raw - 64.0 * vWindow;
   vNormal = n == 0.0 ? vec3(1.0, 0.0, 0.0) : n == 1.0 ? vec3(-1.0, 0.0, 0.0)
     : n == 2.0 ? vec3(0.0, 1.0, 0.0) : n == 3.0 ? vec3(0.0, -1.0, 0.0)
     : n == 4.0 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
@@ -45,10 +48,12 @@ in float vEmissive;
 in vec3 vNormal;
 in float vDerived;
 in float vWindow;
+in float vFlag;
 uniform float uTime;
 uniform float uNight;
 uniform float uRain;
 uniform float uWindowsLit;
+uniform float uFog;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
 const vec3 SUN = vec3(0.4183, 0.7170, 0.5577); // unit length: (0.42, 0.72, 0.56) normalised
@@ -75,6 +80,13 @@ void main() {
   }
   bool lava = !window && vEmissive > 0.5 && vColor.a > 0.99 && vColor.r > 0.9 && vColor.b < 0.25;
   bool water = !window && vColor.a > 0.5 && vColor.a < 0.65 && vColor.b > vColor.r * 1.8;
+  bool mud = !window && vFlag > 0.5 && vColor.a > 0.99;
+  if (mud) {
+    // Mud: matte and brown, with a slow low-contrast creep. No ripples or glints.
+    vec2 q = vPos.xz;
+    float creep = 0.6 * vnoise(q * 1.3 + vec2(uTime * 0.02, uTime * 0.015)) + 0.4 * vnoise(q * 3.1 - vec2(uTime * 0.03, 0.0));
+    base *= 0.9 + 0.2 * creep;
+  }
   vec3 glowing = base * flicker * (1.0 + 0.3 * uNight);
   if (lava) {
     // Hot core and cooling crust: slow crust blobs, streaks of heat drifting across the surface, and a bright front on
@@ -90,6 +102,7 @@ void main() {
   }
   vec3 lit = base * light * tint;
   vec3 col = mix(lit, glowing, emissive);
+  float alpha = vColor.a;
   if (water) {
     // Ripples bend the top face; the sun glints off them.
     vec2 q = vPos.xz;
@@ -98,8 +111,22 @@ void main() {
     float glint = pow(max(dot(wn, normalize(SUN + vec3(0.0, 1.0, 0.0))), 0.0), 60.0);
     col *= 0.97 + 0.03 * rip.x;
     col += vec3(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - uNight * 0.6);
+    // Shoreline foam: a white band where the water meets land (vFlag is 1 at the shore and falls inland), broken up by
+    // noise that moves with the water and lapped by a slow wave.
+    float edge = vFlag + 0.25 * (vnoise(q * 2.2 + vec2(uTime * 0.5, uTime * 0.3)) - 0.5) + 0.12 * sin(uTime * 2.0 + q.x * 3.0 + q.y * 2.0);
+    float foam = smoothstep(0.55, 0.7, edge) * (1.0 - uNight * 0.5);
+    col = mix(col, vec3(0.94, 0.97, 1.0), foam * 0.9);
+    alpha = mix(alpha, 0.96, foam);
   }
-  fragColor = vec4(col, vColor.a);
+  // Haze: far and low surfaces lean toward the horizon colour, warmer and thicker in an eruption, cooler at night. Depth
+  // is the window's depth buffer value (the orthographic camera makes it linear in distance); lava and fx-off draw clear.
+  float erupt = uWindowsLit * (1.0 - uNight);
+  float far = smoothstep(0.33, 0.46, gl_FragCoord.z);
+  float low = 1.0 - smoothstep(0.0, 6.0, vPos.y);
+  float haze = clamp((0.38 * far + 0.12 * low) * (1.0 + 0.3 * erupt), 0.0, 0.5) * uFog * (1.0 - emissive);
+  vec3 hazeCol = mix(mix(vec3(0.36, 0.41, 0.46), vec3(0.45, 0.27, 0.17), erupt), vec3(0.08, 0.1, 0.16), uNight);
+  col = mix(col, hazeCol, haze);
+  fragColor = vec4(col, alpha);
   fxMask = vec4(emissive, step(0.001, vEmissive), 0.0, 1.0);
 }`;
 
@@ -175,6 +202,7 @@ out float vEmissive;
 out vec3 vNormal;
 out float vDerived;
 out float vWindow;
+out float vFlag;
 const vec2 CORNER[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
 void main() {
   vec2 c = CORNER[gl_VertexID];
@@ -185,6 +213,7 @@ void main() {
   vNormal = vec3(0.0, 1.0, 0.0);
   vDerived = 0.0;
   vWindow = 0.0;
+  vFlag = 0.0;
   gl_Position = uViewProj * vec4(p, 1.0);
 }`;
 
@@ -302,6 +331,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
   const uNight = gl.getUniformLocation(program, 'uNight');
   const uRain = gl.getUniformLocation(program, 'uRain');
   const uWindowsLit = gl.getUniformLocation(program, 'uWindowsLit');
+  const uFog = gl.getUniformLocation(program, 'uFog');
   const aPos = gl.getAttribLocation(program, 'aPos');
   const aNormal = gl.getAttribLocation(program, 'aNormal');
   const aColor = gl.getAttribLocation(program, 'aColor');
@@ -315,6 +345,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
   const bNight = gl.getUniformLocation(billProgram, 'uNight');
   const bRain = gl.getUniformLocation(billProgram, 'uRain');
   const bWindowsLit = gl.getUniformLocation(billProgram, 'uWindowsLit');
+  const bFog = gl.getUniformLocation(billProgram, 'uFog');
   const bCenter = gl.getAttribLocation(billProgram, 'aCenter');
   const bHalf = gl.getAttribLocation(billProgram, 'aHalf');
   const bColor = gl.getAttribLocation(billProgram, 'aColor');
@@ -495,6 +526,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
       gl.uniform1f(uNight, lighting.night ? 1 : 0);
       gl.uniform1f(uRain, lighting.rain ? 1 : 0);
       gl.uniform1f(uWindowsLit, lighting.windowsLit ? 1 : 0);
+      gl.uniform1f(uFog, lighting.fx ? 1 : 0);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
@@ -517,6 +549,7 @@ function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
       gl.uniform1f(bNight, lighting.night ? 1 : 0);
       gl.uniform1f(bRain, lighting.rain ? 1 : 0);
       gl.uniform1f(bWindowsLit, lighting.windowsLit ? 1 : 0);
+      gl.uniform1f(bFog, lighting.fx ? 1 : 0);
       drawInstances(billboards);
       gl.depthMask(true);
       gl.disable(gl.BLEND);

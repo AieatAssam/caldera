@@ -2,11 +2,39 @@ import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import './debug';
 import { generateLevel } from '../src/game/procgen';
+import { Game } from '../src/game/game';
+import { Mat } from '../src/sim/materials';
+import { sceneOf } from '../src/render/mesh';
 
 // Visual fidelity (REVIEW section 3): screenshots of seed 1 and of seed-1 variants picked by hazard or modifier name (never a fixed index), with
 // pixel checks that each effect is on screen. The screenshots are written to e2e/screenshots/f1-*.png for a manual look.
+// Steam is not pixel-checked: no default level in seeds 1-40 forms a steam cell within 600 eruption ticks (measured by a
+// sim scan), so there is no reliable capture moment. Steam is covered by tests/particles.test.ts instead.
 const SHOT = 'e2e/screenshots';
 const vent = generateLevel(1).vents[0];
+
+// A water-top cell with land beside it at the same level (the shoreline foam's place), found from the mesher's own
+// ground heights so the shot follows the level. Never seen on a level without a coast.
+function shoreCell(seed: number): { x: number; y: number; z: number } {
+  const g = new Game(generateLevel(seed));
+  const w = g.world;
+  const s = sceneOf(w, g.buildings);
+  const layer = w.w * w.d;
+  for (let z = 0; z < w.d; z++)
+    for (let x = 0; x < w.w; x++)
+      for (let y = 1; y < w.h - 1; y++) {
+        const i = x + z * w.w + y * layer;
+        if (w.cells[i] !== Mat.WATER || w.cells[i + layer] !== Mat.AIR) continue;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx;
+          const nz = z + dz;
+          if (nx < 0 || nz < 0 || nx >= w.w || nz >= w.d) continue;
+          const gg = s.ground[nx + nz * w.w];
+          if (gg > 0 && gg >= y - 1 && w.cells[nx + nz * w.w + gg * layer] !== Mat.WATER) return { x, y, z };
+        }
+      }
+  throw new Error(`no shoreline on seed ${seed}`);
+}
 
 async function ready(page: Page, minFrames = 30): Promise<void> {
   await page.waitForFunction((n: number) => window.__caldera !== undefined && window.__caldera.frames > n, minFrames, { timeout: 120_000 });
@@ -49,6 +77,65 @@ function countClasses(page: Page, path: string, box: [number, number, number, nu
     },
     { src, box, classes: CLASSES },
   ) as Promise<Record<ClassName, number>>;
+}
+
+// Shoreline foam: near-white, slightly cool pixels with water within a few pixels, counted in the playing area (the HUD
+// text and panels are outside the box).
+function countShore(page: Page, path: string): Promise<number> {
+  const src = `data:image/png;base64,${readFileSync(path).toString('base64')}`;
+  return page.evaluate(async (src: string) => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('no 2d context');
+    ctx.drawImage(img, 0, 0);
+    const W = img.width;
+    const px = ctx.getImageData(0, 0, W, img.height).data;
+    const foam = (i: number): boolean => px[i] >= 200 && px[i + 1] >= 215 && px[i + 2] >= 225 && px[i + 2] - px[i] < 40;
+    const water = (i: number): boolean => px[i + 2] > px[i] + 40 && px[i + 2] > px[i + 1];
+    let n = 0;
+    for (let y = 120; y < 640; y++)
+      for (let x = 200; x < 1000; x++) {
+        const i = (y * W + x) * 4;
+        if (!foam(i)) continue;
+        let near = false;
+        for (let dy = -4; dy <= 4 && !near; dy++) for (let dx = -4; dx <= 4 && !near; dx++) if (water(((y + dy) * W + x + dx) * 4)) near = true;
+        if (near) n++;
+      }
+    return n;
+  }, src);
+}
+
+// Mean distance from a box's pixels to the haze colour (the day value in webgl2.ts / webgpu.ts, 0.36 0.41 0.46).
+const HAZE = [92, 105, 117];
+function hazeDistance(page: Page, path: string): Promise<number> {
+  const src = `data:image/png;base64,${readFileSync(path).toString('base64')}`;
+  return page.evaluate(
+    async ({ src, haze }: { src: string; haze: number[] }) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no 2d context');
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(1050, 150, 200, 110).data;
+      let sum = 0;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += Math.hypot(d[i] - haze[0], d[i + 1] - haze[1], d[i + 2] - haze[2]);
+        n++;
+      }
+      return sum / n;
+    },
+    { src, haze: HAZE },
+  );
 }
 
 test.describe('visual fidelity', () => {
@@ -123,5 +210,32 @@ test.describe('visual fidelity', () => {
     expect(nightCounts.glint, 'glints on the night sea').toBeGreaterThanOrEqual(500);
     // Night: the sky and sea are dark; most of the frame is under the night tint.
     expect(nightCounts.dark, 'night frame is dark').toBeGreaterThanOrEqual(60000);
+  });
+  test('shoreline foam, haze with effects on, and the same frame with effects off', async ({ page }) => {
+    test.setTimeout(900_000);
+    const shore = shoreCell(1);
+    await page.goto(`/?renderer=webgl2&seed=1&phase=survey&zoom=24&look=${shore.x},${shore.y},${shore.z}`);
+    await ready(page);
+    const shoreShot = `${SHOT}/f2-shore.png`;
+    writeFileSync(shoreShot, await page.screenshot());
+
+    await page.goto('/?renderer=webgl2&seed=1&phase=survey');
+    await ready(page);
+    const survey = `${SHOT}/f2-survey.png`;
+    writeFileSync(survey, await page.screenshot());
+    await page.goto('/?renderer=webgl2&seed=1&phase=survey&fx=0');
+    await ready(page);
+    const plain = `${SHOT}/f2-survey-nofx.png`;
+    writeFileSync(plain, await page.screenshot());
+
+    const foam = await countShore(page, shoreShot);
+    console.log('F2 shore foam', foam);
+    // A broken white band along the coast: thousands of foam pixels beside water in the zoomed shot.
+    expect(foam, 'shoreline foam').toBeGreaterThanOrEqual(1500);
+    // Haze: the far sea sits closer to the haze colour with effects on than off.
+    const on = await hazeDistance(page, survey);
+    const off = await hazeDistance(page, plain);
+    console.log('F2 haze distance on/off', on.toFixed(1), off.toFixed(1));
+    expect(on, 'far pixels closer to the haze colour with fx on').toBeLessThan(off - 10);
   });
 });

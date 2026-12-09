@@ -6,6 +6,9 @@
 export const VERTEX_BYTES = 12;
 export const DERIVED_NORMAL = 6;
 export const WINDOW_BIT = 64;
+// Surface flag on the normal byte, per vertex: foam on water tops that meet land, matte creeping mud. The shaders read it
+// as a 0..1 value that interpolates across the face (see webgl2.ts and webgpu.ts).
+export const SURFACE_BIT = 128;
 
 // Face order +x,-x,+y,-y,+z,-z. Each face is four corners (x,y,z offsets 0/1) counter-clockwise seen from outside.
 export const CORNERS: readonly number[][] = [
@@ -38,12 +41,14 @@ export class Geometry {
 
   // c holds four corners (x,y,z each) counter-clockwise seen from outside.
   // With outward given the winding is flipped when it faces inward, so callers need not order corners exactly.
+  // flags: bit k set puts SURFACE_BIT on corner k's vertices, so the flag interpolates across the face.
   quad(
     c: ArrayLike<number>,
     normal: number,
     rgba: readonly number[],
     emissive: number,
     outward: readonly number[] | null = null,
+    flags = 0,
   ): void {
     let order = TRI;
     if (outward) {
@@ -61,19 +66,21 @@ export class Geometry {
     let o = this.n;
     for (let j = 0; j < 6; j++) {
       const k = order[j] * 3;
-      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal | (this.window ? WINDOW_BIT : 0), rgba[0], rgba[1], rgba[2], rgba[3], emissive);
+      const bits = normal | (this.window ? WINDOW_BIT : 0) | (((flags >> order[j]) & 1) * SURFACE_BIT);
+      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], bits, rgba[0], rgba[1], rgba[2], rgba[3], emissive);
     }
     this.n = o;
   }
 
   // Like quad, with a colour per corner: rgb holds r,g,b for each of the four corners of c, alpha is shared.
-  quadRgb(c: ArrayLike<number>, normal: number, rgb: ArrayLike<number>, alpha: number, emissive: number): void {
+  quadRgb(c: ArrayLike<number>, normal: number, rgb: ArrayLike<number>, alpha: number, emissive: number, flags = 0): void {
     this.reserve();
     const out = this.out;
     let o = this.n;
     for (let j = 0; j < 6; j++) {
       const k = TRI[j] * 3;
-      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal, rgb[k], rgb[k + 1], rgb[k + 2], alpha, emissive);
+      const bits = normal | (((flags >> TRI[j]) & 1) * SURFACE_BIT);
+      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], bits, rgb[k], rgb[k + 1], rgb[k + 2], alpha, emissive);
     }
     this.n = o;
   }
