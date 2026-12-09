@@ -6,9 +6,9 @@ import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
 
 const SHOT_DIR = 'e2e/screenshots';
-// Floor for the share of rock-grey pixels in the end frame, with the end panel hidden. Measured on seed 1 at 1280x720:
-// 15937 of 921600 pixels (1.7 %). The panel itself covers the volcano, so it is hidden for this count only.
-const ROCK_FRACTION_MIN = 0.01;
+// Floor for the share of rock-grey pixels in the end frame, panel showing. Measured at 0.055 on seed 1 at 1280x720;
+// the floor sits at about half of that.
+const ROCK_FRACTION_MIN = 0.025;
 
 interface Column {
   x: number;
@@ -192,6 +192,24 @@ test('plays a level from survey to eruption', async ({ page }) => {
   await hire.click();
   await expect.poll(async () => (await read(page)).machines).toBe(1);
   expect((await read(page)).spent).toBe(spentBefore + price);
+  // The machine stands in view at spawn, not under a HUD panel.
+  const machineSpots = await page.evaluate(() =>
+    window.__caldera.machineCells().map((c) => window.__caldera.screenOf(c.x, c.z)),
+  );
+  const panels = await page.evaluate(() =>
+    [...document.querySelectorAll('#ui .top, #ui .left, #ui .orders, #ui .phase-bar, #ui .hint')]
+      .map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })),
+  );
+  expect(machineSpots).toHaveLength(1);
+  for (const [sx, sy] of machineSpots) {
+    expect(sx).toBeGreaterThan(0);
+    expect(sx).toBeLessThan(1280);
+    expect(sy).toBeGreaterThan(0);
+    expect(sy).toBeLessThan(720);
+    for (const r of panels) expect(sx > r.left && sx < r.right && sy > r.top && sy < r.bottom).toBe(false);
+  }
   // Seed 1 is generated with budget 0 (unlimited), so the readout is exactly UNLIMITED.
   expect(await page.evaluate(() => window.__caldera.budget)).toBe(0);
   await expect(page.locator('#budget')).toHaveText('UNLIMITED');
@@ -264,11 +282,8 @@ test('a full eruption reaches the end screen', async ({ page }) => {
 
   mkdirSync(dirname(`${SHOT_DIR}/m3-end.png`), { recursive: true });
   await page.screenshot({ path: `${SHOT_DIR}/m3-end.png` });
-  await page.locator('.end').evaluate((el) => {
-    el.style.visibility = 'hidden';
-  });
-  await page.screenshot({ path: `${SHOT_DIR}/m3-end-island.png` });
-  const rock = await rockPixels(page, `${SHOT_DIR}/m3-end-island.png`);
+  // The end panel is docked right, so the island is counted in the frame with the panel showing.
+  const rock = await rockPixels(page, `${SHOT_DIR}/m3-end.png`);
   expect(rock / (1280 * 720)).toBeGreaterThanOrEqual(ROCK_FRACTION_MIN);
   expect(errors).toEqual([]);
 });

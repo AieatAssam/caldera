@@ -339,6 +339,7 @@ export class Hud {
     const { phase } = this.game;
     el(this.root, '#hint').hidden = phase !== 'survey' || this.liveOrders().length > 0;
     el(this.root, '#end').hidden = phase !== 'over';
+    el(this.root, '.orders').hidden = phase === 'over';
   }
 
   private bind(): void {
@@ -651,6 +652,7 @@ export class Hud {
   showEnd(result: Settlement): void {
     const { game, root } = this;
     const end = el(root, '#end');
+    end.hidden = false; // the camera refits to the free area, which must already count this panel
     const score = scoreOf(game);
     const practice = result.mode === 'practice';
     const tutorial = result.mode === 'tutorial';

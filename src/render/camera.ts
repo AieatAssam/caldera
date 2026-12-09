@@ -1,12 +1,16 @@
 // Orthographic true-isometric camera. Pure math, no DOM.
 
 const PITCH = Math.atan(1 / Math.SQRT2);
-// Eye distance from target. The 64x40x64 world sits within ~50 units of any target, so [1, 200] covers it from every quarter.
-const EYE_DISTANCE = 100;
+// Eye distance from target. The 128x56x128 world reaches ~100 units from a target at its centre, so the depth range
+// covers it from every quarter with the target panned to the edge.
+const EYE_DISTANCE = 200;
 const NEAR = 1;
-const FAR = 200;
-const MIN_ZOOM = 8;
-const MAX_ZOOM = 200;
+const FAR = 600;
+// Closest view: at 720 px a person (1.54 units tall, see people.ts) is about 45 px, and the sea and HUD stay readable.
+export const MIN_ZOOM = 20;
+// The farthest view is the island fit with this much margin, so the wheel cannot zoom out to a small island.
+const FARTHEST_MARGIN = 1.15;
+const DEFAULT_MAX_ZOOM = 200;
 
 export type Vec3 = [number, number, number];
 type Mat4 = number[]; // column-major
@@ -55,8 +59,9 @@ interface Axes {
 }
 
 export class Camera {
-  target: [number, number, number] = [32, 12, 32];
-  zoom = 96; // world units visible vertically; 96 frames the 64x40x64 island with margin
+  target: [number, number, number] = [64, 12, 64];
+  zoom = 96; // world units visible vertically; a smaller number is closer
+  maxZoom = DEFAULT_MAX_ZOOM; // set by fitPoints to the island fit with a margin
   quarter = 0; // yaw = 45deg + quarter * 90deg
   spin = 0; // extra yaw in radians on top of the quarter, for the slow title-screen turn
   // NDC shift of the whole projection: puts the target off the view centre, so the island can sit in a free area.
@@ -135,10 +140,9 @@ export class Camera {
     const dB = (minB + maxB) / 2 - dot(u, c);
     this.target = [0, 1, 2].map((k) => c[k] + dA * s[k] + dB * u[k]) as Vec3;
     // NDC half-extent is half-extent / (zoom / 2), x further divided by aspect.
-    this.zoom = Math.min(
-      MAX_ZOOM,
-      Math.max(MIN_ZOOM, Math.max((2 * (maxA - minA)) / (aspect * span[0]), (2 * (maxB - minB)) / span[1])),
-    );
+    const fit = Math.max((2 * (maxA - minA)) / (aspect * span[0]), (2 * (maxB - minB)) / span[1]);
+    this.maxZoom = Math.max(MIN_ZOOM, fit * FARTHEST_MARGIN);
+    this.zoom = Math.min(this.maxZoom, Math.max(MIN_ZOOM, fit));
     this.offset = [centre[0], centre[1]];
   }
 
@@ -158,8 +162,15 @@ export class Camera {
     this.quarter = (((this.quarter + dir) % 4) + 4) % 4;
   }
 
-  zoomBy(factor: number): void {
-    this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.zoom * factor));
+  // Zooms by factor (below 1 is closer) keeping the world point under NDC (ndcX, ndcY) where it is on screen.
+  zoomAt(factor: number, ndcX: number, ndcY: number): void {
+    const zoom = Math.min(this.maxZoom, Math.max(MIN_ZOOM, this.zoom * factor));
+    const shift = (this.zoom - zoom) / 2; // change in the half-height, which moves the target in the screen plane
+    const { s, u } = this.axes();
+    const x = (ndcX - this.offset[0]) * this.aspect;
+    const y = ndcY - this.offset[1];
+    this.target = [0, 1, 2].map((k) => this.target[k] + shift * (s[k] * x + u[k] * y)) as Vec3;
+    this.zoom = zoom;
   }
 }
 

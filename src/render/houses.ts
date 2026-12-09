@@ -13,7 +13,6 @@ const DOOR = rgba(96, 60, 34);
 const FRAME = rgba(60, 44, 32);
 const GLASS = rgba(255, 206, 120);
 const BRICK = rgba(140, 64, 46);
-const GLOW = 110; // window glass emissive, 0..255
 
 // A standing house over a building footprint: plastered walls on a dark plinth with timber posts and beams, a gabled
 // roof with eaves in a colour chosen by index, a chimney, a door and two windows a side. Barns (12+ columns) are
@@ -36,8 +35,8 @@ export function emitHouse(g: Geometry, b: Building, index: number): void {
 
   // Along-ridge coordinate a, height h, across coordinate c, mapped to world x,y,z.
   const at = (a: number, h: number, c: number): [number, number, number] => (alongX ? [a, h, c] : [c, h, a]);
-  const solid = (alo: number, ahi: number, hlo: number, hhi: number, clo: number, chi: number, col: Rgba, glow = 0): void => {
-    box(g, at(alo, hlo, clo), at(ahi, hhi, chi), IDENTITY, col, glow);
+  const solid = (alo: number, ahi: number, hlo: number, hhi: number, clo: number, chi: number, col: Rgba): void => {
+    box(g, at(alo, hlo, clo), at(ahi, hhi, chi), IDENTITY, col);
   };
 
   solid(a0, a1, y0, wallTop, c0, c1, wall);
@@ -61,7 +60,9 @@ export function emitHouse(g: Geometry, b: Building, index: number): void {
       const [flo, fhi] = s > 0 ? [face, out] : [out, face];
       const [glo, ghi] = s > 0 ? [out, out + 0.02] : [out - 0.02, out];
       solid(p - 0.22, p + 0.22, y0 + 0.9, y0 + 1.5, flo, fhi, FRAME);
-      solid(p - 0.16, p + 0.16, y0 + 0.96, y0 + 1.44, glo, ghi, GLASS, GLOW);
+      g.window = true;
+      solid(p - 0.16, p + 0.16, y0 + 0.96, y0 + 1.44, glo, ghi, GLASS);
+      g.window = false;
     }
   }
   solid(a1 - 0.9, a1 - 0.5, ridgeY - 0.4, ridgeY + 0.7, cm - 0.25, cm + 0.25, BRICK);

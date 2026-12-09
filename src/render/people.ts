@@ -13,7 +13,10 @@ const SHIRTS: readonly Rgba[] = [
 const SKIN: Rgba = [224, 172, 130, 255];
 const TROUSERS: Rgba = [84, 92, 116, 255];
 const TOOL: Rgba = [150, 150, 160, 255];
+const SHADOW: Rgba = [24, 24, 24, 255];
+const EVACUATING: Rgba = [60, 220, 230, 255]; // the cyan accent of the evacuation order
 const SCALE = 1.6; // figures are a little larger than life so they read at the default zoom
+export const FIGURE_HEIGHT = 0.96 * SCALE; // top of the head, world units above the ground
 const LEG_LEN = 0.36;
 const HIP_X = 0.1;
 const TORSO_TOP = 0.7;
@@ -127,11 +130,13 @@ function poseOf(v: Villager, st: Walker, moving: boolean, t: number): Pose {
   return { swingL: 0, swingR: 0, armL: 0, armR: 0, loadFront: false };
 }
 
-// Emits one villager as eight boxes, always the same count so the vertex count is fixed: two legs, torso, head, two
-// arms, a shovel blade (zero-sized unless digging) and the carried load (zero-sized unless carrying).
+// Emits one villager as a ground shadow and ten boxes, always the same count so the vertex count is fixed: two legs,
+// torso, head, two arms, a shovel blade (zero-sized unless digging), the carried load (zero-sized unless carrying) and
+// a cyan marker over the head (zero-sized unless evacuating).
 function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number): void {
   const p = advance(st, v, g, t);
   const dt = Math.min(0.1, t - st.lastT);
+  const bob = 0.04 * Math.sin(t * 4); // the marker bobs over the head
   st.lastT = t;
   const moving = v.alive && v.path !== null;
   if (!v.alive && st.deadSince < 0) st.deadSince = t;
@@ -156,6 +161,8 @@ function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number):
   const armL = compose(body, hinge([-SHOULDER_X, SHOULDER_Y, 0], pose.armL));
   const armR = compose(body, hinge([SHOULDER_X, SHOULDER_Y, 0], pose.armR));
   const digging = v.alive && v.task >= 0 && v.carrying === 0 && !moving;
+  // A dark slab under the feet keeps the figure readable on any ground colour and marks where it stands.
+  box(geo, [p.x - 0.24, p.y + 0.005, p.z - 0.24], [p.x + 0.24, p.y + 0.025, p.z + 0.24], IDENTITY, SHADOW);
 
   box(geo, [-HIP_X - 0.07, 0, -0.07], [-HIP_X + 0.07, LEG_LEN, 0.07], legL, paint(TROUSERS));
   box(geo, [HIP_X - 0.07, 0, -0.07], [HIP_X + 0.07, LEG_LEN, 0.07], legR, paint(TROUSERS));
@@ -188,6 +195,16 @@ function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number):
           [0, 0, 0],
         ];
   box(geo, load[0], load[1], body, paint(v.carrying > 0 ? COLOR[v.carrying] : TOOL));
+  const marker: [number[], number[]] = v.alive && v.evacuating
+    ? [
+        [p.x - 0.09, p.y + FIGURE_HEIGHT + 0.3 + bob, p.z - 0.09],
+        [p.x + 0.09, p.y + FIGURE_HEIGHT + 0.48 + bob, p.z + 0.09],
+      ]
+    : [
+        [0, 0, 0],
+        [0, 0, 0],
+      ];
+  box(geo, marker[0], marker[1], IDENTITY, EVACUATING, 255);
 }
 
 // Vertex bytes for every villager that has not evacuated, alive or dead. timeSec is the render clock in seconds and

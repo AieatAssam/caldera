@@ -16,7 +16,7 @@ import {
   elevationCubes,
   flowCubes,
   ghostCubes,
-  machineCubes,
+  machineBytes,
   pickColumn,
   pipeCubes,
   previewCubes,
@@ -39,8 +39,8 @@ const TICK_MS = 1000 / 30;
 const MAX_STEPS_PER_FRAME = 8;
 // The island fills this share of the free area (the viewport minus HUD panels): a 6 % margin each side.
 const FIT_SPAN = 0.88;
-// World units visible vertically in the opening close view (a villager is about 2.2 units tall).
-const FOCUS_ZOOM = 44;
+// World units visible vertically in the opening close view: at 720 px a villager (1.54 units tall) is about 41 px.
+const FOCUS_ZOOM = 22;
 const NO_BYTES: Uint8Array = new Uint8Array(0);
 // Title-screen turn: one full revolution in about 100 s.
 const ATTRACT_RAD_PER_MS = (2 * Math.PI) / 100_000;
@@ -77,6 +77,7 @@ interface CalderaDebug {
   readonly village: { readonly x: number; readonly z: number };
   readonly zoom: number; // visible height in world units; a smaller number is closer
   readonly vents: readonly Point[];
+  readonly machineCells: () => Point[]; // columns of the living machines
   // The four land columns furthest in -x, +x, -z, +z: the extremes of the framed island.
   landExtremes(): Point[];
   screenOf(x: number, z: number): [number, number]; // CSS pixels, top face centre of the column
@@ -155,7 +156,6 @@ async function main(): Promise<void> {
   if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error('caldera: missing #game canvas element in index.html');
   const canvas = canvasEl;
   const renderer = await createRenderer(canvas, prefer);
-  renderer.setEffects(fx);
   const mesher = new WorldMesher(world, game.buildings);
   const smoke = new Smoke();
   const camera = new Camera();
@@ -189,14 +189,10 @@ async function main(): Promise<void> {
   const mode =
     run?.kind === 'daily' ? 'DAILY' : run?.kind === 'campaign' ? `LEVEL ${run.index + 1}` : run?.kind === 'tutorial' ? 'TUTORIAL' : 'PRACTICE';
   const hud = new Hud(uiRoot, { game, tools, session, caps, forecast, mode });
-  // The tutorial's coach panel and the night glow are added after the HUD, which rebuilds the root's markup.
+  // The tutorial's coach panel is added after the HUD, which rebuilds the root's markup.
   const coach =
-    run?.kind === 'tutorial'
-      ? new Coach(appendElement(uiRoot, 'coach'), game, () => location.assign(location.pathname))
-      : null;
+    run?.kind === 'tutorial' ? new Coach(appendElement(uiRoot, 'coach'), game, () => location.assign(location.pathname)) : null;
   const night = level.modifiers?.includes('night') ?? false;
-  const glows = night ? [appendElement(uiRoot, 'night-glow', true), appendElement(uiRoot, 'night-glow', true)] : [];
-  canvas.classList.toggle('night', night);
   const screenRoot = document.getElementById('screen');
   if (!(screenRoot instanceof HTMLElement)) throw new Error('caldera: missing #screen element in index.html');
   screenRoot.hidden = playing;
@@ -308,6 +304,7 @@ async function main(): Promise<void> {
       return camera.zoom;
     },
     vents: level.vents.map((v) => ({ x: v.x, z: v.z })),
+    machineCells: () => game.fleet.machines.filter((m) => m.alive).map((m) => ({ x: m.x, z: m.z })),
     landExtremes: () => landExtremes(game),
     screenOf,
     topAt: (x, z) => terrain.top[x + z * W],
@@ -375,7 +372,9 @@ async function main(): Promise<void> {
     'wheel',
     (e) => {
       e.preventDefault();
-      if (playing) camera.zoomBy(Math.exp(e.deltaY * 0.001));
+      if (!playing) return;
+      const [nx, ny] = clientToNdc(e.clientX, e.clientY);
+      camera.zoomAt(Math.exp(e.deltaY * 0.001), nx, ny);
     },
     { passive: false },
   );
@@ -412,17 +411,15 @@ async function main(): Promise<void> {
     if (run && !settled && game.phase === 'over') {
       settled = true;
       hud.showEnd(settle(run, game, level, store));
+      fitCamera();
     }
 
     for (const r of mesher.update()) renderer.uploadRegion(r, mesher.meshes[r]);
     tools.sync();
     coach?.update();
-    if (glows.length > 0) {
-      placeGlow(glows[0], screenOf(level.vents[0].x, level.vents[0].z));
-      placeGlow(glows[1], screenOf(village.x, village.z));
-    }
-    const opaque: Cube[] = [...beaconCubes(level, terrain), ...machineCubes(game), ...pipeCubes(game)];
-    renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque), villagerBytes(game, now / 1000)]));
+    renderer.setLighting({ fx, night, windowsLit: night || game.phase === 'eruption' });
+    const opaque: Cube[] = [...beaconCubes(level, terrain), ...pipeCubes(game)];
+    renderer.uploadChunks(concatBytes([meshChunks(world), cubeBytes(opaque), machineBytes(game), villagerBytes(game, now / 1000)]));
 
     const translucent: Cube[] = [...ghostCubes(game, now / 1000), ...roadCubes(game)];
     const kind = tools.previewKind();
@@ -445,19 +442,12 @@ async function main(): Promise<void> {
 // The tutorial plays the first validated level.
 const TUTORIAL_LEVEL = 0;
 
-// An element appended to the HUD root, after the markup the HUD built (first: before it).
-function appendElement(root: HTMLElement, className: string, first = false): HTMLElement {
+// An element appended to the HUD root, after the markup the HUD built.
+function appendElement(root: HTMLElement, className: string): HTMLElement {
   const el = document.createElement('div');
   el.className = className;
-  if (first) root.prepend(el);
-  else root.append(el);
+  root.append(el);
   return el;
-}
-
-// Centres a night glow on a screen point (CSS pixels).
-function placeGlow(el: HTMLElement, [x, y]: [number, number]): void {
-  el.style.left = `${x}px`;
-  el.style.top = `${y}px`;
 }
 
 // The solver's wall plan for a campaign level, applied by ?autoplan=1 (a test and demo hook, not a player feature).
@@ -481,10 +471,12 @@ function freeArea(): { left: number; top: number; right: number; bottom: number 
   if (left) area.left = left.right;
   const orders = box('#ui .orders');
   if (orders) area.right = orders.left;
+  const end = box('#ui .end');
+  if (end) area.right = Math.min(area.right, end.left);
   const phase = box('#ui .phase-bar');
   if (phase) area.bottom = phase.top;
   const hint = box('#ui .hint');
-  if (hint) area.bottom = Math.min(area.bottom, hint.top);
+  if (hint) area.top = Math.max(area.top, hint.bottom);
   const title = box('#screen .title-panel');
   if (title) area.left = title.right;
   return area;
@@ -520,17 +512,12 @@ function visibleQuarter(game: Game): number {
   return best;
 }
 
-// Corners of every column's top face, plus the footprint at ground level: the island with its volcano and the sea ring.
+// Corners of every land column's top face: the island with its volcano, without the sea around it.
 function framePoints(game: Game): Vec3[] {
   const { terrain, world } = game;
   const W = world.w;
-  const out: Vec3[] = [
-    [0, 0, 0],
-    [world.w, 0, 0],
-    [0, 0, world.d],
-    [world.w, 0, world.d],
-  ];
-  for (let c = 0; c < terrain.top.length; c++) {
+  const out: Vec3[] = [];
+  for (const c of landColumns(game)) {
     const x = c % W;
     const z = Math.floor(c / W);
     for (const dx of [0, 1]) for (const dz of [0, 1]) out.push([x + dx, terrain.top[c], z + dz]);

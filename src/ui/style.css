@@ -380,9 +380,10 @@ progress.bar::-moz-progress-bar {
 }
 
 /* Hint and phase control */
+/* Survey hint: a strip under the top bar, between the left and orders columns, so it never covers the terrain. */
 .hint {
   position: absolute;
-  bottom: 60px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
   margin: 0;
@@ -419,13 +420,14 @@ progress.bar::-moz-progress-bar {
   border-color: var(--amber);
 }
 
-/* End screen */
+/* End screen: docked to the right under the top bar, where the orders list was, so the island stays in view. */
 .end {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 340px;
+  right: 12px;
+  top: 50px;
+  width: 300px;
+  max-height: calc(100% - 140px);
+  overflow-y: auto;
   padding: 18px 20px;
   box-sizing: border-box;
 }
@@ -729,18 +731,3 @@ progress.bar::-moz-progress-bar {
   outline-offset: 2px;
 }
 
-/* Night: the scene is dimmed and warm glows sit on the vent and the village. */
-canvas.night {
-  filter: brightness(0.55) saturate(1.1);
-}
-
-.night-glow {
-  position: absolute;
-  width: 300px;
-  height: 300px;
-  margin: -150px 0 0 -150px;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(circle, rgba(255, 190, 90, 0.7) 0%, rgba(255, 120, 40, 0.25) 35%, rgba(255, 120, 40, 0) 70%);
-  mix-blend-mode: screen;
-}

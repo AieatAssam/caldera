@@ -93,7 +93,7 @@ test.describe('m8 village, workers and terrain', () => {
     await page.screenshot({ path: `${SHOT_DIR}/m8-evacuate.png` });
   });
 
-  test('terrain has sloped tops and no cracks', async ({ page }) => {
+  test('terrain renders at close zoom (crack closure is covered in tests/props.test.ts)', async ({ page }) => {
     await page.goto('/?renderer=webgl2&seed=1&phase=eruption&zoom=96');
     await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 30, undefined, {
       timeout: 60_000,

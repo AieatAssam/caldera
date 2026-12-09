@@ -1,5 +1,5 @@
 import { VERTEX_BYTES, type RegionMesh } from './mesh';
-import type { Renderer } from './renderer';
+import type { Lighting, Renderer } from './renderer';
 
 // WGSL port of the GLSL in webgl2.ts; the maths is kept term for term so both backends look the same.
 // Clip z comes from the GL-style camera (-1..1) and is remapped to WebGPU's 0..1 in the vertex shader.
@@ -9,6 +9,8 @@ struct Scene {
   viewProj: mat4x4f,
   time: f32,
   aspect: f32,
+  night: f32,
+  windowsLit: f32,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var samp: sampler;
@@ -28,21 +30,30 @@ struct VsOut {
   @location(2) normal: vec3f,
   @location(3) derived: f32,
   @location(4) emissive: f32,
+  @location(5) window: f32,
 }
 
 @vertex
 fn vs(v: VsIn) -> VsOut {
   var axes = array<vec3f, 6>(vec3f(1.0, 0.0, 0.0), vec3f(-1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, -1.0, 0.0), vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, -1.0));
   var o: VsOut;
-  let n = v.pos.w;
+  // The normal byte carries WINDOW_BIT (64) on window glass; the normal index is what is left.
+  let raw = v.pos.w;
+  let n = raw & 63u;
   o.world = vec3f(v.pos.xyz) + v.aux.yzw;
   o.color = v.color;
   o.normal = select(axes[0], axes[min(n, 5u)], n < 6u);
   o.derived = select(0.0, 1.0, n == 6u);
+  o.window = select(0.0, 1.0, (raw & 64u) != 0u);
   o.emissive = v.aux.x;
   let c = scene.viewProj * vec4f(o.world, 1.0);
   o.clip = vec4f(c.xy, c.z * 0.5 + c.w * 0.5, c.w);
   return o;
+}
+
+// Emissive amount: the baked value, or the window lighting for window glass.
+fn emissive_of(v: VsOut) -> f32 {
+  return max(v.emissive, v.window * scene.windowsLit);
 }
 
 // Same light as the GLSL: axis faces 0.80 along x, 0.62 along z, 1.00 up, 0.45 down; derived normals count as up.
@@ -52,8 +63,14 @@ fn lit(v: VsOut) -> vec4f {
   let n = select(v.normal, derived, v.derived > 0.5);
   let up = select(0.45, 1.0, v.derived > 0.5 || n.y > 0.0);
   let light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
-  let shaded = mix(v.color.rgb * light, v.color.rgb * flicker, v.emissive);
-  return vec4f(shaded, v.color.a);
+  let tint = mix(vec3f(1.0), vec3f(0.4, 0.48, 0.66), scene.night);
+  var base = v.color.rgb;
+  if (v.window > 0.5) {
+    base = mix(vec3f(0.13, 0.16, 0.22), base, scene.windowsLit);
+  }
+  let lit_colour = base * light * tint;
+  let glowing = base * flicker * (1.0 + 0.3 * scene.night);
+  return vec4f(mix(lit_colour, glowing, emissive_of(v)), v.color.a);
 }
 
 struct FxOut {
@@ -65,7 +82,7 @@ struct FxOut {
 fn fs_opaque_fx(v: VsOut) -> FxOut {
   var o: FxOut;
   o.colour = lit(v);
-  o.fx = vec4f(v.emissive, step(0.001, v.emissive), 0.0, 1.0);
+  o.fx = vec4f(emissive_of(v), step(0.001, v.emissive), 0.0, 1.0);
   return o;
 }
 
@@ -111,7 +128,7 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
     let q = vUv + radius * vec2f(cos(angle) / scene.aspect, sin(angle));
     glow += textureSampleLevel(uScene, samp, gl_uv(q), 0.0).rgb * textureSampleLevel(uFx, samp, gl_uv(q), 0.0).r;
   }
-  col += glow * (1.8 / 8.0);
+  col += glow * (1.8 / 8.0) * (1.0 + scene.night);
   let p = vUv * 2.0 - 1.0;
   col *= 1.0 - 0.12 * dot(p, p) * 0.5;
   return vec4f(col, 1.0);
@@ -121,7 +138,8 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
 const SAMPLES = 4;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth24plus';
 const SCENE_FORMAT: GPUTextureFormat = 'rgba8unorm';
-const UNIFORM_FLOATS = 20; // mat4 viewProj, time, aspect
+const UNIFORM_FLOATS = 20; // mat4 viewProj, time, aspect, night, windowsLit
+const NIGHT_SKY: GPUColor = { r: 0x08 / 255, g: 0x0b / 255, b: 0x16 / 255, a: 1 };
 const SKY: GPUColor = { r: 0x1b / 255, g: 0x23 / 255, b: 0x30 / 255, a: 1 };
 const ALPHA: GPUBlendComponent = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' };
 
@@ -282,7 +300,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
   const regions = new Map<number, RegionBuffers>();
   const chunks = dynamicBuffer();
   const particles = dynamicBuffer();
-  let effects = true;
+  let lighting: Lighting = { fx: true, night: false, windowsLit: false };
   let targets: Targets | null = null;
 
   const drawStatic = (pass: GPURenderPassEncoder, b: VertexBuffer | null): void => {
@@ -351,14 +369,17 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     uploadParticles(vertices) {
       particles.write(vertices);
     },
-    setEffects(on) {
-      effects = on;
+    setLighting(next) {
+      lighting = next;
     },
     draw(viewProj, timeSec) {
       if (!targets) return;
+      const sky = lighting.night ? NIGHT_SKY : SKY;
       uniforms.set(viewProj);
       uniforms[16] = timeSec;
       uniforms[17] = canvas.width / canvas.height;
+      uniforms[18] = lighting.night ? 1 : 0;
+      uniforms[19] = lighting.windowsLit ? 1 : 0;
       device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
       const t = targets;
@@ -370,13 +391,13 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
         depthLoadOp: 'clear',
         depthStoreOp: 'discard',
       };
-      if (effects) {
+      if (lighting.fx) {
         const pass = encoder.beginRenderPass({
           colorAttachments: [
             {
               view: t.msaaScene.createView(),
               resolveTarget: t.scene.createView(),
-              clearValue: SKY,
+              clearValue: sky,
               loadOp: 'clear',
               storeOp: 'discard',
             },
@@ -394,7 +415,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
         pass.end();
 
         const post = encoder.beginRenderPass({
-          colorAttachments: [{ view: swap, clearValue: SKY, loadOp: 'clear', storeOp: 'store' }],
+          colorAttachments: [{ view: swap, clearValue: sky, loadOp: 'clear', storeOp: 'store' }],
         });
         post.setPipeline(postPipeline);
         post.setBindGroup(0, t.postBind);
@@ -406,7 +427,7 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
             {
               view: t.msaaSwap.createView(),
               resolveTarget: swap,
-              clearValue: SKY,
+              clearValue: sky,
               loadOp: 'clear',
               storeOp: 'discard',
             },

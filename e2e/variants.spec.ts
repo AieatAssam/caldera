@@ -86,6 +86,9 @@ test.describe('m7 variants and m8 tutorial', () => {
     expect(night.mean).toBeLessThan(day.mean);
     expect(night.warm).toBeGreaterThan(100);
     expect(night.warmMean / night.mean).toBeGreaterThan(day.warmMean / day.mean);
+    // The night is lit in the renderer, not faked: no CSS filter on the canvas and no DOM glow elements.
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById('game') as HTMLElement).filter)).toBe('none');
+    expect(await page.locator('.night-glow').count()).toBe(0);
   });
 
   test('firebreak places a clear order and previews it under the cursor', async ({ page }) => {

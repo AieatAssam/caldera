@@ -1,9 +1,11 @@
 // Vertex bytes shared by the terrain mesher, houses, figures and cube overlays.
 // Layout: x,y,z integer voxel part (0-2), normal index (3), rgba (4-7), emissive (8), fractional x,y,z in 1/255 (9-11).
 // Normal index 0..5 is a face of CORNERS (+x,-x,+y,-y,+z,-z); DERIVED_NORMAL takes the normal from screen-space
-// derivatives, used for sloped and rotated faces.
+// derivatives, used for sloped and rotated faces. WINDOW_BIT on the normal byte marks house window glass: it is dark by
+// day and lit at night, so the shaders choose the brightness from a uniform rather than the baked emissive value.
 export const VERTEX_BYTES = 12;
 export const DERIVED_NORMAL = 6;
+export const WINDOW_BIT = 64;
 
 // Face order +x,-x,+y,-y,+z,-z. Each face is four corners (x,y,z offsets 0/1) counter-clockwise seen from outside.
 export const CORNERS: readonly number[][] = [
@@ -28,6 +30,7 @@ export const IDENTITY: Frame = { m: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
 export class Geometry {
   private out = new Uint8Array(1 << 16);
   n = 0;
+  window = false; // faces emitted while set carry WINDOW_BIT
 
   bytes(): Uint8Array {
     return this.out.slice(0, this.n);
@@ -64,7 +67,7 @@ export class Geometry {
     for (let j = 0; j < 6; j++) {
       const k = order[j] * 3;
       const s = shade ? shade[order[j]] : 1;
-      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal, rgba, s, emissive);
+      o = this.vertex(out, o, c[k], c[k + 1], c[k + 2], normal | (this.window ? WINDOW_BIT : 0), rgba, s, emissive);
     }
     this.n = o;
   }

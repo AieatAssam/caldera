@@ -8,7 +8,7 @@ import type { OrderKind } from '../game/orders';
 import type { MachineKind } from '../game/machines';
 import { DX, DZ, type Terrain } from '../game/terrain';
 import type { Ray } from './camera';
-import { CORNERS, TRI, VERTEX_BYTES } from './geometry';
+import { box, CORNERS, Geometry, IDENTITY, TRI, VERTEX_BYTES } from './geometry';
 
 type Rgba = readonly [number, number, number, number];
 export interface Cube {
@@ -27,13 +27,13 @@ const FLOW: Rgba = [255, 140, 30, 150];
 const CURSOR: Rgba = [255, 255, 255, 110];
 const GHOST: Record<OrderKind, Rgba> = {
   evacuate: EVACUATING,
-  trench: [255, 92, 40, 140],
-  berm: [96, 210, 100, 140],
-  dam: [96, 210, 100, 140],
-  road: [240, 230, 150, 140],
-  charge: [230, 60, 200, 150],
-  pump: [70, 150, 230, 140],
-  clear: [236, 250, 196, 150],
+  trench: [255, 110, 40, 225],
+  berm: [120, 240, 110, 225],
+  dam: [120, 240, 110, 225],
+  road: [255, 240, 160, 225],
+  charge: [240, 80, 220, 235],
+  pump: [90, 170, 255, 225],
+  clear: [240, 255, 200, 225],
 };
 const FUSE_LIT: Rgba = [255, 70, 220, 230];
 const TINTS: readonly Rgba[] = [
@@ -46,15 +46,16 @@ const TINTS: readonly Rgba[] = [
 const BAND_LEVELS = 3; // elevation tint changes colour every 3 height levels
 const MACHINE_BODY: Rgba = [242, 196, 40, 255]; // safety yellow
 const PIPE: Rgba = [58, 60, 64, 255];
+const TRACK: Rgba = [40, 40, 44, 255];
+const SHADOW: Rgba = [24, 24, 24, 255];
 const ROAD: Rgba = [226, 222, 198, 90];
 
-// Each machine is a yellow body cell with a dark cab cell on top, plus one attachment cube on a neighbouring
-// column (dx, dz) at height dy. The cab and attachment colour is what tells the kinds apart.
-const MACHINE_LOOK: Record<MachineKind, { cab: Rgba; dx: number; dz: number; dy: number }> = {
-  excavator: { cab: [38, 52, 72, 255], dx: 1, dz: 0, dy: 1 },
-  bulldozer: { cab: [92, 58, 22, 255], dx: 0, dz: 1, dy: 0 },
-  drill: { cab: [70, 40, 96, 255], dx: -1, dz: 0, dy: 1 },
-  pump: { cab: [24, 84, 74, 255], dx: 0, dz: -1, dy: 0 },
+// Each machine points its attachment (arm, blade, mast, outlet) along (dx, dz); the cab colour tells the kinds apart.
+const MACHINE_LOOK: Record<MachineKind, { cab: Rgba; dx: number; dz: number }> = {
+  excavator: { cab: [38, 52, 72, 255], dx: 1, dz: 0 },
+  bulldozer: { cab: [92, 58, 22, 255], dx: 0, dz: 1 },
+  drill: { cab: [70, 40, 96, 255], dx: -1, dz: 0 },
+  pump: { cab: [24, 84, 74, 255], dx: 0, dz: -1 },
 };
 
 // Every cube is six faces; a vertex is position bytes, face index, rgba, emissive, padding.
@@ -98,25 +99,63 @@ function greyed(c: Rgba): Rgba {
 
 // Hired, living machines: a two-cell yellow body with its cab on top and one attachment cube beside it. Out of fuel
 // they are greyed. Destroyed machines draw nothing.
-export function machineCubes(g: Game): Cube[] {
+// Boxes making up one machine, in world units: lo and hi corners, and a colour.
+export interface Box {
+  lo: [number, number, number];
+  hi: [number, number, number];
+  rgba: Rgba;
+}
+
+// The machine's silhouette as boxes. The frame runs along the attachment direction (dx, dz): a is along it, c across
+// it, h up from the ground at the machine's cell. Living machines only; out of fuel they are greyed.
+export function machineBoxes(g: Game): Box[] {
   const { terrain: t, world: w } = g;
   const W = w.w;
-  const out: Cube[] = [];
+  const out: Box[] = [];
   for (const m of g.fleet.machines) {
     if (!m.alive) continue;
     const look = MACHINE_LOOK[m.kind];
     const paint = (c: Rgba): Rgba => (m.fuel <= 0 ? greyed(c) : c);
-    const y = t.top[m.x + m.z * W];
-    out.push({ x: m.x, y, z: m.z, rgba: paint(MACHINE_BODY), emissive: 0 });
-    out.push({ x: m.x, y: y + 1, z: m.z, rgba: paint(look.cab), emissive: 0 });
-    const ax = m.x + look.dx;
-    const az = m.z + look.dz;
-    if (ax < 0 || az < 0 || ax >= W || az >= w.d) continue;
-    const nb = ax + az * W;
-    if (t.topMat[nb] === Mat.WATER) continue;
-    out.push({ x: ax, y: t.top[nb] + look.dy, z: az, rgba: paint(look.cab), emissive: 0 });
+    const y0 = t.top[m.x + m.z * W];
+    const cx = m.x + 0.5;
+    const cz = m.z + 0.5;
+    // Points of the frame in world x and z: forward (dx, dz), side (-dz, dx).
+    const at = (a: number, c: number): [number, number] => [cx + look.dx * a - look.dz * c, cz + look.dz * a + look.dx * c];
+    const part = (a0: number, a1: number, c0: number, c1: number, h0: number, h1: number, rgba: Rgba, greys = true): void => {
+      const [x0, z0] = at(a0, c0);
+      const [x1, z1] = at(a1, c1);
+      out.push({
+        lo: [Math.min(x0, x1), y0 + h0, Math.min(z0, z1)],
+        hi: [Math.max(x0, x1), y0 + h1, Math.max(z0, z1)],
+        rgba: greys ? paint(rgba) : rgba,
+      });
+    };
+    part(-0.55, 0.55, -0.55, 0.55, 0, 0.02, SHADOW, false); // ground shadow, a dark outline around the footprint
+    part(-0.42, 0.42, -0.42, 0.42, 0, 0.22, TRACK);
+    part(-0.3, 0.3, -0.3, 0.3, 0.22, 0.6, MACHINE_BODY);
+    if (m.kind === 'excavator') {
+      part(-0.3, 0.0, -0.28, 0.28, 0.6, 1.0, look.cab); // cab
+      part(0.05, 1.0, -0.07, 0.07, 0.8, 1.0, MACHINE_BODY); // boom
+      part(0.85, 1.0, -0.07, 0.07, 0.15, 1.0, MACHINE_BODY); // stick
+      part(0.8, 1.05, -0.14, 0.14, 0.0, 0.22, look.cab); // bucket
+    } else if (m.kind === 'bulldozer') {
+      part(-0.3, 0.0, -0.28, 0.28, 0.6, 1.0, look.cab); // cab
+      part(0.38, 0.47, -0.46, 0.46, 0.22, 0.62, look.cab); // blade
+    } else if (m.kind === 'drill') {
+      part(-0.3, 0.3, -0.3, 0.3, 0.6, 0.7, look.cab); // head
+      part(-0.45, -0.32, -0.12, 0.12, 0.22, 2.0, look.cab); // mast
+    } else {
+      part(-0.2, 0.2, -0.42, 0.42, 0.6, 0.95, look.cab); // pump drum
+      part(0.3, 0.55, -0.08, 0.08, 0.3, 0.5, PIPE); // outlet
+    }
   }
   return out;
+}
+
+export function machineBytes(g: Game): Uint8Array {
+  const geo = new Geometry();
+  for (const b of machineBoxes(g)) box(geo, b.lo, b.hi, IDENTITY, b.rgba);
+  return geo.bytes();
 }
 
 // Dark pipe cubes at ground level on every column a pump order has laid.

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { Camera, project } from '../src/render/camera';
+import { Camera, MIN_ZOOM, project } from '../src/render/camera';
+import { FIGURE_HEIGHT } from '../src/render/people';
 
 describe('Camera', () => {
   it('projects the target to NDC (0,0)', () => {
@@ -25,12 +26,38 @@ describe('Camera', () => {
     expect(c.viewProj(1.5)).toEqual(before);
   });
 
-  it('clamps zoom to 8..200', () => {
+  it('clamps zoom to MIN_ZOOM..maxZoom', () => {
     const c = new Camera();
-    c.zoomBy(1000);
-    expect(c.zoom).toBe(200);
-    c.zoomBy(0.0001);
-    expect(c.zoom).toBe(8);
+    c.zoomAt(1000, 0, 0);
+    expect(c.zoom).toBe(c.maxZoom);
+    c.zoomAt(0.0001, 0, 0);
+    expect(c.zoom).toBe(MIN_ZOOM);
+  });
+
+  it('wheel zoom keeps the point under the cursor where it is on screen', () => {
+    for (const [nx, ny] of [[0.6, -0.4], [-0.7, 0.5], [0, 0]]) {
+      const c = new Camera();
+      c.quarter = 2;
+      const aspect = 16 / 9;
+      c.viewProj(aspect);
+      const before = c.ray(nx, ny, aspect);
+      const p = before.origin.map((v, k) => v + before.dir[k] * 100) as [number, number, number];
+      c.zoomAt(0.6, nx, ny);
+      const after = project(c.viewProj(aspect), p);
+      expect(after[0]).toBeCloseTo(nx, 6);
+      expect(after[1]).toBeCloseTo(ny, 6);
+    }
+  });
+
+  it('closest zoom shows a 720 px tall person at least 40 px tall', () => {
+    const c = new Camera();
+    c.zoom = MIN_ZOOM;
+    const m = c.viewProj(16 / 9);
+    const [x, , z] = c.target;
+    const feet = project(m, [x, 0, z]);
+    const head = project(m, [x, FIGURE_HEIGHT, z]);
+    // NDC spans 2 units over the viewport height, so the difference in NDC y maps to pixels by 720 / 2.
+    expect(((head[1] - feet[1]) * 720) / 2).toBeGreaterThanOrEqual(40);
   });
 
   it('keeps all corners of a 64x40x64 box centred on target inside NDC depth at default zoom', () => {
@@ -63,7 +90,7 @@ describe('Camera picking ray', () => {
     const c = new Camera();
     const { origin, dir } = c.ray(0, 0, 1.5);
     // The origin sits one eye distance behind the target, so stepping forward reaches it.
-    const p = origin.map((v, k) => v + dir[k] * 100);
+    const p = origin.map((v, k) => v + dir[k] * 200);
     p.forEach((v, k) => expect(v).toBeCloseTo(c.target[k], 6));
   });
 

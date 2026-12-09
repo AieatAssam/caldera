@@ -117,6 +117,16 @@ describe('sloped terrain', () => {
     for (const v of tops) expect(v.y).toBeCloseTo(4.5, 1);
   });
 
+  it('a one-high step has no crack: the high side closes down to the low surface along the shared edge', () => {
+    const vs = decode(meshRegion(step(), 0, 0, 0).opaque);
+    // The step face from the high column reaches the low surface (y=4) at the shared lattice line x=4.
+    const lowEdge = vs.filter((v) => v.x === 4 && v.y > 3.9 && v.y < 4.1);
+    expect(lowEdge.length).toBeGreaterThan(0);
+    // Every lattice point on that line is drawn on both sides of the wall, so the step is watertight there.
+    const zs = new Set(lowEdge.map((v) => v.z));
+    for (let z = 1; z <= 8; z++) expect(zs.has(z)).toBe(true);
+  });
+
   it('a cliff of two stays vertical: its top corners are flat at the high surface', () => {
     const w = new World(10, 8, 10, 1);
     fill(w, 0, 0, 0, 9, 2, 9, Mat.ROCK);
@@ -168,7 +178,7 @@ describe('villager figures', () => {
     const early = villagerBytes(g, 1);
     const later = villagerBytes(g, 1.25);
     expect(early.length).toBe(later.length);
-    expect(early.length).toBe(n * 8 * 36 * VERTEX_BYTES);
+    expect(early.length).toBe(n * 10 * 36 * VERTEX_BYTES); // shadow, legs, torso, head, arms, blade, load, marker
     g.villagers[0].path = Int32Array.from([g.villagers[0].x]);
     g.villagers[0].task = 0;
     g.villagers[0].carrying = Mat.SAND;

@@ -5,7 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { Game } from '../src/game/game';
 import { Terrain } from '../src/game/terrain';
 import { Camera, project } from '../src/render/camera';
-import { flowColumns, ghostCubes, machineCubes, pickColumn, pipeCubes, roadCubes } from '../src/render/overlay';
+import { flowColumns, ghostCubes, machineBoxes, pickColumn, pipeCubes, roadCubes } from '../src/render/overlay';
 
 const W = 24;
 const H = 16;
@@ -55,6 +55,13 @@ describe('order ghosts', () => {
     expect(ghostCubes(g, 0)).toHaveLength(0);
   });
 
+  it('every order ghost is nearly opaque, so it reads on grass and on rock', () => {
+    const g = new Game(gameLevel());
+    const o = g.orders.add({ kind: 'berm', x0: 10, z0: 10, x1: 10, z1: 14, height: 2 });
+    if (!o) throw new Error('order rejected');
+    for (const c of ghostCubes(g, 0)) expect(c.rgba[3]).toBeGreaterThanOrEqual(200);
+  });
+
   it('pulses an emissive cube for a lit charge', () => {
     const g = new Game(gameLevel());
     const o = g.orders.add({ kind: 'charge', x: 5, z: 5, radius: 2 });
@@ -72,12 +79,12 @@ describe('machines', () => {
     const g = new Game(gameLevel());
     const m = g.fleet.hire('excavator');
     if (!m) throw new Error('no machine route');
-    const cubes = machineCubes(g);
-    expect(cubes).toHaveLength(3);
-    expect(cubes[0]).toMatchObject({ x: m.x, y: 4, z: m.z });
-    expect(cubes[0].rgba).toEqual(YELLOW);
-    expect(cubes[1]).toMatchObject({ x: m.x, y: 5, z: m.z });
-    expect(cubes[1].rgba).not.toEqual(YELLOW);
+    const boxes = machineBoxes(g);
+    const body = boxes.find((b) => b.rgba.join(',') === YELLOW.join(','));
+    expect(body?.lo[1]).toBeCloseTo(4 + 0.22, 6);
+    expect(body?.lo[0]).toBeGreaterThanOrEqual(m.x);
+    expect(body?.hi[0]).toBeLessThanOrEqual(m.x + 1);
+    expect(boxes.length).toBeGreaterThan(5);
   });
 
   it('greys a machine that is out of fuel and draws nothing for a destroyed one', () => {
@@ -85,22 +92,23 @@ describe('machines', () => {
     const m = g.fleet.hire('bulldozer');
     if (!m) throw new Error('no machine route');
     m.fuel = 0;
-    const greyed = machineCubes(g);
+    const greyed = machineBoxes(g).filter((b) => b.rgba[3] === 255);
     expect(greyed.length).toBeGreaterThan(0);
-    expect(greyed.every((c) => c.rgba[0] === c.rgba[1] && c.rgba[1] === c.rgba[2])).toBe(true);
+    expect(greyed.every((b) => b.rgba[0] === b.rgba[1] && b.rgba[1] === b.rgba[2])).toBe(true);
     m.alive = false;
-    expect(machineCubes(g)).toHaveLength(0);
+    expect(machineBoxes(g)).toHaveLength(0);
   });
 
-  it('gives each kind its own cab colour', () => {
-    const cabOf = (kind: 'excavator' | 'bulldozer' | 'drill' | 'pump'): string => {
+  it('gives each kind its own silhouette and cab colour', () => {
+    const shapeOf = (kind: 'excavator' | 'bulldozer' | 'drill' | 'pump'): string => {
       const g = new Game(gameLevel());
       if (!g.fleet.hire(kind)) throw new Error('no machine route');
-      // Each machine emits its body, then its cab, so the cab is the second cube.
-      return machineCubes(g)[1].rgba.join(',');
+      return machineBoxes(g)
+        .map((b) => `${b.rgba.join(',')}:${b.hi.map((v, k) => (v - b.lo[k]).toFixed(2)).join('x')}`)
+        .join('|');
     };
-    const cabs = new Set([cabOf('excavator'), cabOf('bulldozer'), cabOf('drill'), cabOf('pump')]);
-    expect(cabs.size).toBe(4);
+    const shapes = new Set([shapeOf('excavator'), shapeOf('bulldozer'), shapeOf('drill'), shapeOf('pump')]);
+    expect(shapes.size).toBe(4);
   });
 });
 

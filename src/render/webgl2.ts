@@ -1,5 +1,5 @@
 import { VERTEX_BYTES, type RegionMesh } from './mesh';
-import type { Renderer } from './renderer';
+import type { Lighting, Renderer } from './renderer';
 
 // Normal index order matches mesh.ts faces: +x, -x, +y, -y, +z, -z.
 const VERT = `#version 300 es
@@ -13,12 +13,16 @@ out vec4 vColor;
 out float vEmissive;
 out vec3 vNormal;
 out float vDerived;
+out float vWindow;
 void main() {
   vec3 p = aPos + aAux.yzw;
-  vNormal = aNormal == 0.0 ? vec3(1.0, 0.0, 0.0) : aNormal == 1.0 ? vec3(-1.0, 0.0, 0.0)
-    : aNormal == 2.0 ? vec3(0.0, 1.0, 0.0) : aNormal == 3.0 ? vec3(0.0, -1.0, 0.0)
-    : aNormal == 4.0 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
-  vDerived = aNormal == 6.0 ? 1.0 : 0.0;
+  // Window glass carries WINDOW_BIT (64) on the normal byte; the normal index is what is left.
+  vWindow = step(64.0, aNormal);
+  float n = aNormal - 64.0 * vWindow;
+  vNormal = n == 0.0 ? vec3(1.0, 0.0, 0.0) : n == 1.0 ? vec3(-1.0, 0.0, 0.0)
+    : n == 2.0 ? vec3(0.0, 1.0, 0.0) : n == 3.0 ? vec3(0.0, -1.0, 0.0)
+    : n == 4.0 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
+  vDerived = n == 6.0 ? 1.0 : 0.0;
   vPos = p;
   vColor = aColor;
   vEmissive = aAux.x;
@@ -34,7 +38,10 @@ in vec4 vColor;
 in float vEmissive;
 in vec3 vNormal;
 in float vDerived;
+in float vWindow;
 uniform float uTime;
+uniform float uNight;
+uniform float uWindowsLit;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
 void main() {
@@ -43,9 +50,18 @@ void main() {
   // Axis faces: +x and -x 0.80, +z and -z 0.62, top 1.00, bottom 0.45. Derived normals are sign-free, so they take the top value.
   float up = vDerived > 0.5 || n.y > 0.0 ? 1.0 : 0.45;
   float light = 0.80 * n.x * n.x + 0.62 * n.z * n.z + up * n.y * n.y;
-  vec3 shaded = mix(vColor.rgb * light, vColor.rgb * flicker, vEmissive);
-  fragColor = vec4(shaded, vColor.a);
-  fxMask = vec4(vEmissive, step(0.001, vEmissive), 0.0, 1.0);
+  // Night: a dim, cool sun and sky. Emissive surfaces keep their colour and get a little more gain.
+  vec3 tint = mix(vec3(1.0), vec3(0.4, 0.48, 0.66), uNight);
+  vec3 base = vColor.rgb;
+  float emissive = vEmissive;
+  if (vWindow > 0.5) {
+    base = mix(vec3(0.13, 0.16, 0.22), base, uWindowsLit);
+    emissive = max(emissive, uWindowsLit);
+  }
+  vec3 lit = base * light * tint;
+  vec3 glowing = base * flicker * (1.0 + 0.3 * uNight);
+  fragColor = vec4(mix(lit, glowing, emissive), vColor.a);
+  fxMask = vec4(emissive, step(0.001, vEmissive), 0.0, 1.0);
 }`;
 
 // Fullscreen triangle; aPos covers the screen, vUv runs 0..1 across the visible area.
@@ -64,6 +80,7 @@ uniform sampler2D uScene;
 uniform sampler2D uFx;
 uniform float uTime;
 uniform float uAspect;
+uniform float uNight;
 in vec2 vUv;
 out vec4 fragColor;
 const float HAZE_STEP = 0.009; // 6 steps = 0.054 of the screen height, about 40px at 720p
@@ -79,7 +96,7 @@ void main() {
     vec2 q = vUv + radius * vec2(cos(angle) / uAspect, sin(angle));
     glow += texture(uScene, q).rgb * texture(uFx, q).r;
   }
-  col += glow * (1.8 / 8.0);
+  col += glow * (1.8 / 8.0) * (1.0 + uNight);
   vec2 p = vUv * 2.0 - 1.0;
   col *= 1.0 - 0.12 * dot(p, p) * 0.5;
   fragColor = vec4(col, 1.0);
@@ -87,6 +104,8 @@ void main() {
 
 const SKY = [0x1b / 255, 0x23 / 255, 0x30 / 255];
 const SKY_RGBA = new Float32Array([SKY[0], SKY[1], SKY[2], 1]);
+const NIGHT_SKY = [0x08 / 255, 0x0b / 255, 0x16 / 255];
+const NIGHT_SKY_RGBA = new Float32Array([NIGHT_SKY[0], NIGHT_SKY[1], NIGHT_SKY[2], 1]);
 const NO_FX = new Float32Array([0, 0, 0, 0]);
 const FAR_DEPTH = new Float32Array([1]);
 const QUAD = new Float32Array([-1, -1, 3, -1, -1, 3]);
@@ -190,6 +209,8 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const program = linkProgram(gl, VERT, FRAG);
   const uViewProj = gl.getUniformLocation(program, 'uViewProj');
   const uTime = gl.getUniformLocation(program, 'uTime');
+  const uNight = gl.getUniformLocation(program, 'uNight');
+  const uWindowsLit = gl.getUniformLocation(program, 'uWindowsLit');
   const aPos = gl.getAttribLocation(program, 'aPos');
   const aNormal = gl.getAttribLocation(program, 'aNormal');
   const aColor = gl.getAttribLocation(program, 'aColor');
@@ -200,6 +221,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const pScene = gl.getUniformLocation(postProgram, 'uScene');
   const pFx = gl.getUniformLocation(postProgram, 'uFx');
   const pTime = gl.getUniformLocation(postProgram, 'uTime');
+  const pNight = gl.getUniformLocation(postProgram, 'uNight');
   const pAspect = gl.getUniformLocation(postProgram, 'uAspect');
   gl.useProgram(postProgram);
   gl.uniform1i(pScene, 0);
@@ -249,12 +271,12 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const BOTH = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
   const LIT_ONLY = [gl.COLOR_ATTACHMENT0];
 
-  let effects = true;
+  let lighting: Lighting = { fx: true, night: false, windowsLit: false };
   let targets: Targets | null = null;
 
   const clearScene = (fx: boolean): void => {
     gl.depthMask(true);
-    gl.clearBufferfv(gl.COLOR, 0, SKY_RGBA);
+    gl.clearBufferfv(gl.COLOR, 0, lighting.night ? NIGHT_SKY_RGBA : SKY_RGBA);
     if (fx) gl.clearBufferfv(gl.COLOR, 1, NO_FX);
     gl.clearBufferfv(gl.DEPTH, 0, FAR_DEPTH);
   };
@@ -281,6 +303,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     gl.bindTexture(gl.TEXTURE_2D, t.fx);
     gl.uniform1f(pTime, timeSec);
     gl.uniform1f(pAspect, t.width / t.height);
+    gl.uniform1f(pNight, lighting.night ? 1 : 0);
     gl.bindVertexArray(quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
@@ -310,11 +333,11 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     uploadParticles(vertices) {
       fill(particles, vertices, gl.DYNAMIC_DRAW);
     },
-    setEffects(on) {
-      effects = on;
+    setLighting(next) {
+      lighting = next;
     },
     draw(viewProj, timeSec) {
-      const fxTargets = effects ? targets : null;
+      const fxTargets = lighting.fx ? targets : null;
       if (fxTargets) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fxTargets.msaa);
         gl.drawBuffers(BOTH);
@@ -325,6 +348,8 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
       gl.useProgram(program);
       gl.uniformMatrix4fv(uViewProj, false, viewProj);
       gl.uniform1f(uTime, timeSec);
+      gl.uniform1f(uNight, lighting.night ? 1 : 0);
+      gl.uniform1f(uWindowsLit, lighting.windowsLit ? 1 : 0);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
