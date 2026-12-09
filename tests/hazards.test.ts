@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Game } from '../src/game/game';
 import type { Biome, Level } from '../src/game/level';
 import { generateLevel, SEA } from '../src/game/procgen';
-import { BOMB_MAX, BOMB_MIN } from '../src/game/hazards';
+import { BOMB_MAX, BOMB_MIN, RAIN_EVERY } from '../src/game/hazards';
 import { findPath } from '../src/game/path';
 import { WALK_TICKS } from '../src/game/game';
 import { Mat } from '../src/sim/materials';
@@ -191,16 +191,22 @@ describe('quake', () => {
 
 describe('rain', () => {
   it('adds water in prepare and eruption but not in survey', () => {
-    const g = new Game(flatLevel({ modifiers: ['rain'], prepTicks: 1000, eruptionTicks: 100 }));
+    const level = flatLevel({ modifiers: ['rain'], prepTicks: 1000, eruptionTicks: 1000 });
+    // Rock ground: a lone drop on soil soaks away.
+    fill(level.world, 0, 3, 0, W - 1, 3, D - 1, Mat.ROCK);
+    const g = new Game(level);
     g.step();
     expect(countMat(g.world, Mat.WATER)).toBe(0);
     g.startPrepare();
-    for (let i = 0; i < 10; i++) g.step();
+    // At most one drop every RAIN_EVERY ticks, on dry ground within RAIN_RADIUS of the village. The hut is in the
+    // corner, so about a fifth of the RAIN_RADIUS disc lies on the island.
+    for (let i = 0; i < 100 * RAIN_EVERY; i++) g.step();
     const afterPrepare = countMat(g.world, Mat.WATER);
     expect(afterPrepare).toBeGreaterThanOrEqual(10);
+    expect(afterPrepare).toBeLessThanOrEqual(100);
     g.startEruption();
-    for (let i = 0; i < 10; i++) g.step();
-    expect(countMat(g.world, Mat.WATER)).toBeGreaterThan(afterPrepare);
+    for (let i = 0; i < 100 * RAIN_EVERY; i++) g.step();
+    expect(countMat(g.world, Mat.WATER)).toBeGreaterThanOrEqual(afterPrepare + 10);
   });
 });
 

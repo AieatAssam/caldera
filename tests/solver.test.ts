@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Game } from '../src/game/game';
-import type { BuildingDef, Level } from '../src/game/level';
+import { BIOMES, HAZARDS, MODIFIERS, type BuildingDef, type Level } from '../src/game/level';
 import { LEVELS, LEVEL_COUNT, validatedLevel } from '../src/game/levels';
 import { generateLevel } from '../src/game/procgen';
-import { applyPlan, runPlan, solve, starterSpec, type Plan } from '../src/game/solver';
+import { applyPlan, featured, NOT_DECISIVE, PRESSURE_ONLY, runPlan, solve, starterSpec, type Plan } from '../src/game/solver';
 import { budgetFor, validateLevel } from '../src/game/validate';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
@@ -12,6 +12,13 @@ import { World } from '../src/sim/world';
 declare const process: { stdout: { write(s: string): void } };
 
 const SEEDS_CHECKED = 50;
+// Plan families: a level's counter (the measures its plan adds to a lava wall), or a plain lava wall.
+const family = (e: (typeof LEVELS)[number]): string => e.counter || 'lava wall';
+
+// The level a campaign entry was validated as.
+function levelOf(entry: (typeof LEVELS)[number]): Level {
+  return generateLevel(entry.seed, { biome: entry.biome, hazards: entry.hazards, modifiers: entry.modifiers });
+}
 
 // Replays a plan on a brand-new Game through the player's API only: orders, startPrepare, step.
 function replay(level: Level, plan: Plan, budget: number): Game {
@@ -47,33 +54,54 @@ function handLevel(vent: { x: number; y: number; z: number; rate: number }, carv
 }
 
 describe('validated level list', () => {
-  it('holds at least 50 entries in seed order with budget = budgetFor(cost) and par = cost', () => {
-    expect(LEVEL_COUNT).toBeGreaterThanOrEqual(SEEDS_CHECKED);
-    for (let k = 0; k < LEVEL_COUNT; k++) {
-      const e = LEVELS[k];
-      if (k > 0) expect(e.seed).toBeGreaterThan(LEVELS[k - 1].seed);
+  it('holds 60 entries with budget = budgetFor(cost), par = cost, distinct seeds and at least 6 plan families, none above half', () => {
+    expect(LEVEL_COUNT).toBe(60);
+    expect(new Set(LEVELS.map((e) => e.seed)).size).toBe(LEVEL_COUNT);
+    for (const e of LEVELS) {
       expect(e.budget).toBe(budgetFor(e.cost));
       expect(e.par).toBe(e.cost);
     }
+    const families = new Map<string, number>();
+    for (const e of LEVELS) families.set(family(e), (families.get(family(e)) ?? 0) + 1);
+    expect(families.size).toBeGreaterThanOrEqual(6);
+    for (const [f, n] of families) expect(n, `family ${f}`).toBeLessThanOrEqual(LEVEL_COUNT / 2);
     const level = validatedLevel(0);
     expect(level.seed).toBe(LEVELS[0].seed);
     expect(level.budget).toBe(LEVELS[0].budget);
+    expect(level.biome).toBe('jungle');
+    expect(level.hazards).toEqual(['lava']);
+    expect(level.modifiers).toEqual([]);
+  });
+
+  it('covers every biome, hazard and modifier, each featured one with its counter (exclusions listed by name)', () => {
+    // Pressure only (no counter of their own) and not decisive (no plan beats a lava wall on it): present, not featured.
+    expect(PRESSURE_ONLY).toEqual(['night', 'rain', 'ashfall']);
+    expect(NOT_DECISIVE).toEqual(['flood']);
+    const biomes = new Set(LEVELS.map((e) => e.biome));
+    const present = new Set([...LEVELS.flatMap((e) => e.hazards), ...LEVELS.flatMap((e) => e.modifiers)]);
+    for (const b of BIOMES) expect(biomes.has(b), `biome ${b}`).toBe(true);
+    for (const k of [...HAZARDS, ...MODIFIERS]) expect(present.has(k), `${k}`).toBe(true);
+    const countered = new Set(LEVELS.flatMap((e) => (e.counter ? featured(e) : [])));
+    for (const k of [...HAZARDS, ...MODIFIERS].filter((k) => k !== 'lava' && !PRESSURE_ONLY.includes(k) && !NOT_DECISIVE.includes(k)))
+      expect(countered.has(k), `${k} countered somewhere`).toBe(true);
+    for (const [i, e] of LEVELS.entries()) expect(e.counter !== '', `level ${i} counter`).toBe(featured(e).length > 0);
   });
 
   it(
-    `re-proves the first ${SEEDS_CHECKED} entries from scratch: doing nothing loses, a fresh solve wins within budget`,
+    `re-proves the first ${SEEDS_CHECKED} campaign levels from scratch: doing nothing loses, a fresh solve wins within budget`,
     () => {
       const t0 = performance.now();
       let costs = 0;
       let dead = 0;
       for (const entry of LEVELS.slice(0, SEEDS_CHECKED)) {
-        const level = generateLevel(entry.seed);
+        const level = levelOf(entry);
         expect(runPlan(level, { actions: [] }, 0, true).saved, `seed ${entry.seed} baseline`).toBe(false);
         const sol = solve(level);
         if (!sol) throw new Error(`seed ${entry.seed}: solver found nothing`);
         expect(sol.cost, `seed ${entry.seed} cost`).toBe(entry.cost);
+        expect(sol.counter, `seed ${entry.seed} counter`).toBe(entry.counter);
         for (const a of sol.plan.actions) expect(starterSpec(a.spec), `seed ${entry.seed} ${a.spec.kind}`).toBe(true);
-        const g = replay(generateLevel(entry.seed), sol.plan, entry.budget);
+        const g = replay(levelOf(entry), sol.plan, entry.budget);
         expect(g.saved, `seed ${entry.seed} saved`).toBe(true);
         expect(g.spent).toBeLessThanOrEqual(entry.budget);
         expect(g.dead).toBeLessThanOrEqual(0.1 * g.villagers.length);
@@ -87,13 +115,13 @@ describe('validated level list', () => {
           `mean casualties ${(dead / SEEDS_CHECKED).toFixed(2)}\n`,
       );
     },
-    560_000,
+    480_000,
   );
 });
 
 describe('solver', () => {
   it('is deterministic: the same seed gives a deep-equal plan, and a plan replays to the same hash', () => {
-    const level = generateLevel(LEVELS[0].seed);
+    const level = levelOf(LEVELS[0]);
     const a = solve(level);
     const b = solve(level);
     expect(a).not.toBeNull();
@@ -103,10 +131,9 @@ describe('solver', () => {
   }, 120_000);
 
   it('plans replay through the public API on a fresh Game to exactly the outcome the solver reported', () => {
-    const seed = LEVELS[1].seed;
-    const sol = solve(generateLevel(seed));
+    const sol = solve(levelOf(LEVELS[1]));
     if (!sol) throw new Error('solver found nothing');
-    const g = replay(generateLevel(seed), sol.plan, 0);
+    const g = replay(levelOf(LEVELS[1]), sol.plan, 0);
     expect(g.hash()).toBe(sol.outcome.hash);
     expect([g.saved, g.alive, g.dead, g.evacuated, g.spent, g.buildingValueStanding]).toEqual([
       sol.outcome.saved,

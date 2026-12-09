@@ -27,13 +27,27 @@ const MAX_ATTEMPTS = 60;
 const PREP_TICKS = 2400;
 const ERUPTION_TICKS = 900;
 const VENT_RATE = 0.4;
-const SECOND_VENT_RATE = 0.2;
+const SECOND_VENT_RATE = 0.8; // (was 0.2)
+const FISSURE_OUT = 3; // second vent: columns outside the village box
+// Quake eruption tick: QUAKE_FIRST + 0..QUAKE_SPREAD-1 (was 100-500: a late crack let too little lava through to matter).
+const QUAKE_FIRST = 40;
+const QUAKE_SPREAD = 161;
 const FARM_HEIGHT = 0.5; // farmland island heights are scaled by this
 const FARM_INLAND = 8; // farmland village window: every column this far around the site must be land
+const GRASS_REACH = 12; // wildfire: dry grass this far around the village box, on the half facing the volcano
+const GRASS_BACK = 8; // ... and up to this far past the village centre on the far side
+const GRASS_SAFE = 3; // no grass this close to the safe point
+const LAHAR_TONGUE = 0.6; // lahar: the gully ice reaches this share of the way from the crater to the village
+const LAHAR_ICE = 3; // ... and is this deep
 const SCRUB_COUNT = 60; // wildfire in a treeless biome: stubs between vent and village (was 30)
 const OASIS = 6; // desert: SOIL only within 6 columns of the village box (was a disc of radius 9 around the centre)
-const BASIN_R2 = 30; // reservoir basin radius 5.5
-const WALL_R2 = 56; // reservoir outer wall radius 7.5
+const BASIN_R2 = 56; // reservoir basin radius 7.5 (was 5.5: the flood only wetted the nearest houses)
+const WALL_R2 = 90; // reservoir outer wall radius 9.5 (was 7.5)
+const RES_REACH = 9; // floor(sqrt(WALL_R2)): the reservoir's half-extent in columns
+const BASIN_HALF = 7; // floor(sqrt(BASIN_R2))
+// Flood: the reservoir sits off the volcano's side of the village (cosine of the angle between village->reservoir and
+// village->crater at most this), so a wall that faces the lava does not also hold the water.
+const FLOOD_OFF_VENT = 0.3;
 const RESERVOIR_DEPTH = 3;
 const RESERVOIR_NEAR = 12; // reservoir centre distance from the village centre, min and max (was 8 and 18)
 const RESERVOIR_FAR = 30;
@@ -64,6 +78,7 @@ interface Column {
   ice?: number; // ICE cells from the surface down (glacier and lahar caps)
   ash?: boolean; // one ASH cell on the surface
   leaf?: Crown | 'cap'; // LEAF on the trunk: a crown (see CROWNS), or one cell on a stub
+  grass?: boolean; // one LEAF cell on the surface: dry grass (wildfire levels)
 }
 
 interface Crater {
@@ -508,11 +523,11 @@ function placeLake(cols: Column[], crater: Crater, reserved: Uint8Array, rng: Rn
   }
 }
 
-// Flood reservoir: a basin of 3 water cells over a disc of radius 5.5, walled 2 thick at radius 7.5 and raised to
+// Flood reservoir: a basin of 3 water cells over a disc of radius 7.5, walled 2 thick at radius 9.5 and raised to
 // 3 above the village ground. The wall segment facing the village is the dam.
 function reservoirFits(cols: Column[], reserved: Uint8Array, lx: number, lz: number): boolean {
-  for (let dz = -7; dz <= 7; dz++)
-    for (let dx = -7; dx <= 7; dx++) {
+  for (let dz = -RES_REACH; dz <= RES_REACH; dz++)
+    for (let dx = -RES_REACH; dx <= RES_REACH; dx++) {
       const r2 = dx * dx + dz * dz;
       if (r2 > WALL_R2) continue;
       const x = lx + dx;
@@ -531,6 +546,7 @@ function placeReservoir(
   centre: { x: number; z: number },
   ground: number,
   burstTick: number,
+  avoid: Crater | null,
   rng: Rng,
 ): Reservoir | null {
   const level = ground + RESERVOIR_DEPTH;
@@ -538,12 +554,18 @@ function placeReservoir(
     const lx = 6 + rng.int(SIZE - 12);
     const lz = 6 + rng.int(SIZE - 12);
     const dv = Math.hypot(lx - centre.x, lz - centre.z);
-    if (dv < RESERVOIR_NEAR || dv > RESERVOIR_FAR || !reservoirFits(cols, reserved, lx, lz)) continue;
+    if (dv < RESERVOIR_NEAR || dv > RESERVOIR_FAR) continue;
+    if (avoid) {
+      const dc = Math.hypot(avoid.x - centre.x, avoid.z - centre.z);
+      const cos = ((lx - centre.x) * (avoid.x - centre.x) + (lz - centre.z) * (avoid.z - centre.z)) / (dv * dc);
+      if (cos > FLOOD_OFF_VENT) continue;
+    }
+    if (!reservoirFits(cols, reserved, lx, lz)) continue;
     const ux = (centre.x - lx) / dv;
     const uz = (centre.z - lz) / dv;
     const dam: Reservoir['dam'] = [];
-    for (let dz = -7; dz <= 7; dz++)
-      for (let dx = -7; dx <= 7; dx++) {
+    for (let dz = -RES_REACH; dz <= RES_REACH; dz++)
+      for (let dx = -RES_REACH; dx <= RES_REACH; dx++) {
         const r2 = dx * dx + dz * dz;
         if (r2 > WALL_R2) continue;
         const i = cellIndex(lx + dx, lz + dz);
@@ -557,7 +579,11 @@ function placeReservoir(
           for (let y = level - 2; y <= level; y++) dam.push({ x: lx + dx, y, z: lz + dz }); // the whole wall, to the floor
       }
     carveChannel(cols, reserved, lx, lz, dv, ux, uz, level, ground);
-    return { dam, basin: { x0: lx - 6, z0: lz - 6, x1: lx + 6, z1: lz + 6 }, burstTick };
+    return {
+      dam,
+      basin: { x0: lx - BASIN_HALF, z0: lz - BASIN_HALF, x1: lx + BASIN_HALF, z1: lz + BASIN_HALF },
+      burstTick,
+    };
   }
   return null;
 }
@@ -575,7 +601,7 @@ function carveChannel(
   level: number,
   ground: number,
 ): void {
-  const from = 8;
+  const from = RES_REACH + 1;
   const to = dv - 2;
   for (let z = 0; z < SIZE; z++)
     for (let x = 0; x < SIZE; x++) {
@@ -699,6 +725,53 @@ function placeScrub(
   return placed >= SCRUB_COUNT;
 }
 
+// Gas: the fumarole opens in the village street, on the column nearest the village centre outside every hut.
+function placeFumarole(huts: Hut[], centre: { x: number; z: number }): { x: number; z: number } {
+  const cx = Math.round(centre.x);
+  const cz = Math.round(centre.z);
+  for (let r = 0; ; r++)
+    for (let dz = -r; dz <= r; dz++)
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const x = cx + dx;
+        const z = cz + dz;
+        if (!huts.some((h) => x >= h.x && x < h.x + h.w && z >= h.z && z < h.z + h.d)) return { x, z };
+      }
+}
+
+// Wildfire: a carpet of dry grass (one LEAF on the ground) up to the house walls and GRASS_REACH beyond the village
+// box, on the side facing the volcano (to GRASS_BACK past the centre line). Fire runs through it face to face, so
+// embers or lava anywhere in it burn the houses unless a firebreak is cut; the far side and the safe point stay bare,
+// so the way out does not burn. Trees within GRASS_REACH + 2 of the box are felled.
+function dryGrass(
+  cols: Column[],
+  huts: Hut[],
+  box: Box,
+  crater: Crater,
+  centre: { x: number; z: number },
+  safe: { x: number; z: number },
+): void {
+  const len = Math.hypot(crater.x - centre.x, crater.z - centre.z);
+  const ux = (crater.x - centre.x) / len;
+  const uz = (crater.z - centre.z) / len;
+  for (let z = 0; z < SIZE; z++)
+    for (let x = 0; x < SIZE; x++) {
+      const col = cols[cellIndex(x, z)];
+      const d = boxDistance(box, x, z);
+      if (d <= GRASS_REACH + 2 && col.tree > 0) {
+        // Grassland, not forest: a crown overhanging a firebreak is canopy the clear order cannot cut (terrain under a
+        // crown is the ground), so trees near the village would carry the fire over any break.
+        col.tree = 0;
+        col.leaf = undefined;
+      }
+      if (!col.land || col.rock || col.water >= 0 || col.ash || col.ice !== undefined) continue;
+      if (d > GRASS_REACH || (x - centre.x) * ux + (z - centre.z) * uz < -GRASS_BACK) continue;
+      if (Math.abs(x - safe.x) + Math.abs(z - safe.z) <= GRASS_SAFE) continue;
+      if (huts.some((h) => x >= h.x && x < h.x + h.w && z >= h.z && z < h.z + h.d)) continue;
+      col.grass = true;
+    }
+}
+
 // Biome and hazard surface dressing: glacier caps and patches, the lahar cap and the slope ash. Columns only.
 function dress(cols: Column[], crater: Crater, centre: { x: number; z: number }, plan: Plan, aux: Rng): void {
   const span = crater.summit - MIN_GROUND;
@@ -714,14 +787,16 @@ function dress(cols: Column[], crater: Crater, centre: { x: number; z: number },
   for (let i = 0; i < cols.length; i++) {
     const col = cols[i];
     if (lahar && col.land && col.tree === 0 && col.water < 0 && col.top > MIN_GROUND) col.ash = true; // ash over the land
-    if (lahar && !glacier && col.rock) {
+    if (lahar) {
       const x = i % SIZE;
       const z = (i - x) / SIZE;
       const dx = x - crater.x;
       const dz = z - crater.z;
       const along = dx * ux + dz * uz;
       const across = Math.abs(dx * uz - dz * ux);
-      if (along >= crater.rimRadius - 1 && along <= crater.rimRadius + 4 && across <= 3) col.ice = 2;
+      if (!glacier && col.rock && along >= crater.rimRadius - 1 && along <= crater.rimRadius + 4 && across <= 3) col.ice = 2;
+      // A tongue of ice fills the gully floor down the cone; it slumps into mud at the level's laharTick.
+      if (col.land && along > crater.rimRadius + 2 && along <= LAHAR_TONGUE * len && across <= 2) col.ice = LAHAR_ICE;
     }
     if (!col.rock) continue;
     if (glacier) {
@@ -739,18 +814,31 @@ function dress(cols: Column[], crater: Crater, centre: { x: number; z: number },
   }
 }
 
-// Second vent: a fissure on the flank facing away from the gully.
-function secondVent(cols: Column[], crater: Crater, centre: { x: number; z: number }, aux: Rng): Vent | null {
-  const len = Math.hypot(crater.x - centre.x, crater.z - centre.z);
-  const ux = (crater.x - centre.x) / len;
-  const uz = (crater.z - centre.z) / len;
-  for (let k = crater.rimRadius + 3; k <= crater.rimRadius + 8; k++) {
-    const side = aux.int(3) - 1;
-    const x = Math.round(crater.x + ux * k - uz * side);
-    const z = Math.round(crater.z + uz * k + ux * side);
+// Which side of a box faces the point (x, z) most: 0 the z0 side, 1 the x1 side, 2 the z1 side, 3 the x0 side (the
+// solver's rectangle sides use the same order).
+function facingSide(box: Box, x: number, z: number): number {
+  const vx = x - (box.x0 + box.x1 - 1) / 2;
+  const vz = z - (box.z0 + box.z1 - 1) / 2;
+  const facing = [-vz, vx, vz, -vx];
+  return facing.indexOf(Math.max(...facing));
+}
+
+// Second vent: a flank fissure that opens in the fields FISSURE_OUT columns outside the middle of one of the two
+// village sides next to the side facing the crater (the first of the two, in an aux-picked order, that is dry land).
+// Its lava spreads into the houses on that side, where a wall facing the crater does not stand. (It used to sit on the
+// cone's far flank, and its lava never came near the village.)
+function secondVent(cols: Column[], crater: Crater, box: Box, aux: Rng): Vent | null {
+  const front = facingSide(box, crater.x, crater.z);
+  const first = aux.int(2) === 0 ? 1 : 3;
+  for (const turn of [first, 4 - first]) {
+    const side = (front + turn) % 4;
+    const cx = Math.round((box.x0 + box.x1 - 1) / 2);
+    const cz = Math.round((box.z0 + box.z1 - 1) / 2);
+    const x = side === 1 ? box.x1 - 1 + FISSURE_OUT : side === 3 ? box.x0 - FISSURE_OUT : cx;
+    const z = side === 0 ? box.z0 - FISSURE_OUT : side === 2 ? box.z1 - 1 + FISSURE_OUT : cz;
     if (!inMap(x, z)) continue;
     const col = cols[cellIndex(x, z)];
-    if (!col.rock || col.top < MIN_GROUND + 2) continue;
+    if (!col.land || col.water >= 0 || col.top <= SEA + 1) continue;
     return { x, y: col.top, z, rate: SECOND_VENT_RATE };
   }
   return null;
@@ -822,6 +910,7 @@ function buildWorld(seed: number, cols: Column[], huts: Hut[], ground: number, s
       for (let y = col.top; y <= col.water; y++) world.set(x, y, z, Mat.WATER);
       for (let y = col.top; y < col.top + col.tree; y++) world.set(x, y, z, Mat.WOOD);
       if (col.ash) world.set(x, col.top, z, Mat.ASH);
+      if (col.grass) world.set(x, col.top, z, Mat.LEAF);
     }
   for (let z = 0; z < SIZE; z++)
     for (let x = 0; x < SIZE; x++) {
@@ -903,13 +992,14 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
   const reserved = new Uint8Array(SIZE * SIZE);
   if (!flattenVillage(cols, box, site.ground, reserved)) return null;
   carveGully(cols, crater, centre, site.ground, box, reserved);
+
   for (let k = 0; k < POND_COUNT; k++) placeLake(cols, crater, reserved, rng);
   outcrops(cols, reserved, rng);
 
   const flood = plan.hazards.includes('flood');
   let reservoir: Reservoir | undefined;
   if (flood || farm) {
-    const basin = placeReservoir(cols, reserved, centre, site.ground, flood ? 60 + aux.int(241) : -1, aux);
+    const basin = placeReservoir(cols, reserved, centre, site.ground, flood ? 60 + aux.int(241) : -1, flood ? crater : null, aux);
     if (!basin) return null;
     reservoir = basin;
   }
@@ -920,6 +1010,10 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
   if (plan.hazards.includes('wildfire') && treeless && !placeScrub(cols, reserved, crater, centre, aux)) return null;
 
   rockyShore(cols);
+  const safe = pickSafe(cols, crater, centre);
+  if (!safe) return null;
+  if (plan.hazards.includes('wildfire')) dryGrass(cols, huts, box, crater, centre, safe);
+  const fumarole = plan.hazards.includes('gas') ? placeFumarole(huts, centre) : undefined;
   const surface = surfaceMats(plan.biome, box);
   const pockets = plan.biome === 'desert' ? oilPockets(cols, reserved, crater, centre, aux) : [];
   if (!pockets) return null;
@@ -937,12 +1031,11 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
     { x: crater.x, y: crater.floor, z: crater.z, rate: plan.hazards.includes('lava') ? VENT_RATE : VENT_RATE / 2 },
   ];
   if (plan.modifiers.includes('secondVent')) {
-    const v2 = secondVent(cols, crater, centre, aux);
+    const v2 = secondVent(cols, crater, box, aux);
     if (!v2) return null;
     vents.push(v2);
   }
-  const safe = pickSafe(cols, crater, centre);
-  if (!safe || !reachesSafe(world, huts, safe)) return null;
+  if (!reachesSafe(world, huts, safe)) return null;
   return {
     seed,
     world,
@@ -956,7 +1049,8 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
     hazards: plan.hazards,
     modifiers: plan.modifiers,
     reservoir,
-    quakeTick: plan.modifiers.includes('quake') ? 100 + aux.int(401) : undefined,
+    quakeTick: plan.modifiers.includes('quake') ? QUAKE_FIRST + aux.int(QUAKE_SPREAD) : undefined,
+    fumarole,
   };
 }
 
@@ -972,6 +1066,23 @@ export function generateLevel(seed: number, options: LevelOptions = {}): Level {
     }
   }
   throw new Error(`no valid level for seed ${seed} in ${MAX_ATTEMPTS} attempts`);
+}
+
+// The same island with the same village and crater but none of the level's hazards or modifiers: the level's biome,
+// lava only, built from the attempt sub-seed the level came from. Null when that build misses a structural constraint
+// or ends up with a different village or main vent (validation then rejects the level).
+export function plainTwin(level: Level): Level | null {
+  const attempts = attemptsOf.get(level);
+  if (attempts === undefined) throw new Error('level was not made by generateLevel');
+  const sub = attempts === 1 ? level.seed : level.seed * 31 + attempts - 1;
+  const twin = buildLevel(level.seed, sub, planFor({ biome: level.biome }));
+  if (!twin) return null;
+  const same =
+    JSON.stringify(twin.buildings) === JSON.stringify(level.buildings) &&
+    JSON.stringify(twin.vents[0]) === JSON.stringify(level.vents[0]) &&
+    twin.safe.x === level.safe.x &&
+    twin.safe.z === level.safe.z;
+  return same ? twin : null;
 }
 
 export function describeLevel(level: Level): LevelInfo {

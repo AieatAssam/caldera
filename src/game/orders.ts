@@ -79,6 +79,8 @@ export const PIT_MATS: number[] = [Mat.SOIL, Mat.SAND, Mat.GRAVEL];
 export const MACHINE_CLAIM_BASE = 10000;
 
 const RETRY_TICKS = 15;
+// An idle villager whose search found nothing waits 15, 30, 60 ... ticks before the next one, capped here.
+const RETRY_MAX = 8 * RETRY_TICKS;
 const SAFE_KEEP = 2; // no borrow pit or spoil within this many columns of the safe point
 // Task refs: order id * SLOT + task index. Free refs (spoil dump or borrow pit) are -(column + 2).
 const SLOT = 65536;
@@ -137,7 +139,8 @@ export function planOrder(g: Game, spec: OrderSpec): Plan | null {
       break;
     case 'berm':
       if (!inRange(spec.height, 1, 6)) return null;
-      targets = cols.map((c) => Math.min(w.h, top[c] + spec.height));
+      // Height above the ground, under any vegetation (which is cut first, see modeOf).
+      targets = cols.map((c) => Math.min(w.h, groundUnder(g, c) + spec.height));
       break;
     case 'dam': {
       const crest = Math.min(w.h, Math.max(top[c0], top[c1]) + 1);
@@ -174,15 +177,23 @@ function clearPlan(g: Game, spec: Extract<OrderSpec, { kind: 'clear' }>): Plan |
         if (g.buildings.some((b) => x >= b.def.x && x < b.def.x + b.def.w && z >= b.def.z && z < b.def.z + b.def.d))
           continue;
         const col = x + z * w.w;
-        let y = t.top[col];
-        const top = y;
-        while (y > 0 && isTree(w.get(x, y - 1, z))) y--;
-        if (y === top || !isTree(t.topMat[col])) continue;
+        const y = groundUnder(g, col);
+        if (y === t.top[col] || !isTree(t.topMat[col])) continue;
         cols.push(col);
         targets.push(y);
       }
   }
   return { cols, targets, outlet: -1 };
+}
+
+// The column's top below any WOOD/LEAF resting on it (the column top itself when it is not vegetation).
+export function groundUnder(g: Game, col: number): number {
+  const { terrain: t, world: w } = g;
+  const x = col % w.w;
+  const z = (col - x) / w.w;
+  let y = t.top[col];
+  while (y > 0 && isTree(w.get(x, y - 1, z))) y--;
+  return y;
 }
 
 function isTree(m: number): boolean {
@@ -227,6 +238,10 @@ export class OrderBook {
   private block: Uint8Array;
   // Villager labour step rule.
   private readonly walk: Step = (t, x0, z0, x1, z1) => this.block[x1 + z1 * t.world.w] === 0 && t.canStep(x0, z0, x1, z1);
+  // Idle villagers whose last work search found nothing: next tick they may search again, and the gap doubles.
+  private readonly retry = new WeakMap<Worker, { at: number; gap: number }>();
+  // Set when a search for work found no reachable task (reset before each seekWork).
+  private missed = false;
 
   constructor(g: Game) {
     this.g = g;
@@ -447,6 +462,9 @@ export class OrderBook {
   modeOf(tk: Task): Mode | null {
     const t = this.g.terrain;
     const top = t.top[tk.col];
+    // Vegetation on a task column is cut before anything is built on it: soil on grass or a crown would sit on fuel
+    // that later burns away under it and leaves the earthwork hollow.
+    if (isTree(t.topMat[tk.col])) return 'dig';
     if (top < tk.targetTop) return 'fill';
     if (top > tk.targetTop && DIG_TICKS[t.topMat[tk.col]] !== undefined) return 'dig';
     return null;
@@ -578,7 +596,10 @@ export class OrderBook {
   private nearest(w: Worker, step: Step, ok: (c: number) => boolean): { col: number; path: Int32Array } | null {
     const { world: wd, terrain: t } = this.g;
     const path = findPathToAny(t, w.x, w.z, (x, z) => this.around(x + z * wd.w).some(ok), 8192, step);
-    if (!path) return null;
+    if (!path) {
+      this.missed = true;
+      return null;
+    }
     const end = path.length ? path[path.length - 1] : w.x + w.z * wd.w;
     let col = -1;
     let key = Infinity;
@@ -646,9 +667,22 @@ export class OrderBook {
     w.work = 0;
   }
 
+  // Work search for an idle villager. A search that finds no reachable task (orders over unreachable ground) backs
+  // off exponentially, so the search cost stays bounded however long the order is left unworked.
   private seekWork(v: Villager): boolean {
     if (!this.due(v.id)) return false;
-    return this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0), this.walk);
+    const r = this.retry.get(v);
+    if (r && this.g.world.tick < r.at) return false;
+    this.missed = false;
+    if (this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0), this.walk)) {
+      this.retry.delete(v);
+      return true;
+    }
+    if (this.missed) {
+      const gap = Math.min(RETRY_MAX, r ? 2 * r.gap : RETRY_TICKS);
+      this.retry.set(v, { at: this.g.world.tick + gap, gap });
+    }
+    return false;
   }
 
   // Fill task with no material: take over a reachable dig task, else dig a borrow pit.

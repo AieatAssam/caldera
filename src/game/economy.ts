@@ -1,4 +1,4 @@
-import { lineCols, planOrder, DIG_TICKS, type OrderSpec } from './orders';
+import { groundUnder, lineCols, planOrder, DIG_TICKS, type OrderSpec } from './orders';
 import type { Game } from './game';
 
 // Every cost is an integer number of budget units. Machine hire prices stay in MACHINES[kind].hire.
@@ -40,7 +40,8 @@ export function scoreOf(g: Game): Score {
 }
 
 // Upfront cost estimate for a spec against the current terrain: -1 when add() would reject it. Does not mutate g.
-// Dig cells are the layers above target on diggable columns (dams never dig); fill cells are the layers below target.
+// Dig cells are the vegetation on task columns plus the layers above target on diggable columns (dams never dig into
+// the ground); fill cells are the layers below target.
 // Spoil that a trench throws out is placed later, so the estimate leaves out its placement cost.
 export function estimateCost(g: Game, spec: OrderSpec): number {
   if (spec.kind === 'evacuate') return g.phase === 'over' ? -1 : 0;
@@ -55,7 +56,10 @@ export function estimateCost(g: Game, spec: OrderSpec): number {
   let dig = 0;
   let fill = 0;
   plan.cols.forEach((col, k) => {
-    const d = g.terrain.top[col] - plan.targets[k];
+    // Vegetation on the column is cut first (see OrderBook.modeOf), then the column is worked from the ground.
+    const ground = groundUnder(g, col);
+    dig += g.terrain.top[col] - ground;
+    const d = ground - plan.targets[k];
     if (d > 0 && spec.kind !== 'dam' && DIG_TICKS[g.terrain.topMat[col]] !== undefined) dig += d;
     else if (d < 0) fill -= d;
   });

@@ -4,7 +4,7 @@ import { World } from '../src/sim/world';
 import type { BuildingDef, Level, Vent } from '../src/game/level';
 import { Game, type Villager } from '../src/game/game';
 import { DIG_TICKS, FUSE_TICKS, type OrderSpec } from '../src/game/orders';
-import { findPath } from '../src/game/path';
+import { findPath, pathSearches } from '../src/game/path';
 
 const W = 32;
 const H = 16;
@@ -481,5 +481,40 @@ describe('firebreak', () => {
     for (let i = 0; i < 200; i++) g.step();
     expect(farLeaf(g)).toBe(0);
   });
+
+  it('a berm across the canopy cuts the vegetation first and stands on the ground beneath it', () => {
+    const g = new Game(canopyLevel());
+    g.startPrepare();
+    const o = g.orders.add({ kind: 'berm', x0: 12, z0: 10, x1: 16, z1: 10, height: 2 })!;
+    runUntil(g, () => o.status === 'done', 6000);
+    expect(o.status).toBe('done');
+    for (let x = 12; x <= 16; x++) {
+      expect(g.terrain.top[col(x, 10)], `berm top at ${x}`).toBe(TOP + 2);
+      for (let y = TOP; y <= TOP + 1; y++) expect(g.world.get(x, y, 10), `${x},${y}`).toBe(Mat.SOIL);
+    }
+  });
 });
 
+
+describe('labour retries', () => {
+  it('an order over unreachable ground costs a bounded number of path searches over 600 ticks', () => {
+    // Twenty villagers and a trench in a 3x3 pit whose ring is rock 12 high: no villager can reach a task.
+    const level = makeLevel({ residents: [10, 10] });
+    for (let x = 13; x <= 17; x++)
+      for (let z = 13; z <= 17; z++) {
+        const inside = x >= 14 && x <= 16 && z >= 14 && z <= 16;
+        if (!inside) fill(level.world, x, TOP, z, x, 12, z, Mat.ROCK);
+      }
+    const g = new Game(level);
+    const o = g.orders.add({ kind: 'trench', x0: 14, z0: 15, x1: 16, z1: 15, depth: 2 })!;
+    g.startPrepare();
+    const before = pathSearches.n;
+    for (let t = 0; t < 600; t++) g.step();
+    const searches = pathSearches.n - before;
+    expect(g.villagers.length).toBe(20);
+    expect(o.status).toBe('open');
+    expect(o.tasks.every((tk) => !tk.done)).toBe(true);
+    // Each idle villager searches at 15, 45, 105, 225, 345, 465, 585 ticks (the gap doubles to 120): 7 each.
+    expect(searches).toBeLessThanOrEqual(20 * 8);
+  });
+});

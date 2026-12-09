@@ -15,7 +15,11 @@ let heapF = new Int32Array(0);
 let heapN = new Int32Array(0);
 let heapLen = 0;
 
+// Searches started so far (every findPath / findPathToAny call), for the labour retry tests.
+export const pathSearches = { n: 0 };
+
 function ensure(n: number, heapCap: number): void {
+  pathSearches.n++;
   if (seen.length < n) {
     seen = new Uint32Array(n);
     done = new Uint32Array(n);

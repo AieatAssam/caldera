@@ -242,3 +242,40 @@ describe('default levels are unchanged', () => {
     expect(game.hash()).toBe(pin.e300);
   }, SIM_TIMEOUT);
 });
+
+describe('hazard features', () => {
+  const houses = (l: Level) => ({
+    x0: Math.min(...l.buildings.map((b) => b.x)),
+    x1: Math.max(...l.buildings.map((b) => b.x + b.w)) - 1,
+    z0: Math.min(...l.buildings.map((b) => b.z)),
+    z1: Math.max(...l.buildings.map((b) => b.z + b.d)) - 1,
+  });
+
+  it.each([1, 2, 3, 4])('second vent (seed %i) opens beside the village, not on the side facing the crater', (seed) => {
+    const level = generateLevel(seed, { modifiers: ['secondVent'] });
+    const [v1, v2] = level.vents;
+    const h = houses(level);
+    const cx = (h.x0 + h.x1) / 2;
+    const cz = (h.z0 + h.z1) / 2;
+    expect(Math.max(h.x0 - v2.x, v2.x - h.x1, h.z0 - v2.z, v2.z - h.z1)).toBeGreaterThan(0);
+    expect(Math.hypot(v2.x - cx, v2.z - cz)).toBeLessThan(Math.hypot(v1.x - cx, v1.z - cz));
+    // Facing directions from the village centre: the second vent is at least 45 degrees round from the crater.
+    const cos =
+      ((v1.x - cx) * (v2.x - cx) + (v1.z - cz) * (v2.z - cz)) /
+      (Math.hypot(v1.x - cx, v1.z - cz) * Math.hypot(v2.x - cx, v2.z - cz));
+    expect(cos).toBeLessThan(Math.SQRT1_2);
+  });
+
+  it.each([1, 2, 3, 4])('gas level (seed %i) has a fumarole in the village street, off every house', (seed) => {
+    const level = generateLevel(seed, { hazards: ['lava', 'gas'] });
+    const f = level.fumarole;
+    if (!f) throw new Error('gas level without a fumarole');
+    const h = houses(level);
+    expect(f.x).toBeGreaterThanOrEqual(h.x0 - 2);
+    expect(f.x).toBeLessThanOrEqual(h.x1 + 2);
+    expect(f.z).toBeGreaterThanOrEqual(h.z0 - 2);
+    expect(f.z).toBeLessThanOrEqual(h.z1 + 2);
+    for (const b of level.buildings) expect(f.x >= b.x && f.x < b.x + b.w && f.z >= b.z && f.z < b.z + b.d).toBe(false);
+    expect(generateLevel(seed).fumarole).toBeUndefined();
+  });
+});

@@ -16,9 +16,12 @@ export interface BuildingDef {
   residents: number;
 }
 
-export type Biome = 'jungle' | 'glacier' | 'desert' | 'farmland';
-export type Hazard = 'lava' | 'lahar' | 'flood' | 'ashfall' | 'wildfire' | 'gas';
-export type Modifier = 'secondVent' | 'quake' | 'rain' | 'night';
+export const BIOMES = ['jungle', 'glacier', 'desert', 'farmland'] as const;
+export const HAZARDS = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas'] as const;
+export const MODIFIERS = ['secondVent', 'quake', 'rain', 'night'] as const;
+export type Biome = (typeof BIOMES)[number];
+export type Hazard = (typeof HAZARDS)[number];
+export type Modifier = (typeof MODIFIERS)[number];
 
 export interface LevelOptions {
   biome?: Biome;
@@ -49,4 +52,6 @@ export interface Level {
   modifiers?: Modifier[];
   reservoir?: Reservoir;
   quakeTick?: number; // eruption tick of the quake, when the 'quake' modifier is on
+  // Gas levels: a fumarole in the village street; it opens GAS_SEEP_LEAD (hazards.ts) ticks before the eruption.
+  fumarole?: { x: number; z: number };
 }
