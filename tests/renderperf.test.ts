@@ -11,6 +11,7 @@ import { Game } from '../src/game/game';
 // Node measurements of the render path on the real generated campaign world (level 1, 128x56x128). Each figure prints
 // its actual value. Bounds are generous (about 3x the targets in REVIEW 2.2-2.5) so they catch regressions, not noise.
 // GitHub's shared runner meshes about 5x slower than a dev machine (full mesh 128 ms vs 25 ms), so time bounds widen there.
+declare const process: { env: Record<string, string | undefined> };
 const SLOW = process.env.CI ? 4 : 1;
 const IDLE_MS = 0.45 * SLOW; // target 0.15
 const ERUPTION_MS = 6 * SLOW; // target 2 (median per update)
