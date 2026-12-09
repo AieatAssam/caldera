@@ -190,7 +190,7 @@ test.describe('m7 hazard visuals and counters', () => {
     await page.goto(`/?renderer=webgl2&level=${entryWith(list, 'lahar', null)}`);
     await ready(page);
     await expect(page.locator('#chips')).toContainText('LAHAR');
-    await expect(page.locator('#survey-hints')).toContainText('Lahar: the ice in the gully slumps to mud early in the eruption');
+    await expect(page.locator('#survey-hints')).toContainText('Lahar: mud stalls at walls and bakes where lava meets it');
     await page.screenshot({ path: `${SHOT}/m7-lahar.png` });
   });
 
