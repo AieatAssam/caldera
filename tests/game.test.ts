@@ -4,7 +4,7 @@ import { World } from '../src/sim/world';
 import type { BuildingDef, Level } from '../src/game/level';
 import { Terrain } from '../src/game/terrain';
 import { findPath, findPathToAny } from '../src/game/path';
-import { EXPOSURE_LIMIT, Game, WALK_TICKS } from '../src/game/game';
+import { EXPOSURE_LIMIT, Game, type GameOptions, WALK_TICKS } from '../src/game/game';
 
 const W = 24;
 const H = 16;
@@ -354,3 +354,72 @@ describe('Game', () => {
     expect(a.hash()).not.toBe(h599);
   });
 });
+
+describe('GameOptions', () => {
+  const stepsToDie = (g: Game, cap: number): number => {
+    let n = 0;
+    while (g.villagers[0].alive && n < cap) {
+      g.step();
+      n++;
+    }
+    return n;
+  };
+
+  it('hash is unchanged by explicitly passing the defaults', () => {
+    const base = new Game(makeLevel()).hash();
+    expect(new Game(makeLevel(), {}).hash()).toBe(base);
+    expect(
+      new Game(makeLevel(), {
+        walkMul: 1,
+        digMul: 1,
+        exposureMul: 1,
+        surfaceChargeRadius: 2,
+        drilledCharges: true,
+      }).hash(),
+    ).toBe(base);
+  });
+
+  it('a non-default option changes the hash', () => {
+    const base = new Game(makeLevel()).hash();
+    expect(new Game(makeLevel(), { walkMul: 0.75 }).hash()).not.toBe(base);
+    expect(new Game(makeLevel(), { machines: ['pump'] }).hash()).not.toBe(base);
+  });
+
+  it('walkMul scales the villager step cooldown', () => {
+    const cooldown = (opts: GameOptions): number => {
+      const g = new Game(makeLevel(), opts);
+      const v = g.villagers[0];
+      const path = findPath(g.terrain, v.x, v.z, 10, 10);
+      if (!path) throw new Error('no path');
+      v.path = path;
+      v.pathPos = 0;
+      g.move(v);
+      return v.cooldown;
+    };
+    expect(cooldown({})).toBe(WALK_TICKS);
+    expect(cooldown({ walkMul: 0.5 })).toBe(Math.ceil(WALK_TICKS * 0.5));
+  });
+
+  it('exposureMul raises the exposure a villager survives', () => {
+    const die = (opts: GameOptions): number => {
+      const g = new Game(makeLevel(), opts);
+      g.startPrepare();
+      g.startEruption();
+      for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) for (let y = 4; y <= 5; y++) g.world.set(x, y, z, Mat.FUMES);
+      return stepsToDie(g, 200);
+    };
+    const normal = die({});
+    expect(normal).toBeLessThan(EXPOSURE_LIMIT);
+    expect(die({ exposureMul: 2 })).toBeGreaterThan(normal);
+  });
+
+  it('machines restricts which machines the fleet can hire', () => {
+    const rich = { ...makeLevel(), budget: 1e9 };
+    const restricted = new Game(rich, { machines: ['excavator'] });
+    expect(restricted.fleet.hire('drill')).toBeNull();
+    expect(restricted.fleet.hire('excavator')).not.toBeNull();
+    const open = new Game({ ...makeLevel(), budget: 1e9 });
+    expect(open.fleet.hire('drill')).not.toBeNull();
+  });
+});
+

@@ -325,3 +325,17 @@ describe('determinism', () => {
     expect(scenario(801)).not.toBe(a);
   });
 });
+
+describe('economy: firebreak estimate', () => {
+  it('prices a clear as the cells of canopy above the ground it strips', () => {
+    const world = new World(W, H, D, 7);
+    for (let y = 0; y <= 2; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) world.set(x, y, z, Mat.ROCK);
+    for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) world.set(x, 3, z, Mat.SOIL);
+    for (let x = 12; x <= 14; x++) world.set(x, 4, 10, Mat.LEAF);
+    const level: Level = { seed: 1, world, vents: [], buildings: [HUT_A, HUT_B], safe: SAFE, prepTicks: 10, eruptionTicks: 10, budget: 0 };
+    const g = new Game(level);
+    const clear: OrderSpec = { kind: 'clear', x0: 12, z0: 10, x1: 14, z1: 10 };
+    expect(estimateCost(g, clear)).toBe(3 * COSTS.wageDig);
+  });
+});
+

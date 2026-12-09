@@ -4,7 +4,8 @@ import type { World } from '../sim/world';
 import type { BuildingDef, Level } from './level';
 import { OrderBook } from './orders';
 import { CHEAPEST_ACTION, COSTS } from './economy';
-import { Fleet } from './machines';
+import { Fleet, type MachineKind } from './machines';
+import { runHazards } from './hazards';
 import { findPathToAny } from './path';
 import { DX, DZ, Terrain } from './terrain';
 
@@ -30,16 +31,41 @@ export interface Villager {
 export interface Building {
   def: BuildingDef;
   cells: Int32Array; // grid indices of the WOOD cells captured at construction
+  floor: number; // lowest WOOD y: the ground level of the footprint
+  roof: number; // one above the highest WOOD y
+  wet: number; // consecutive ticks flooded (see INUNDATION_TICKS)
   destroyed: boolean;
 }
 
 // Orders hook: returning true skips the default movement for this villager this tick.
 export type VillagerBrain = (g: Game, v: Villager) => boolean;
 
+export interface GameOptions {
+  walkMul?: number; // villager ticks per step multiplier (0.75 = faster)
+  digMul?: number; // villager dig ticks multiplier
+  exposureMul?: number; // scales EXPOSURE_LIMIT
+  machines?: readonly MachineKind[]; // machines that may be hired; undefined = all
+  surfaceChargeRadius?: 1 | 2; // cap on depth-0 charge radius
+  drilledCharges?: boolean; // false rejects depth >= 1 charges
+}
+
+export interface ResolvedOptions {
+  walkMul: number;
+  digMul: number;
+  exposureMul: number;
+  machines?: readonly MachineKind[];
+  surfaceChargeRadius: 1 | 2;
+  drilledCharges: boolean;
+}
+
 export const WALK_TICKS = 4;
 export const EXPOSURE_LIMIT = 60;
 // A vent's lava searches this many cells up from the vent for the first cell it can fill.
 export const VENT_REACH = 12;
+// Consecutive flooded ticks (water, mud or lava at ground level around, or inside, the footprint) that destroy a hut.
+export const INUNDATION_TICKS = 45;
+// Night walks this much slower (ticks per step, rounded up).
+const NIGHT_WALK_MUL = 1.25;
 
 function woodCells(w: World, def: BuildingDef): Int32Array {
   const cells: number[] = [];
@@ -50,6 +76,20 @@ function woodCells(w: World, def: BuildingDef): Int32Array {
         if (w.cells[i] === Mat.WOOD) cells.push(i);
       }
   return Int32Array.from(cells);
+}
+
+// Lowest and highest+1 WOOD y in the footprint.
+function woodSpan(w: World, def: BuildingDef): { floor: number; roof: number } {
+  let floor = w.h;
+  let roof = 0;
+  for (let y = 0; y < w.h; y++)
+    for (let z = def.z; z < def.z + def.d; z++)
+      for (let x = def.x; x < def.x + def.w; x++)
+        if (w.cells[w.idx(x, y, z)] === Mat.WOOD) {
+          floor = Math.min(floor, y);
+          roof = Math.max(roof, y + 1);
+        }
+  return { floor, roof };
 }
 
 // Nearest walkable column in the ring just outside the footprint (scan order breaks ties).
@@ -88,6 +128,16 @@ function isHot(m: number): boolean {
   return m === Mat.LAVA || m === Mat.FIRE;
 }
 
+// Liquids that flood a building (water from a burst or rain, mud from a lahar, lava).
+function isFlood(m: number): boolean {
+  return m === Mat.WATER || m === Mat.MUD || m === Mat.LAVA;
+}
+
+// Materials that load a roof until it collapses.
+function isRoofLoad(m: number): boolean {
+  return m === Mat.ASH || m === Mat.MUD || m === Mat.GRAVEL || m === Mat.SAND;
+}
+
 function fnv1a(s: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
@@ -98,6 +148,7 @@ export class Game {
   readonly level: Level;
   readonly world: World;
   readonly terrain: Terrain;
+  readonly options: ResolvedOptions;
   phase: Phase = 'survey';
   phaseTick = 0;
   villagers: Villager[] = [];
@@ -108,19 +159,39 @@ export class Game {
   readonly depot: number; // column the charge crews fetch dynamite from
   budget: number; // 0 = unlimited
   spent = 0;
+  private readonly walkTicks: number;
+  private readonly exposureLimit: number;
 
-  constructor(level: Level) {
+  constructor(level: Level, options: GameOptions = {}) {
     this.level = level;
     this.world = level.world;
     this.terrain = new Terrain(level.world);
+    this.options = {
+      walkMul: options.walkMul ?? 1,
+      digMul: options.digMul ?? 1,
+      exposureMul: options.exposureMul ?? 1,
+      machines: options.machines,
+      surfaceChargeRadius: options.surfaceChargeRadius ?? 2,
+      drilledCharges: options.drilledCharges ?? true,
+    };
+    this.walkTicks = Math.ceil(WALK_TICKS * (level.modifiers?.includes('night') ? NIGHT_WALK_MUL : 1) * this.options.walkMul);
+    this.exposureLimit = EXPOSURE_LIMIT * this.options.exposureMul;
     this.buildings = level.buildings.map((def) => ({
       def,
       cells: woodCells(level.world, def),
+      ...woodSpan(level.world, def),
+      wet: 0,
       destroyed: false,
     }));
     this.budget = level.budget;
     this.orders = new OrderBook(this);
     this.fleet = new Fleet(this);
+    const allowed = this.options.machines;
+    if (allowed) {
+      // Hire is the only way a machine enters the fleet, so the restriction wraps it.
+      const hire = this.fleet.hire.bind(this.fleet);
+      this.fleet.hire = (kind) => (allowed.includes(kind) ? hire(kind) : null);
+    }
     this.brain = (g, v) => this.orders.brain(g, v);
     const first = spawnColumn(this.terrain, level.buildings[0]);
     this.depot = first.x + first.z * level.world.w;
@@ -174,6 +245,7 @@ export class Game {
   step(): void {
     if (this.phase === 'survey' || this.phase === 'over') return;
     if (this.phase === 'eruption') this.emitVents();
+    runHazards(this);
     simStep(this.world);
     this.terrain.refreshAwake();
     this.orders.update();
@@ -209,6 +281,11 @@ export class Game {
 
   hash(): string {
     const parts = [worldHash(this.world), this.phase, String(this.phaseTick), String(this.budget), String(this.spent)];
+    const o = this.options;
+    if (o.walkMul !== 1 || o.digMul !== 1 || o.exposureMul !== 1 || o.machines || o.surfaceChargeRadius !== 2 || !o.drilledCharges)
+      parts.push(
+        `opt ${o.walkMul} ${o.digMul} ${o.exposureMul} ${o.surfaceChargeRadius} ${+o.drilledCharges} ${o.machines?.join(',') ?? '*'}`,
+      );
     for (const v of this.villagers)
       parts.push(
         [
@@ -228,7 +305,8 @@ export class Game {
           v.work,
         ].join(' '),
       );
-    for (const b of this.buildings) parts.push(`${+b.destroyed} ${b.cells.join(',')}`);
+    for (const b of this.buildings)
+      parts.push(`${+b.destroyed} ${b.cells.join(',')}${b.wet > 0 ? ` wet ${b.wet}` : ''}`);
     const orderNums: number[] = [];
     this.orders.hashInto((n) => orderNums.push(n));
     parts.push(orderNums.join(','));
@@ -306,7 +384,7 @@ export class Game {
     if (w.get(v.x, feetY, v.z) === Mat.FUMES) add += 2;
     if (PROPS[t.topMat[col]].phase === 'liquid') add += 1; // swimming
     v.exposure = add > 0 ? v.exposure + add : Math.max(0, v.exposure - 1);
-    if (v.exposure >= EXPOSURE_LIMIT) {
+    if (v.exposure >= this.exposureLimit) {
       this.kill(v);
       return;
     }
@@ -360,14 +438,59 @@ export class Game {
     if (v.carrying > 0) this.charge(COSTS.wageHaulPerStep);
     v.x = x;
     v.z = z;
-    v.cooldown = this.orders.road[x + z * this.world.w] ? WALK_TICKS / 2 : WALK_TICKS;
+    v.cooldown = this.orders.road[x + z * this.world.w] ? Math.ceil(this.walkTicks / 2) : this.walkTicks;
   }
 
+  // A hut falls when its ground is under water, mud or lava for INUNDATION_TICKS in a row, or when ash, mud, gravel or
+  // sand stacks 3 high on half its roof.
   private updateBuilding(b: Building): void {
     if (b.destroyed) return;
     const w = this.world;
     let standing = 0;
     for (const i of b.cells) if (w.cells[i] === Mat.WOOD && w.meta[i] === 0) standing++;
-    if (standing * 2 < b.cells.length) b.destroyed = true;
+    if (standing * 2 < b.cells.length) {
+      b.destroyed = true;
+      return;
+    }
+    b.wet = this.flooded(b) ? b.wet + 1 : 0;
+    if (b.wet >= INUNDATION_TICKS || this.roofLoaded(b)) b.destroyed = true;
+  }
+
+  // Half the ground-level ring around the footprint, or half the footprint at ground+1, is flood.
+  private flooded(b: Building): boolean {
+    const { def, floor } = b;
+    const w = this.world;
+    const t = this.terrain;
+    let ring = 0;
+    let ringWet = 0;
+    for (let z = def.z - 1; z <= def.z + def.d; z++)
+      for (let x = def.x - 1; x <= def.x + def.w; x++) {
+        const inside = x >= def.x && x < def.x + def.w && z >= def.z && z < def.z + def.d;
+        if (inside || x < 0 || z < 0 || x >= w.w || z >= w.d) continue;
+        ring++;
+        // The ground-level cell of a column is the one just below its top, which is the liquid itself when submerged.
+        if (isFlood(w.get(x, t.top[x + z * w.w] - 1, z))) ringWet++;
+      }
+    let inside = 0;
+    let insideWet = 0;
+    for (let z = def.z; z < def.z + def.d; z++)
+      for (let x = def.x; x < def.x + def.w; x++) {
+        inside++;
+        if (isFlood(w.get(x, floor + 1, z))) insideWet++;
+      }
+    return (ring > 0 && ringWet * 2 >= ring) || insideWet * 2 >= inside;
+  }
+
+  private roofLoaded(b: Building): boolean {
+    const { def, roof } = b;
+    const w = this.world;
+    let loaded = 0;
+    for (let z = def.z; z < def.z + def.d; z++)
+      for (let x = def.x; x < def.x + def.w; x++) {
+        let stacked = true;
+        for (let k = 0; k < 3 && stacked; k++) stacked = isRoofLoad(w.get(x, roof + k, z));
+        if (stacked) loaded++;
+      }
+    return loaded * 2 >= def.w * def.d;
   }
 }

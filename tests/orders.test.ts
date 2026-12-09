@@ -446,3 +446,40 @@ describe('gameplay', () => {
     expect(g.saved).toBe(true);
   });
 });
+
+describe('firebreak', () => {
+  // One row of LEAF canopy along z=10 on the soil top (y=7), from x 10 to 20.
+  function canopyLevel(): Level {
+    const level = makeLevel();
+    for (let x = 10; x <= 20; x++) level.world.set(x, TOP, 10, Mat.LEAF);
+    return level;
+  }
+  const farLeaf = (g: Game): number => {
+    let n = 0;
+    for (let x = 16; x <= 20; x++) if (g.world.get(x, TOP, 10) === Mat.LEAF) n++;
+    return n;
+  };
+
+  it('stops a fire at the cut and leaves the far canopy standing', () => {
+    const g = new Game(canopyLevel());
+    g.startPrepare();
+    const o = g.orders.add({ kind: 'clear', x0: 13, z0: 10, x1: 14, z1: 10 })!;
+    runUntil(g, () => o.status === 'done', 6000);
+    expect(o.status).toBe('done');
+    expect(farLeaf(g)).toBe(5);
+    g.startEruption();
+    g.world.set(10, TOP, 10, Mat.LAVA); // a lava cell lights the first canopy cell
+    for (let i = 0; i < 200; i++) g.step();
+    expect(farLeaf(g)).toBe(5);
+  });
+
+  it('lets the same fire burn the far canopy when no cut is made', () => {
+    const g = new Game(canopyLevel());
+    g.startPrepare();
+    g.startEruption();
+    g.world.set(10, TOP, 10, Mat.LAVA); // a lava cell lights the first canopy cell
+    for (let i = 0; i < 200; i++) g.step();
+    expect(farLeaf(g)).toBe(0);
+  });
+});
+

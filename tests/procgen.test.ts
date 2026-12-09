@@ -200,3 +200,41 @@ describe('generateLevel calm prepare', () => {
     SIM_TIMEOUT,
   );
 });
+
+// Default levels are pinned: the hashes below were taken before the variation work (biomes, hazards, modifiers), and
+// generateLevel(seed) with no options must keep producing them.
+describe('default levels are unchanged', () => {
+  const fnv = (s: string): string => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+    return (h >>> 0).toString(16).padStart(8, '0');
+  };
+  const PINNED: Record<number, { struct: string; cells: string; t0: string; e300: string }> = {
+    1: { struct: '075cc6be', cells: 'cd1944eb', t0: '9ec30d85', e300: '5593b2a4' },
+    2: { struct: '02d48b8e', cells: '4eb9d97a', t0: 'cb070189', e300: 'a8fb130b' },
+    3: { struct: 'fd911fa7', cells: 'd5356dfa', t0: '36d610b4', e300: 'aaa017af' },
+  };
+
+  it.each([1, 2, 3])('seed %i: structure, cells and game hashes match the pinned values', (seed) => {
+    const level = generateLevel(seed);
+    const pin = PINNED[seed];
+    const struct = fnv(
+      JSON.stringify({
+        v: level.vents,
+        b: level.buildings,
+        s: level.safe,
+        p: level.prepTicks,
+        e: level.eruptionTicks,
+        bud: level.budget,
+      }),
+    );
+    expect(struct).toBe(pin.struct);
+    expect(fnv(level.world.cells.join(','))).toBe(pin.cells);
+    expect(new Game(generateLevel(seed)).hash()).toBe(pin.t0);
+    const game = new Game(generateLevel(seed));
+    game.startPrepare();
+    game.startEruption();
+    for (let i = 0; i < 300; i++) game.step();
+    expect(game.hash()).toBe(pin.e300);
+  }, SIM_TIMEOUT);
+});

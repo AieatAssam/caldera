@@ -5,7 +5,7 @@ import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
 import { COSTS } from './economy';
 
-export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump';
+export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump' | 'clear';
 
 export type OrderSpec =
   | { kind: 'trench'; x0: number; z0: number; x1: number; z1: number; depth: number; priority?: number }
@@ -14,6 +14,7 @@ export type OrderSpec =
   | { kind: 'road'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'charge'; x: number; z: number; radius: number; depth?: number; priority?: number }
   | { kind: 'pump'; x0: number; z0: number; x1: number; z1: number; priority?: number }
+  | { kind: 'clear'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'evacuate' };
 
 // What a spec resolves to: task columns, each column's target top, and the pump outlet (-1 otherwise).
@@ -70,6 +71,7 @@ export const DIG_TICKS: Partial<Record<number, number>> = {
   [Mat.GRAVEL]: 12,
   [Mat.SOIL]: 16,
   [Mat.WOOD]: 30,
+  [Mat.LEAF]: 4,
   [Mat.ROCK]: 80,
 };
 export const PIT_MATS: number[] = [Mat.SOIL, Mat.SAND, Mat.GRAVEL];
@@ -82,7 +84,7 @@ const SAFE_KEEP = 2; // no borrow pit or spoil within this many columns of the s
 const SLOT = 65536;
 // Carrying token for dynamite; not a Mat.
 const DYNAMITE = 255;
-const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump'];
+const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear'];
 const STATUSES: Order['status'][] = ['open', 'done', 'cancelled'];
 
 function inRange(v: number, lo: number, hi: number): boolean {
@@ -108,11 +110,13 @@ export function planOrder(g: Game, spec: OrderSpec): Plan | null {
   if (spec.kind === 'charge') {
     const depth = spec.depth ?? 0;
     if (!insideWorld(w, spec.x, spec.z) || !inRange(depth, 0, 6)) return null;
-    // Surface charges are small; drilled charges may reach radius 5.
-    if (!inRange(spec.radius, 1, depth === 0 ? 2 : 5)) return null;
+    if (depth > 0 && !g.options.drilledCharges) return null;
+    // Surface charges are small (capped by the game options); drilled charges may reach radius 5.
+    if (!inRange(spec.radius, 1, depth === 0 ? g.options.surfaceChargeRadius : 5)) return null;
     const col = spec.x + spec.z * w.w;
     return { cols: [col], targets: [t.top[col]], outlet: -1 };
   }
+  if (spec.kind === 'clear') return clearPlan(g, spec);
   if (spec.kind === 'pump') {
     if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
     const c0 = spec.x0 + spec.z0 * w.w;
@@ -148,6 +152,41 @@ export function planOrder(g: Game, spec: OrderSpec): Plan | null {
     }
   }
   return { cols, targets, outlet: -1 };
+}
+
+// Firebreak: every column within Chebyshev 1 of the line that stands under WOOD or LEAF, outside building footprints.
+// Each task's target is the ground under the trees, so the dig loop cuts from the top down until it reaches it.
+function clearPlan(g: Game, spec: Extract<OrderSpec, { kind: 'clear' }>): Plan | null {
+  const { terrain: t, world: w } = g;
+  if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
+  const seen = new Set<number>();
+  const cols: number[] = [];
+  const targets: number[] = [];
+  for (const line of lineCols(spec.x0, spec.z0, spec.x1, spec.z1, w.w)) {
+    const lx = line % w.w;
+    const lz = Math.floor(line / w.w);
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = lx + dx;
+        const z = lz + dz;
+        if (!insideWorld(w, x, z) || seen.has(x + z * w.w)) continue;
+        seen.add(x + z * w.w);
+        if (g.buildings.some((b) => x >= b.def.x && x < b.def.x + b.def.w && z >= b.def.z && z < b.def.z + b.def.d))
+          continue;
+        const col = x + z * w.w;
+        let y = t.top[col];
+        const top = y;
+        while (y > 0 && isTree(w.get(x, y - 1, z))) y--;
+        if (y === top || !isTree(t.topMat[col])) continue;
+        cols.push(col);
+        targets.push(y);
+      }
+  }
+  return { cols, targets, outlet: -1 };
+}
+
+function isTree(m: number): boolean {
+  return m === Mat.WOOD || m === Mat.LEAF;
 }
 
 // Integer Bresenham line, made 4-connected by adding the corner column of every diagonal step.
@@ -207,7 +246,7 @@ export class OrderBook {
     if (!plan) return null;
     const priority = spec.priority ?? 3;
     const tasks = plan.cols.map((col, k) => ({ col, targetTop: plan.targets[k], claimedBy: -1, done: false }));
-    if (spec.kind !== 'charge' && spec.kind !== 'pump') for (const tk of tasks) this.block[tk.col] = 1;
+    if (spec.kind !== 'charge' && spec.kind !== 'pump' && spec.kind !== 'clear') for (const tk of tasks) this.block[tk.col] = 1;
     switch (spec.kind) {
       case 'charge':
         return this.push('charge', priority, tasks, spec.x, spec.z, spec.radius, spec.depth ?? 0, -1);
@@ -666,8 +705,8 @@ export class OrderBook {
       w.set(x, y, z, v.task >= 0 ? Mat.SOIL : v.carrying);
       v.carrying = 0;
     } else {
-      const ticks = DIG_TICKS[t.topMat[site]];
-      if (ticks === undefined || t.top[site] === 0) {
+      const base = DIG_TICKS[t.topMat[site]];
+      if (base === undefined || t.top[site] === 0) {
         this.drop(v);
         return false;
       }
@@ -676,13 +715,13 @@ export class OrderBook {
           this.drop(v);
           return false;
         }
-        v.work = ticks;
+        v.work = Math.max(1, Math.ceil(base * this.g.options.digMul));
       }
       if (--v.work > 0) return true;
       const y = t.top[site] - 1;
       const m = w.get(x, y, z);
       w.set(x, y, z, Mat.AIR);
-      v.carrying = m === Mat.ROCK ? Mat.GRAVEL : m;
+      v.carrying = m === Mat.ROCK ? Mat.GRAVEL : m === Mat.LEAF ? 0 : m; // leaves vanish when cut
     }
     this.drop(v);
     return true;
