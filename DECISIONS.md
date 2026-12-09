@@ -46,3 +46,8 @@
 - **Meta progression** (src/game/meta.ts): score improvements over a level's previous best go to a bank (no farming); bank buys machines, crew upgrades, forecast overlay, explosives tiers, biomes. Pure functions; caller supplies date string and Storage. Daily challenge = FNV-1a of the ISO date -> index into the validated level list, same for everyone.
 - **Solver uses the starting loadout only** (villagers, trench/berm/dam/road, evacuate, radius-1 surface charges) so every validated level is winnable from a fresh profile; machines let players beat par.
 - **Bugs found by the UI play test** (fixed in the solver task): evacuation pathing to a flooded safe column; idle villager standing on a fill column stalling the order.
+
+## Player feedback, 2026-12-09: look and scale
+User: buildings too blocky, wants a higher-poly world, a much bigger island, and visible little people working and fleeing.
+- R4 (render only, running now): house models with pitched roofs, articulated animated villagers, sloped terrain mesh. No sim change, so validated levels stay valid.
+- W1 (after M7-B1 lands, since it owns procgen/game): grow the world grid and island (target roughly 128x56x128, island radius ~2x), more villagers and buildings, then re-tune, rebuild levels.json and re-run the 50-seed solver test. A bigger grid with the same framing is also what gives finer voxels. Opus only if sim perf or solver time blows up.
