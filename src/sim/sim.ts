@@ -55,7 +55,7 @@ function swap(a: number, b: number, ax: number, ay: number, az: number, bx: numb
   // Vacated cell is only "moved into" if it received displaced fluid; an empty vacancy stays open
   // so the cell above can fall into it this tick (stamping it would make falling columns checkerboard).
   if (cb !== AIR) s[a] = stamp;
-  if (PHASE[ca] === P_POWDER && ay + 1 < H && STRUCTURAL[cells[a + SY]]) W.structDirty = true;
+  if (PHASE[ca] === P_POWDER && ay + 1 < H && STRUCTURAL[cells[a + SY]] && !W.structDirty) W.structCells.push(a + SY);
   W.wakeBox(
     (ax < bx ? ax : bx) - 1,
     (ay < by ? ay : by) - 1,
@@ -225,14 +225,18 @@ function seekDrop(x: number, y: number, z: number, idx: number, m: number): void
 function movePass(w: World, gas: boolean): void {
   const flip = (w.tick & 1) === 1;
   const awake = w.awake;
+  const rows = w.awakeRows;
   const bw = w.bw;
   const bd = w.bd;
   const layer = bw * bd;
   for (let k = 0; k < H; k++) {
     const y = gas ? H - 1 - k : k;
-    const byOff = (y >> BLOCK_SHIFT) * layer;
+    const by = y >> BLOCK_SHIFT;
+    const byOff = by * layer;
+    const rowOff = by * bw;
     for (let i = 0; i < SX; i++) {
       const x = flip ? SX - 1 - i : i;
+      if (!rows[rowOff + (x >> BLOCK_SHIFT)]) continue;
       const bxOff = byOff + (x >> BLOCK_SHIFT);
       const row = x + y * SY;
       for (let jb = 0; jb < bd; jb++) {
@@ -271,6 +275,12 @@ export function step(w: World): void {
     startAwake = new Uint8Array(nb);
   }
   startAwake.set(w.awake);
+  // Exact row flags for the blocks awake now; wakes during the tick add to them (World.wakeBox).
+  const rows = w.awakeRows;
+  rows.fill(0);
+  const bw = w.bw;
+  const layer = bw * w.bd;
+  for (let b = 0; b < nb; b++) if (w.awake[b]) rows[(b % bw) + ((b / layer) | 0) * bw] = 1;
 
   W = w;
   cells = w.cells;

@@ -7,21 +7,22 @@ import { Terrain } from './terrain';
 
 export const SEA = 6;
 
-const SIZE = 64; // x and z extent
-const HEIGHT = 40;
+const SIZE = 128; // x and z extent (was 64)
+const HEIGHT = 56; // (was 40)
 const BEDROCK = 3; // ROCK below this y; sea WATER sits above it
 const SOIL_DEPTH = 3;
 const MIN_GROUND = SEA + 3;
 const MAX_GROUND = 16;
-const CONE_RADIUS = 12;
-const ISLAND_C = 32;
-const ISLAND_R = 26;
-const SITE_HALF = 6;
-const SITE_MIN = 22; // village site distance from the crater
-const SITE_MAX = 27;
+const CONE_RADIUS = 24; // (was 12)
+const ISLAND_C = 64; // (was 32)
+const ISLAND_R = 52; // (was 26)
+const LANE_HALF = 21; // village lane: houses run this far either way from the centre along the lane
+const BOX_V = 8; // village box half-width across the lane (houses reach 5, margin 2, one more for slack)
+const SITE_MIN = 34; // village site distance from the crater (was 22)
+const SITE_MAX = 46; // (was 27)
 const HUT_CLEARANCE = CONE_RADIUS + 5; // every hut corner this far from the crater: room for earthworks
-const MIN_TREES = 20;
-const TREE_TRIES = 3000;
+const MIN_TREES = 60; // (was 20)
+const TREE_TRIES = 12000; // (was 3000)
 const MAX_ATTEMPTS = 60;
 const PREP_TICKS = 2400;
 const ERUPTION_TICKS = 900;
@@ -29,11 +30,16 @@ const VENT_RATE = 0.4;
 const SECOND_VENT_RATE = 0.2;
 const FARM_HEIGHT = 0.5; // farmland island heights are scaled by this
 const FARM_INLAND = 8; // farmland village window: every column this far around the site must be land
-const SCRUB_COUNT = 30; // wildfire in a treeless biome: stubs between vent and village
-const OASIS_R2 = 81; // desert: SOIL only within 9 columns of the village centre
+const SCRUB_COUNT = 60; // wildfire in a treeless biome: stubs between vent and village (was 30)
+const OASIS = 6; // desert: SOIL only within 6 columns of the village box (was a disc of radius 9 around the centre)
 const BASIN_R2 = 30; // reservoir basin radius 5.5
 const WALL_R2 = 56; // reservoir outer wall radius 7.5
 const RESERVOIR_DEPTH = 3;
+const RESERVOIR_NEAR = 12; // reservoir centre distance from the village centre, min and max (was 8 and 18)
+const RESERVOIR_FAR = 30;
+const POND_COUNT = 2; // attempts at ponds (was one attempt at 50 % odds)
+const OUTCROPS = 14; // rocky outcrops on the slopes
+const SAFE_MIN = 16; // safe point distance from the village centre (was 8)
 const OIL_CELLS: readonly (readonly [number, number])[] = [
   [0, 0],
   [1, 0],
@@ -57,7 +63,7 @@ interface Column {
   tree: number; // trunk height, 0 for none
   ice?: number; // ICE cells from the surface down (glacier and lahar caps)
   ash?: boolean; // one ASH cell on the surface
-  leaf?: 'crown' | 'cap'; // LEAF on the trunk: a 3x3x2 crown, or one cell on a stub
+  leaf?: Crown | 'cap'; // LEAF on the trunk: a crown (see CROWNS), or one cell on a stub
 }
 
 interface Crater {
@@ -89,8 +95,19 @@ interface Plan {
 interface TreeSpec {
   target: number;
   min: number;
-  leaf: boolean;
+  leaf: 'box' | 'varied' | null; // every crown a 3x3x2 box (jungle), a seeded mix (default level), or bare trunks
 }
+
+// LEAF offsets [dx, dy, dz] from the trunk's top cell. box: 3x3x2. round: a plus at the trunk top, a plus on it and
+// one cell above. tall: plus, plus, plus, cap. Every cell touches the trunk or another crown cell, so none floats.
+type Crown = 'box' | 'round' | 'tall';
+const PLUS: readonly (readonly [number, number])[] = [[0, 0], ...NEIGH];
+const CROWNS: Record<Crown, readonly (readonly [number, number, number])[]> = {
+  box: [-1, 0, 1].flatMap((dz) => [-1, 0, 1].flatMap((dx) => [[dx, 0, dz], [dx, 1, dz]] as const)),
+  round: [...PLUS.map(([dx, dz]) => [dx, 0, dz] as const), ...PLUS.map(([dx, dz]) => [dx, 1, dz] as const), [0, 2, 0]],
+  tall: [0, 1, 2].flatMap((dy) => PLUS.map(([dx, dz]) => [dx, dy, dz] as const)).concat([[0, 3, 0]]),
+};
+const VARIED: readonly Crown[] = ['box', 'round', 'tall'];
 
 export interface LevelInfo {
   ventToVillage: number;
@@ -150,17 +167,20 @@ function smoothedTop(raw: Float64Array, x: number, z: number): number {
 // Radial island with irregular coast. raw < 0 marks sea. Tops are 3x3-averaged so slopes stay walkable.
 // scale compresses the height range (farmland is flatter).
 function makeIsland(rng: Rng, scale: number): Column[] {
-  const broad = new ValueNoise(rng, 16);
-  const mid = new ValueNoise(rng, 8);
-  const fine = new ValueNoise(rng, 4);
-  const coast = new ValueNoise(rng, 12);
+  const broad = new ValueNoise(rng, 28);
+  const mid = new ValueNoise(rng, 12);
+  const fine = new ValueNoise(rng, 5);
+  const ridge = new ValueNoise(rng, 9);
+  const coast = new ValueNoise(rng, 24);
   const raw = new Float64Array(SIZE * SIZE).fill(-1);
   for (let z = 0; z < SIZE; z++)
     for (let x = 0; x < SIZE; x++) {
       const reach = ISLAND_R * (0.82 + 0.2 * coast.at(x, z));
       const e = 1 - Math.hypot(x - ISLAND_C, z - ISLAND_C) / reach;
       if (e <= 0) continue;
-      const shape = (broad.at(x, z) + 0.5 * mid.at(x, z) + 0.25 * fine.at(x, z)) / 1.75;
+      // Ridges: a folded noise octave (sharp crests where it crosses 0.5).
+      const folded = 1 - Math.abs(2 * ridge.at(x, z) - 1);
+      const shape = (broad.at(x, z) + 0.5 * mid.at(x, z) + 0.25 * fine.at(x, z) + 0.4 * folded) / 2.15;
       raw[cellIndex(x, z)] = SEA + 1 + 9 * scale * Math.min(0.999, 0.6 * e + 0.4 * shape);
     }
   const cols: Column[] = [];
@@ -176,11 +196,11 @@ function makeIsland(rng: Rng, scale: number): Column[] {
 
 // Cone with a crater, rim and floor. Outside the rim the cone only raises the island.
 function addCrater(cols: Column[], rng: Rng): Crater {
-  const off = 7 + rng.int(4);
+  const off = 12 + rng.int(5);
   const angle = rng.float() * 2 * Math.PI;
   const cx = ISLAND_C + Math.round(off * Math.cos(angle));
   const cz = ISLAND_C + Math.round(off * Math.sin(angle));
-  const summit = 28 + rng.int(5);
+  const summit = 44 + rng.int(5);
   const rimRadius = 2 + rng.int(2);
   const floor = summit - (2 + rng.int(2));
   const slope = (summit - MIN_GROUND) / (CONE_RADIUS - rimRadius - 1);
@@ -199,29 +219,62 @@ function addCrater(cols: Column[], rng: Rng): Crater {
   return { x: cx, z: cz, floor, rimRadius, summit };
 }
 
-// Flattest land window SITE_MIN-SITE_MAX columns from the crater; ground is its median height, clamped. Farmland
-// (a low island that would otherwise pick the beach) also needs a land window FARM_INLAND around the site.
-function findSite(cols: Column[], crater: Crater, farm: boolean): { x: number; z: number; ground: number } | null {
-  let best: { x: number; z: number; ground: number } | null = null;
+interface Site {
+  x: number;
+  z: number;
+  ground: number;
+  axis: 0 | 1; // 0: the lane runs along x, 1: along z
+}
+
+// Distance from a point to the nearest column of a box (0 inside).
+function boxDistance(b: Box, x: number, z: number): number {
+  const dx = Math.max(b.x0 - x, 0, x - (b.x1 - 1));
+  const dz = Math.max(b.z0 - z, 0, z - (b.z1 - 1));
+  return Math.hypot(dx, dz);
+}
+
+// The village box for a site and lane axis: LANE_HALF + 2 along the lane, BOX_V across it.
+function siteBox(x: number, z: number, axis: 0 | 1): Box {
+  const u = LANE_HALF + 2;
+  return axis === 0
+    ? { x0: x - u, z0: z - BOX_V, x1: x + u + 1, z1: z + BOX_V + 1 }
+    : { x0: x - BOX_V, z0: z - u, x1: x + BOX_V + 1, z1: z + u + 1 };
+}
+
+// Flattest land box (both lane axes) SITE_MIN-SITE_MAX columns from the crater, with every box column at least
+// HUT_CLEARANCE from it. Ground is the box's median height, clamped. Farmland (a low island that would otherwise pick
+// the beach) also needs a land window FARM_INLAND around the site.
+function findSite(cols: Column[], crater: Crater, farm: boolean): Site | null {
+  let best: Site | null = null;
   let bestRange = Infinity;
   for (let z = 8; z < SIZE - 8; z++)
     for (let x = 8; x < SIZE - 8; x++) {
       const dv = Math.hypot(x - crater.x, z - crater.z);
       if (dv < SITE_MIN || dv > SITE_MAX) continue;
-      const tops: number[] = [];
-      for (let dz = -SITE_HALF; dz <= SITE_HALF; dz++)
-        for (let dx = -SITE_HALF; dx <= SITE_HALF; dx++) {
-          const col = cols[cellIndex(x + dx, z + dz)];
-          if (col.land && !col.rock) tops.push(col.top);
-        }
-      if (tops.length < (2 * SITE_HALF + 1) ** 2) continue;
       if (farm && !inland(cols, x, z)) continue;
-      const range = Math.max(...tops) - Math.min(...tops);
-      if (range >= bestRange) continue;
-      bestRange = range;
-      tops.sort((a, b) => a - b);
-      const median = tops[tops.length >> 1];
-      best = { x, z, ground: Math.min(MAX_GROUND, Math.max(MIN_GROUND, median)) };
+      for (const axis of [0, 1] as const) {
+        const box = siteBox(x, z, axis);
+        if (box.x0 < 2 || box.z0 < 2 || box.x1 > SIZE - 2 || box.z1 > SIZE - 2) continue;
+        if (boxDistance(box, crater.x, crater.z) < HUT_CLEARANCE) continue;
+        const tops: number[] = [];
+        let ok = true;
+        for (let bz = box.z0; bz < box.z1 && ok; bz++)
+          for (let bx = box.x0; bx < box.x1; bx++) {
+            const col = cols[cellIndex(bx, bz)];
+            if (!col.land || col.rock) {
+              ok = false;
+              break;
+            }
+            tops.push(col.top);
+          }
+        if (!ok) continue;
+        const range = Math.max(...tops) - Math.min(...tops);
+        if (range >= bestRange) continue;
+        bestRange = range;
+        tops.sort((a, b) => a - b);
+        const median = tops[tops.length >> 1];
+        best = { x, z, axis, ground: Math.min(MAX_GROUND, Math.max(MIN_GROUND, median)) };
+      }
     }
   return best;
 }
@@ -260,45 +313,52 @@ function clear(h: Hut, c: Crater): boolean {
   return far(h.x, h.z) && far(h.x + h.w, h.z) && far(h.x, h.z + h.d) && far(h.x + h.w, h.z + h.d);
 }
 
-// Farmland: 6-9 buildings, of which the second and third are barns (4x3, value 180).
-function placeHuts(
-  cols: Column[],
-  site: { x: number; z: number },
-  crater: Crater,
-  rng: Rng,
-  farm: boolean,
-): Hut[] | null {
-  const count = farm ? 6 + rng.int(4) : 4 + rng.int(4);
-  const spread = 6;
+// A footprint of uLen along the lane and vLen across it, anchored at lane offsets (u0, v0) from the site.
+function lot(site: Site, u0: number, v0: number, uLen: number, vLen: number): Pick<Hut, 'x' | 'z' | 'w' | 'd'> {
+  const along = site.axis === 0;
+  return {
+    x: site.x + (along ? u0 : v0),
+    z: site.z + (along ? v0 : u0),
+    w: along ? uLen : vLen,
+    d: along ? vLen : uLen,
+  };
+}
+
+// Village lane: 10-16 houses and 1-2 barns (2 on farmland) in two rows either side of a 3-wide lane that runs through
+// the site along its axis. Houses alternate sides and keep one free column between neighbours; barns finish the rows.
+function placeLane(cols: Column[], site: Site, crater: Crater, rng: Rng, farm: boolean): Hut[] | null {
+  const houses = 10 + rng.int(7);
+  const barns = farm ? 2 : 1 + rng.int(2);
+  const cursor = [-LANE_HALF, -LANE_HALF]; // along-lane start of the next lot on each side (0: v>0, 1: v<0)
   const huts: Hut[] = [];
-  for (let i = 0; i < count; i++) {
-    const barn = farm && (i === 1 || i === 2);
-    const w = barn ? 4 : i === 0 ? 4 : 3;
-    const d = barn ? 3 : w;
-    let placed: Hut | null = null;
-    for (let t = 0; t < 300 && !placed; t++) {
-      const cand: Hut = {
-        x: site.x - spread + rng.int(2 * spread),
-        z: site.z - spread + rng.int(2 * spread),
-        w,
-        d,
-        h: 2 + rng.int(2),
-        value: i === 0 ? 250 : barn ? 180 : 100,
-        residents: 2 + rng.int(3),
-      };
-      if (fits(cols, cand, huts) && clear(cand, crater)) placed = cand;
-    }
-    if (!placed) return null;
-    huts.push(placed);
+  for (let i = 0; i < houses + barns; i++) {
+    const barn = i >= houses;
+    const side = i % 2;
+    const size = barn ? 4 : i === 0 ? 4 : 3 + rng.int(2);
+    const across = barn ? 3 : size;
+    const u0 = cursor[side];
+    if (u0 + size > LANE_HALF) return null;
+    const v0 = side === 0 ? 2 : -1 - across;
+    const cand: Hut = {
+      ...lot(site, u0, v0, size, across),
+      h: 2 + rng.int(2),
+      value: i === 0 ? 250 : barn ? 180 : 100,
+      residents: i === 0 ? 2 : barn ? 0 : 1 + rng.int(2),
+    };
+    if (!fits(cols, cand, huts) || !clear(cand, crater)) return null;
+    huts.push(cand);
+    cursor[side] = u0 + size + 1 + rng.int(2);
   }
   return huts;
 }
 
-// Farmland retries the hut layout on the same island: the village box must be all land (see flattenVillage).
-function placeVillage(cols: Column[], site: { x: number; z: number }, crater: Crater, rng: Rng, farm: boolean): Hut[] | null {
+// Villagers are 16-24 (the sum of residents); layouts outside that are retried by generateLevel.
+function placeVillage(cols: Column[], site: Site, crater: Crater, rng: Rng, farm: boolean): Hut[] | null {
   for (let k = 0; k < (farm ? 20 : 1); k++) {
-    const huts = placeHuts(cols, site, crater, rng, farm);
-    if (huts && (!farm || boxIsLand(cols, villageBox(huts)))) return huts;
+    const huts = placeLane(cols, site, crater, rng, farm);
+    if (!huts || (farm && !boxIsLand(cols, villageBox(huts)))) continue;
+    const people = huts.reduce((sum, h) => sum + h.residents, 0);
+    if (people >= 16 && people <= 24) return huts;
   }
   return null;
 }
@@ -478,7 +538,7 @@ function placeReservoir(
     const lx = 6 + rng.int(SIZE - 12);
     const lz = 6 + rng.int(SIZE - 12);
     const dv = Math.hypot(lx - centre.x, lz - centre.z);
-    if (dv < 8 || dv > 18 || !reservoirFits(cols, reserved, lx, lz)) continue;
+    if (dv < RESERVOIR_NEAR || dv > RESERVOIR_FAR || !reservoirFits(cols, reserved, lx, lz)) continue;
     const ux = (centre.x - lx) / dv;
     const uz = (centre.z - lz) / dv;
     const dam: Reservoir['dam'] = [];
@@ -533,18 +593,18 @@ function carveChannel(
 }
 
 function treeSpec(plan: Plan, rng: Rng): TreeSpec {
-  const base = MIN_TREES + rng.int(21);
+  const base = MIN_TREES + rng.int(41);
   switch (plan.biome) {
     case 'jungle':
       return plan.leafy
-        ? { target: 2 * base, min: MIN_TREES, leaf: true }
-        : { target: base, min: MIN_TREES, leaf: false };
+        ? { target: 2 * base, min: MIN_TREES, leaf: 'box' }
+        : { target: base, min: MIN_TREES, leaf: 'varied' };
     case 'glacier':
-      return { target: 4 + rng.int(5), min: 0, leaf: false };
+      return { target: 10 + rng.int(9), min: 0, leaf: null };
     case 'desert':
-      return { target: rng.int(3), min: 0, leaf: false };
+      return { target: rng.int(6), min: 0, leaf: null };
     case 'farmland':
-      return { target: 0, min: 0, leaf: false };
+      return { target: 0, min: 0, leaf: null };
   }
 }
 
@@ -556,8 +616,8 @@ function placeTrees(cols: Column[], reserved: Uint8Array, rng: Rng, spec: TreeSp
     const i = cellIndex(x, z);
     const col = cols[i];
     if (reserved[i] || !col.land || col.rock || col.water >= 0 || col.tree > 0 || col.top <= SEA + 2) continue;
-    col.tree = 3 + rng.int(2);
-    if (spec.leaf) col.leaf = 'crown';
+    col.tree = 3 + rng.int(4); // trunks 3-6 high
+    if (spec.leaf) col.leaf = spec.leaf === 'box' ? 'box' : VARIED[rng.int(VARIED.length)];
     placed++;
   }
   return placed >= spec.min;
@@ -573,6 +633,40 @@ function windbreak(cols: Column[], reserved: Uint8Array, box: Box): void {
     if (reserved[i] || !col.land || col.rock || col.water >= 0 || col.tree > 0 || col.top <= SEA + 2) continue;
     col.tree = 3;
   }
+}
+
+// Rocky outcrops: small rock blobs (radius 2) on the land, standing 1-2 above the ground they sit on. Kept off reserved
+// columns, so the village, gully, ponds and reservoir are never buried.
+function outcrops(cols: Column[], reserved: Uint8Array, rng: Rng): void {
+  for (let k = 0; k < OUTCROPS; k++) {
+    const x = 8 + rng.int(SIZE - 16);
+    const z = 8 + rng.int(SIZE - 16);
+    const rise = 1 + rng.int(2);
+    const cells: number[] = [];
+    for (let dz = -2; dz <= 2; dz++)
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx * dx + dz * dz > 4 || !inMap(x + dx, z + dz)) continue;
+        const i = cellIndex(x + dx, z + dz);
+        if (reserved[i] || !cols[i].land || cols[i].water >= 0 || cols[i].tree > 0 || cols[i].top < SEA + 5) continue;
+        cells.push(i);
+      }
+    for (const i of cells) cols[i] = { ...cols[i], top: cols[i].top + rise, rock: true };
+  }
+}
+
+// Land columns beside the sea are solid rock. A sand beach slumps into the sea and lifts water onto its surface, where
+// the films random-walk along the shore forever and keep the coast's sim blocks awake through every phase.
+function rockyShore(cols: Column[]): void {
+  for (let z = 0; z < SIZE; z++)
+    for (let x = 0; x < SIZE; x++) {
+      const col = cols[cellIndex(x, z)];
+      if (!col.land) continue;
+      for (const [dx, dz] of NEIGH)
+        if (!inMap(x + dx, z + dz) || !cols[cellIndex(x + dx, z + dz)].land) {
+          col.rock = true;
+          break;
+        }
+    }
 }
 
 // Wildfire in a treeless biome: single LEAF cells on WOOD stubs, in the band between vent and village.
@@ -597,7 +691,7 @@ function placeScrub(
     const px = x - crater.x;
     const pz = z - crater.z;
     const along = (px * dx + pz * dz) / len2;
-    if (along < 0.1 || along > 0.9 || Math.abs(px * dz - pz * dx) / len > 10) continue;
+    if (along < 0.1 || along > 0.9 || Math.abs(px * dz - pz * dx) / len > 20) continue;
     col.tree = 1;
     col.leaf = 'cap';
     placed++;
@@ -673,12 +767,13 @@ function oilPockets(
   const out: { x: number; y: number; z: number }[] = [];
   const count = 2 + aux.int(2);
   for (let k = 0; k < count; k++) {
-    const t = 0.3 + (0.4 * k) / Math.max(1, count - 1);
+    // Between the cone foot and the village (was 0.3-0.7 of the way, which is on the cone at the bigger scale).
+    const t = 0.5 + (0.3 * k) / Math.max(1, count - 1);
     let placed = false;
-    // Retries until the pocket lands on usable ground (sea, village and cone columns are skipped).
-    for (let tries = 0; tries < 20 && !placed; tries++) {
-      const x0 = Math.round(crater.x + (centre.x - crater.x) * t) + aux.int(9) - 4;
-      const z0 = Math.round(crater.z + (centre.z - crater.z) * t) + aux.int(9) - 4;
+    // Retries until the pocket lands on usable ground (sea, village, gully and cone columns are skipped).
+    for (let tries = 0; tries < 40 && !placed; tries++) {
+      const x0 = Math.round(crater.x + (centre.x - crater.x) * t) + aux.int(13) - 6;
+      const z0 = Math.round(crater.z + (centre.z - crater.z) * t) + aux.int(13) - 6;
       const size = 3 + aux.int(4);
       const cells = OIL_CELLS.slice(0, size).map(([dx, dz]) => ({ x: x0 + dx, z: z0 + dz }));
       const ok = cells.every(({ x, z }) => {
@@ -697,12 +792,12 @@ function oilPockets(
 }
 
 // Desert surface: SAND everywhere except the oasis around the village.
-function surfaceMats(biome: Biome, centre: { x: number; z: number }): Uint8Array {
+function surfaceMats(biome: Biome, box: Box): Uint8Array {
   const surface = new Uint8Array(SIZE * SIZE).fill(Mat.SOIL);
   if (biome !== 'desert') return surface;
   for (let z = 0; z < SIZE; z++)
     for (let x = 0; x < SIZE; x++)
-      if ((x - centre.x) ** 2 + (z - centre.z) ** 2 > OASIS_R2) surface[cellIndex(x, z)] = Mat.SAND;
+      if (boxDistance(box, x, z) > OASIS) surface[cellIndex(x, z)] = Mat.SAND;
   return surface;
 }
 
@@ -732,13 +827,9 @@ function buildWorld(seed: number, cols: Column[], huts: Hut[], ground: number, s
     for (let x = 0; x < SIZE; x++) {
       const col = cols[cellIndex(x, z)];
       if (col.leaf === 'cap') setAir(world, x, col.top + col.tree, z, Mat.LEAF);
-      if (col.leaf !== 'crown') continue;
+      if (col.leaf === undefined || col.leaf === 'cap') continue;
       const trunkTop = col.top + col.tree - 1;
-      for (let dz = -1; dz <= 1; dz++)
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx !== 0 || dz !== 0) setAir(world, x + dx, trunkTop, z + dz, Mat.LEAF);
-          setAir(world, x + dx, trunkTop + 1, z + dz, Mat.LEAF);
-        }
+      for (const [dx, dy, dz] of CROWNS[col.leaf]) setAir(world, x + dx, trunkTop + dy, z + dz, Mat.LEAF);
     }
   for (const h of huts)
     for (let z = h.z; z < h.z + h.d; z++)
@@ -747,8 +838,8 @@ function buildWorld(seed: number, cols: Column[], huts: Hut[], ground: number, s
   return world;
 }
 
-// Nearest low soil column (2-3 above the waterline, so waves and sand slides never flood it) at least 8 from the
-// village centre, preferring the side away from the volcano.
+// Nearest low soil column (3-4 above the waterline, so waves and sand slides never flood it) at least SAFE_MIN from
+// the village centre, preferring the side away from the volcano.
 function pickSafe(cols: Column[], crater: Crater, centre: { x: number; z: number }): { x: number; z: number } | null {
   let best: { x: number; z: number } | null = null;
   let bestKey = Infinity;
@@ -759,7 +850,7 @@ function pickSafe(cols: Column[], crater: Crater, centre: { x: number; z: number
       const ox = x - centre.x;
       const oz = z - centre.z;
       const d = Math.hypot(ox, oz);
-      if (d < 8) continue;
+      if (d < SAFE_MIN) continue;
       const farSide = ox * (centre.x - crater.x) + oz * (centre.z - crater.z) > 0;
       const key = (farSide ? 0 : 1000) + d;
       if (key >= bestKey) continue;
@@ -812,7 +903,8 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
   const reserved = new Uint8Array(SIZE * SIZE);
   if (!flattenVillage(cols, box, site.ground, reserved)) return null;
   carveGully(cols, crater, centre, site.ground, box, reserved);
-  if (rng.float() < 0.5) placeLake(cols, crater, reserved, rng);
+  for (let k = 0; k < POND_COUNT; k++) placeLake(cols, crater, reserved, rng);
+  outcrops(cols, reserved, rng);
 
   const flood = plan.hazards.includes('flood');
   let reservoir: Reservoir | undefined;
@@ -827,7 +919,8 @@ function buildLevel(seed: number, sub: number, plan: Plan): Level | null {
   const treeless = plan.biome !== 'jungle';
   if (plan.hazards.includes('wildfire') && treeless && !placeScrub(cols, reserved, crater, centre, aux)) return null;
 
-  const surface = surfaceMats(plan.biome, centre);
+  rockyShore(cols);
+  const surface = surfaceMats(plan.biome, box);
   const pockets = plan.biome === 'desert' ? oilPockets(cols, reserved, crater, centre, aux) : [];
   if (!pockets) return null;
   const world = buildWorld(seed, cols, huts, site.ground, surface);

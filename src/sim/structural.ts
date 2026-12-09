@@ -128,8 +128,7 @@ function detach(w: World, count: number): void {
   w.chunks.push({ cells, mats });
 }
 
-// ponytail: full-grid flood, but only on interval ticks after a mutation that could unsupport something
-// (World.structDirty); go regional if worlds grow past ~500k cells.
+// Full-grid support check: every structural component that neither touches y = 0 nor rests on powder detaches.
 function detachUnsupported(w: World): void {
   const cells = w.cells;
   const n = cells.length;
@@ -146,11 +145,100 @@ function detachUnsupported(w: World): void {
   }
 }
 
-// Advances falling chunks every tick; on SUPPORT_INTERVAL ticks detaches unsupported structures. When nothing
-// that affects support changed since the last check (and w.sleep), the flood would find nothing and is skipped.
+// Regional search scratch: visit[i] = id of the search that reached cell i; ids above searchBase belong to this check.
+let visit = new Uint32Array(0);
+let stack = new Int32Array(0);
+let searchId = 0;
+
+// Whether the component holding seed is supported, by a depth-first search that tries the cell below first (in solid
+// ground it walks straight down to y = 0). It stops at a support cell, or at a cell an earlier search of this check
+// reached: that search was a supported one, since an unsupported search covers its whole component. Returns the
+// component's lowest index when unsupported, else -1.
+function unsupportedFrom(w: World, seed: number, base: number): number {
+  const cells = w.cells;
+  const W = w.w;
+  const plane = W * w.d;
+  const n = cells.length;
+  const id = ++searchId;
+  visit[seed] = id;
+  stack[0] = seed;
+  let top = 1;
+  let low = seed;
+  while (top > 0) {
+    const i = stack[--top];
+    if (i < plane || PHASE[cells[i - plane]] === P_POWDER) return -1;
+    if (i < low) low = i;
+    const r = i % plane;
+    const x = i % W;
+    // Pushed last = popped first: up, z+-, x+-, then down on top.
+    for (let k = 0; k < 6; k++) {
+      let j: number;
+      if (k === 0) j = i + plane < n ? i + plane : -1;
+      else if (k === 1) j = r < plane - W ? i + W : -1;
+      else if (k === 2) j = r >= W ? i - W : -1;
+      else if (k === 3) j = x < W - 1 ? i + 1 : -1;
+      else if (k === 4) j = x > 0 ? i - 1 : -1;
+      else j = i - plane;
+      if (j < 0 || !STRUCTURAL[cells[j]]) continue;
+      const v = visit[j];
+      if (v === id) continue;
+      if (v > base) return -1;
+      visit[j] = id;
+      stack[top++] = j;
+    }
+  }
+  return low;
+}
+
+// Support check limited to the components touching w.structCells. Exact: a component no recorded cell touches has
+// the same cells and footing as at the last check, which it passed. Unsupported components detach in ascending order
+// of their lowest index, flooded from it, so chunks come out exactly as the full-grid check makes them.
+function detachRegional(w: World): void {
+  const cells = w.cells;
+  const n = cells.length;
+  const W = w.w;
+  const plane = W * w.d;
+  ensureBuffers(n);
+  if (visit.length !== n) {
+    visit = new Uint32Array(n);
+    stack = new Int32Array(n);
+    searchId = 0;
+  }
+  if (searchId > 0xf0000000) {
+    visit.fill(0);
+    searchId = 0;
+  }
+  const base = searchId;
+  const lows: number[] = [];
+  const consider = (i: number): void => {
+    if (i < 0 || i >= n || !STRUCTURAL[cells[i]] || visit[i] > base) return;
+    const low = unsupportedFrom(w, i, base);
+    if (low >= 0) lows.push(low);
+  };
+  for (const c of w.structCells) {
+    const x = c % W;
+    const r = c % plane;
+    consider(c);
+    consider(c + plane);
+    consider(c - plane);
+    if (x > 0) consider(c - 1);
+    if (x < W - 1) consider(c + 1);
+    if (r >= W) consider(c - W);
+    if (r < plane - W) consider(c + W);
+  }
+  if (lows.length === 0) return;
+  lows.sort((a, b) => a - b);
+  mark.fill(0);
+  for (const low of lows) detach(w, flood(w, low, 2));
+}
+
+// Advances falling chunks every tick; on SUPPORT_INTERVAL ticks detaches unsupported structures: a full-grid flood
+// when required (or many cells changed), else the regional check over w.structCells, skipped when that is empty.
 export function settleStructures(w: World): void {
   advanceChunks(w);
   if (w.tick % SUPPORT_INTERVAL !== 0) return;
-  if (w.structDirty || !w.sleep) detachUnsupported(w);
+  if (w.structDirty || !w.sleep || w.structCells.length > w.cells.length >> 6) detachUnsupported(w);
+  else if (w.structCells.length > 0) detachRegional(w);
   w.structDirty = false;
+  w.structCells.length = 0;
 }

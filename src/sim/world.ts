@@ -33,10 +33,16 @@ export class World {
   readonly awake: Uint8Array;
   // awakeNext[b]: block b must be processed next tick (a cell in or next to it changed, or one of its cells is active).
   readonly awakeNext: Uint8Array;
+  // awakeRows[bx + by * bw]: some block in that row along z may be awake (set with awake, rebuilt each tick by step),
+  // so the movement pass skips whole sleeping rows without testing every block.
+  readonly awakeRows: Uint8Array;
   // seekers[b]: block b holds a liquid that runs the non-local drop search; woken while the world is not quiet.
   readonly seekers: Uint8Array;
   lastChange = 0; // tick of the most recent mutation
-  structDirty = true; // a mutation may have left a structural cell unsupported since the last flood
+  structDirty = true; // the next support check must flood the whole grid (new world, direct cell writes)
+  // Cells whose structural status changed, or structural cells whose powder footing left, since the last support
+  // check: only components touching them can have lost support (see settleStructures).
+  readonly structCells: number[] = [];
   readonly stamp: Uint32Array; // movement "already moved this tick" marks (value tick + 1)
 
   constructor(w: number, h: number, d: number, seed: number) {
@@ -54,6 +60,7 @@ export class World {
     const nb = this.bw * this.bh * this.bd;
     this.awake = new Uint8Array(nb).fill(1);
     this.awakeNext = new Uint8Array(nb);
+    this.awakeRows = new Uint8Array(this.bw * this.bh).fill(1);
     this.seekers = new Uint8Array(nb).fill(1);
     this.stamp = new Uint32Array(w * h * d);
   }
@@ -92,6 +99,7 @@ export class World {
   wakeAll(): void {
     this.awake.fill(1);
     this.awakeNext.fill(1);
+    this.awakeRows.fill(1);
     this.seekers.fill(1);
     this.structDirty = true;
     this.lastChange = this.tick;
@@ -116,13 +124,15 @@ export class World {
     const bz1 = (z1 >= this.d ? this.d - 1 : z1) >> BLOCK_SHIFT;
     const bw = this.bw;
     const layer = bw * this.bd;
-    for (let by = by0; by <= by1; by++)
+    for (let by = by0; by <= by1; by++) {
+      for (let bx = bx0; bx <= bx1; bx++) this.awakeRows[bx + by * bw] = 1;
       for (let bz = bz0; bz <= bz1; bz++)
         for (let bx = bx0; bx <= bx1; bx++) {
           const b = bx + bz * bw + by * layer;
           this.awake[b] = 1;
           this.awakeNext[b] = 1;
         }
+    }
     this.lastChange = this.tick;
   }
 
@@ -130,10 +140,11 @@ export class World {
   // when the set of structural cells or a powder footing under a structural cell changed.
   changed(i: number, old: number, mat: number): void {
     this.wake(i);
-    if (STRUCTURAL[old] !== STRUCTURAL[mat]) this.structDirty = true;
+    if (this.structDirty) return; // the next check floods the whole grid anyway
+    if (STRUCTURAL[old] !== STRUCTURAL[mat]) this.structCells.push(i);
     else if (PHASE[old] === P_POWDER && PHASE[mat] !== P_POWDER) {
       const up = i + this.w * this.d;
-      if (up < this.cells.length && STRUCTURAL[this.cells[up]]) this.structDirty = true;
+      if (up < this.cells.length && STRUCTURAL[this.cells[up]]) this.structCells.push(up);
     }
   }
 }

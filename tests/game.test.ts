@@ -3,6 +3,8 @@ import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import type { BuildingDef, Level } from '../src/game/level';
 import { Terrain } from '../src/game/terrain';
+import { step as simStep } from '../src/sim/sim';
+import { explode } from '../src/sim/structural';
 import { findPath, findPathToAny } from '../src/game/path';
 import { EXPOSURE_LIMIT, Game, type GameOptions, WALK_TICKS } from '../src/game/game';
 
@@ -84,6 +86,44 @@ describe('Terrain', () => {
     expect(t.canStep(11, 20, 12, 20)).toBe(false);
     expect(t.canStep(11, 2, 12, 2)).toBe(true);
     expect(t.canStep(11, 2, 11, 2)).toBe(false);
+  });
+
+  it('reads the ground under an overhanging canopy, but a leaf resting on a trunk or the ground is the top', () => {
+    const w = groundWorld();
+    fill(w, 10, 4, 10, 10, 6, 10, Mat.WOOD); // trunk to y 6
+    fill(w, 9, 7, 9, 11, 7, 11, Mat.LEAF); // crown over the trunk and its 8 neighbours
+    w.set(14, 4, 14, Mat.LEAF); // a leaf on the ground
+    const t = new Terrain(w);
+    expect([t.top[col(11, 10)], t.topMat[col(11, 10)]]).toEqual([4, Mat.SOIL]);
+    expect(t.walkable(11, 10)).toBe(true);
+    expect([t.top[col(10, 10)], t.topMat[col(10, 10)]]).toEqual([8, Mat.LEAF]);
+    expect([t.top[col(14, 14)], t.topMat[col(14, 14)]]).toEqual([5, Mat.LEAF]);
+  });
+
+  it('refreshAwake after each sim step matches a full rescan (falling sand, lava, a blast, digs and fills, canopies)', () => {
+    const w = groundWorld();
+    fill(w, 18, 4, 4, 18, 6, 4, Mat.WOOD); // a tree whose trunk is blasted: the crown falls
+    fill(w, 17, 7, 3, 19, 7, 5, Mat.LEAF);
+    fill(w, 10, 4, 10, 10, 9, 10, Mat.WOOD); // a canopy run beside a trunk, over air, later filled under
+    fill(w, 11, 7, 10, 11, 9, 10, Mat.LEAF);
+    fill(w, 12, 4, 14, 12, 9, 14, Mat.WOOD); // a canopy run on a soil stalk, later dug out from under it
+    fill(w, 13, 4, 14, 13, 6, 14, Mat.SOIL);
+    fill(w, 13, 7, 14, 13, 9, 14, Mat.LEAF);
+    fill(w, 2, 4, 2, 4, 12, 4, Mat.SAND); // a sand tower that slumps
+    const t = new Terrain(w);
+    for (let tick = 0; tick < 200; tick++) {
+      if (tick < 100 && tick % 3 === 0) w.set(20, 14, 20, Mat.LAVA);
+      if (tick === 40) explode(w, 18, 5, 4, 2);
+      if (tick === 60) fill(w, 11, 4, 10, 11, 6, 10, Mat.SOIL);
+      if (tick === 90) fill(w, 13, 4, 14, 13, 6, 14, Mat.AIR);
+      simStep(w);
+      t.refreshAwake();
+      const fresh = new Terrain(w);
+      expect(t.top, `tick ${tick}`).toEqual(fresh.top);
+      expect(t.topMat, `tick ${tick}`).toEqual(fresh.topMat);
+    }
+    expect(t.top[col(11, 10)]).toBe(10);
+    expect(t.top[col(13, 14)]).toBe(4);
   });
 });
 

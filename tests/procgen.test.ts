@@ -62,7 +62,7 @@ describe('generateLevel', () => {
 
   it.each(SEEDS)('seed %i has sea on all edges and a sane land area', (seed) => {
     const { world } = levelFor(seed);
-    expect([world.w, world.h, world.d]).toEqual([64, 40, 64]);
+    expect([world.w, world.h, world.d]).toEqual([128, 56, 128]);
     for (let i = 0; i < world.w; i++) {
       for (const z of [0, world.d - 1]) expect(world.get(i, SEA - 1, z)).toBe(Mat.WATER);
     }
@@ -70,8 +70,9 @@ describe('generateLevel', () => {
       for (const x of [0, world.w - 1]) expect(world.get(x, SEA - 1, k)).toBe(Mat.WATER);
     }
     const { landColumns } = describeLevel(levelFor(seed));
-    expect(landColumns).toBeGreaterThanOrEqual(600);
-    expect(landColumns).toBeLessThanOrEqual(2600);
+    // Island radius 52 (was 26): four times the area of the old 600-2600 band.
+    expect(landColumns).toBeGreaterThanOrEqual(2400);
+    expect(landColumns).toBeLessThanOrEqual(10400);
   });
 
   it.each(SEEDS)('seed %i has one vent in a rock crater, far from the village', (seed) => {
@@ -107,14 +108,17 @@ describe('generateLevel', () => {
     expect(rimAxes).toBeGreaterThanOrEqual(3);
     const cx = buildings.reduce((s, b) => s + b.x + b.w / 2, 0) / buildings.length;
     const cz = buildings.reduce((s, b) => s + b.z + b.d / 2, 0) / buildings.length;
-    expect(Math.hypot(v.x - cx, v.z - cz)).toBeGreaterThanOrEqual(16);
+    expect(Math.hypot(v.x - cx, v.z - cz)).toBeGreaterThanOrEqual(32); // 16 at half the scale
   });
 
-  it.each(SEEDS)('seed %i has 4-7 wooden huts on level ground, not overlapping, walkable', (seed) => {
+  it.each(SEEDS)('seed %i has a lane of 11-18 wooden buildings on level ground, not overlapping, walkable', (seed) => {
     const level = levelFor(seed);
     const { world, buildings } = level;
-    expect(buildings.length).toBeGreaterThanOrEqual(4);
-    expect(buildings.length).toBeLessThanOrEqual(7);
+    expect(buildings.length).toBeGreaterThanOrEqual(11);
+    expect(buildings.length).toBeLessThanOrEqual(18);
+    const residents = buildings.reduce((n, b) => n + b.residents, 0);
+    expect(residents).toBeGreaterThanOrEqual(16);
+    expect(residents).toBeLessThanOrEqual(24);
     const terrain = new Terrain(world);
     const owner = new Map<number, number>();
     buildings.forEach((b, k) => {
@@ -201,8 +205,8 @@ describe('generateLevel calm prepare', () => {
   );
 });
 
-// Default levels are pinned: the hashes below were taken before the variation work (biomes, hazards, modifiers), and
-// generateLevel(seed) with no options must keep producing them.
+// Default levels are pinned: the hashes below were taken after the bigger world (W1: 128x56x128 grid, lane village,
+// rocky shore, varied tree crowns), and generateLevel(seed) with no options must keep producing them.
 describe('default levels are unchanged', () => {
   const fnv = (s: string): string => {
     let h = 0x811c9dc5;
@@ -210,9 +214,9 @@ describe('default levels are unchanged', () => {
     return (h >>> 0).toString(16).padStart(8, '0');
   };
   const PINNED: Record<number, { struct: string; cells: string; t0: string; e300: string }> = {
-    1: { struct: '075cc6be', cells: 'cd1944eb', t0: '9ec30d85', e300: '5593b2a4' },
-    2: { struct: '02d48b8e', cells: '4eb9d97a', t0: 'cb070189', e300: 'a8fb130b' },
-    3: { struct: 'fd911fa7', cells: 'd5356dfa', t0: '36d610b4', e300: 'aaa017af' },
+    1: { struct: '4d66107b', cells: 'f80c68d1', t0: '7c9873fd', e300: 'f09f7ac0' },
+    2: { struct: 'bb585359', cells: '3deeea1b', t0: '3e27c3ce', e300: '920da7d0' },
+    3: { struct: '7f74e213', cells: '3588d879', t0: 'ed5fb6f9', e300: '9ba5ce4c' },
   };
 
   it.each([1, 2, 3])('seed %i: structure, cells and game hashes match the pinned values', (seed) => {

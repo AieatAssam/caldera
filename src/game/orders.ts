@@ -366,6 +366,8 @@ export class OrderBook {
       .filter((o) => o.status === 'open')
       .sort((a, b) => b.priority - a.priority || a.id - b.id);
     for (const o of open) {
+      // No free task at all: the search below would explore its whole node budget and find nothing.
+      if (!o.tasks.some((tk) => this.free(o, tk) && accept(o, tk))) continue;
       const hit = this.nearest(w, step, (c) => {
         const tk = this.lookup(o, c);
         return tk !== undefined && this.free(o, tk) && accept(o, tk);
@@ -383,7 +385,7 @@ export class OrderBook {
 
   // Carrying material: deliver to the nearest fill task, else dump on a spoil column.
   seekDelivery(w: Worker, claim: number, step: Step = stepDefault): boolean {
-    const fill = this.nearest(w, step, (c) => this.openTask(c, 'fill') !== null);
+    const fill = this.anyOpen('fill') ? this.nearest(w, step, (c) => this.openTask(c, 'fill') !== null) : null;
     if (fill) {
       const hit = this.openTask(fill.col, 'fill');
       if (hit) {
@@ -557,6 +559,13 @@ export class OrderBook {
     return this.modeOf(tk) !== null;
   }
 
+  // Whether openTask(c, want) can succeed for any column (a cheap guard before a search for one).
+  private anyOpen(want: Mode): boolean {
+    return this.orders.some(
+      (o) => o.status === 'open' && isEarth(o) && o.tasks.some((tk) => !tk.done && tk.claimedBy < 0 && this.modeOf(tk) === want),
+    );
+  }
+
   private openTask(c: number, want: Mode): [Order, Task] | null {
     for (const o of this.orders) {
       const tk = o.status === 'open' && isEarth(o) ? this.lookup(o, c) : undefined;
@@ -645,7 +654,7 @@ export class OrderBook {
   // Fill task with no material: take over a reachable dig task, else dig a borrow pit.
   private fetch(v: Villager): boolean {
     this.drop(v);
-    const dig = this.nearest(v, this.walk, (c) => this.openTask(c, 'dig') !== null);
+    const dig = this.anyOpen('dig') ? this.nearest(v, this.walk, (c) => this.openTask(c, 'dig') !== null) : null;
     if (dig) {
       const hit = this.openTask(dig.col, 'dig');
       if (hit) {

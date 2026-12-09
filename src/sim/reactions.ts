@@ -28,6 +28,7 @@ const FUMES_DISSIPATE_CHANCE = 1 / 900;
 // claimed[i] = 1 means cell i already has a change this pass, so no cell changes twice (cleared again on apply).
 const pending: number[] = [];
 let claimed = new Uint8Array(0);
+let zRows = new Uint8Array(0); // [bz + by * bd], see react
 
 let cells: Uint8Array;
 let meta: Uint8Array;
@@ -214,11 +215,18 @@ export function react(w: World): void {
   next = w.awakeNext;
   const awake = w.awake;
   const bw = w.bw;
-  const layer = bw * w.bd;
+  const bd = w.bd;
+  const layer = bw * bd;
+  // Rows of blocks along x with any block awake. Reactions only queue writes (pending), so no block wakes mid-pass.
+  if (zRows.length < w.bh * bd) zRows = new Uint8Array(w.bh * bd);
+  zRows.fill(0);
+  for (let b = 0; b < awake.length; b++) if (awake[b]) zRows[(((b % layer) / bw) | 0) + ((b / layer) | 0) * bd] = 1;
 
   for (let y = 0; y < H; y++) {
-    const byOff = (y >> BLOCK_SHIFT) * layer;
+    const by = y >> BLOCK_SHIFT;
+    const byOff = by * layer;
     for (let z = 0; z < D; z++) {
+      if (!zRows[(z >> BLOCK_SHIFT) + by * bd]) continue;
       const bzOff = byOff + (z >> BLOCK_SHIFT) * bw;
       const row = z * SX + y * SY;
       for (let bx = 0; bx < bw; bx++) {

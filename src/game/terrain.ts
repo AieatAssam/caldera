@@ -25,24 +25,43 @@ export class Terrain {
 
   // Rescans only the column stacks holding an awake block. Every write through World.set or the sim wakes its block
   // and that flag survives to the end of the next sim step, so after a step every changed column is covered.
+  // A column whose top lies above the highest awake block is unchanged (nothing above that block changed), unless it is
+  // LEAF (the canopy rule below depends on the cell under the run), and the others only need scanning down from that
+  // block's top.
   refreshAwake(): void {
     const w = this.world;
     const layer = w.bw * w.bd;
     for (let bz = 0; bz < w.bd; bz++)
       for (let bx = 0; bx < w.bw; bx++) {
-        let any = false;
-        for (let by = 0; by < w.bh && !any; by++) any = w.awake[bx + bz * w.bw + by * layer] === 1;
-        if (!any) continue;
+        let by = w.bh - 1;
+        while (by >= 0 && w.awake[bx + bz * w.bw + by * layer] !== 1) by--;
+        if (by < 0) continue;
+        const yTop = Math.min(w.h, (by + 1) << BLOCK_SHIFT) - 1;
         const x1 = Math.min(w.w, (bx + 1) << BLOCK_SHIFT);
         const z1 = Math.min(w.d, (bz + 1) << BLOCK_SHIFT);
-        for (let z = bz << BLOCK_SHIFT; z < z1; z++) for (let x = bx << BLOCK_SHIFT; x < x1; x++) this.scan(x, z);
+        for (let z = bz << BLOCK_SHIFT; z < z1; z++)
+          for (let x = bx << BLOCK_SHIFT; x < x1; x++) {
+            const col = x + z * w.w;
+            // A canopy resting on the scan start may stop being overhead, so that column is scanned whole.
+            const canopy = yTop + 1 < w.h && w.cells[w.idx(x, yTop + 1, z)] === Mat.LEAF;
+            if (this.top[col] <= yTop + 1) this.scan(x, z, canopy ? w.h - 1 : yTop);
+            else if (this.topMat[col] === Mat.LEAF) this.scan(x, z);
+          }
       }
   }
 
-  private scan(x: number, z: number): void {
+  // The column's top is its highest cell that is not gas or air, skipping canopy: a run of LEAF with air or gas under
+  // it is overhead, so villagers walk (and earthworks build) on the ground beneath a tree crown.
+  private scan(x: number, z: number, from = this.world.h - 1): void {
     const w = this.world;
-    let y = w.h - 1;
-    while (y >= 0 && isGasOrAir(w.cells[w.idx(x, y, z)])) y--;
+    let y = from;
+    for (;;) {
+      while (y >= 0 && isGasOrAir(w.cells[w.idx(x, y, z)])) y--;
+      let k = y;
+      while (k >= 0 && w.cells[w.idx(x, k, z)] === Mat.LEAF) k--;
+      if (k === y || k < 0 || !isGasOrAir(w.cells[w.idx(x, k, z)])) break;
+      y = k;
+    }
     const col = x + z * w.w;
     if (y < 0) {
       this.top[col] = 0;

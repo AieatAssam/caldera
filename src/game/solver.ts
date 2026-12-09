@@ -48,7 +48,7 @@ export function starterSpec(spec: OrderSpec): boolean {
 }
 
 // Deep copy of a level, so every run starts from the same untouched world (the Game mutates level.world).
-function cloneLevel(level: Level): Level {
+export function cloneLevel(level: Level): Level {
   const src = level.world;
   const world = new World(src.w, src.h, src.d, 0);
   world.cells.set(src.cells);
@@ -113,18 +113,37 @@ interface Candidate {
 
 const MARGINS = [3, 4, 5];
 const HEIGHTS = [2, 3];
+const RETURNS = [4, 8];
 const MAX_EVALS = 8;
 // A rectangle side whose outward normal points this far away from the vent is the lee side: a wall may leave it
 // open, which keeps the village's way out to the safe point and halves the labour.
 const LEE = -0.3;
 
-// Wall candidates: a berm along the rectangle `margin` columns outside the huts, `height` high, either on every
-// side or only on the sides that do not face away from the vent, then everyone evacuates as the eruption starts.
+type Line = [number, number, number, number];
+
+// The first (fromStart) or last len columns of an axis-aligned line.
+function part([ax, az, bx, bz]: Line, fromStart: boolean, len: number): Line {
+  const dx = Math.sign(bx - ax);
+  const dz = Math.sign(bz - az);
+  const n = Math.min(len, Math.abs(bx - ax) + Math.abs(bz - az));
+  return fromStart ? [ax, az, ax + dx * n, az + dz * n] : [bx - dx * n, bz - dz * n, bx, bz];
+}
+
+// Wall candidates on the rectangle `margin` columns outside the huts, `height` high, then everyone evacuates as the
+// eruption starts. Three shapes: "front" (the side facing the vent most, with `ret` columns of the two sides beside it
+// as returns), "open" (every side that does not face away from the vent) and "closed" (all four sides).
 function candidates(level: Level): Candidate[] {
   const { buildings: b, world: w } = level;
   const vent = level.vents[0];
   const probe = new Game(cloneLevel(level));
   const out: Candidate[] = [];
+  const add = (summary: string, lines: Line[], h: number): void => {
+    const specs: OrderSpec[] = lines.map(([x0, z0, x1, z1]) => ({ kind: 'berm', x0, z0, x1, z1, height: h }));
+    const estimate = specs.reduce((sum, s) => sum + Math.max(0, estimateCost(probe, s)), 0);
+    const actions: Action[] = specs.map((spec) => ({ phase: 'survey', tick: 0, spec }));
+    actions.push({ phase: 'eruption', tick: 0, spec: { kind: 'evacuate' } });
+    out.push({ summary, plan: { actions }, estimate });
+  };
   for (const m of MARGINS) {
     const x0 = Math.max(1, Math.min(...b.map((q) => q.x)) - m);
     const z0 = Math.max(1, Math.min(...b.map((q) => q.z)) - m);
@@ -133,29 +152,28 @@ function candidates(level: Level): Candidate[] {
     const len = Math.hypot(vent.x - (x0 + x1) / 2, vent.z - (z0 + z1) / 2) || 1;
     const vx = (vent.x - (x0 + x1) / 2) / len;
     const vz = (vent.z - (z0 + z1) / 2) / len;
-    const sides: { facing: number; line: [number, number, number, number] }[] = [
+    const sides: { facing: number; line: Line }[] = [
       { facing: -vz, line: [x0, z0, x1, z0] },
       { facing: vx, line: [x1, z0, x1, z1] },
       { facing: vz, line: [x1, z1, x0, z1] },
       { facing: -vx, line: [x0, z1, x0, z0] },
     ];
-    for (const open of [true, false])
-      for (const h of HEIGHTS) {
+    // Sides run corner to corner clockwise, so side k ends where side k + 1 starts.
+    let f = 0;
+    for (let k = 1; k < 4; k++) if (sides[k].facing > sides[f].facing) f = k;
+    for (const h of HEIGHTS) {
+      for (const ret of RETURNS)
+        add(
+          `front wall m${m} h${h} r${ret}`,
+          [sides[f].line, part(sides[(f + 1) % 4].line, true, ret), part(sides[(f + 3) % 4].line, false, ret)],
+          h,
+        );
+      for (const open of [true, false]) {
         const kept = sides.filter((s) => !open || s.facing >= LEE);
         if (open && kept.length === sides.length) continue;
-        const specs: OrderSpec[] = kept.map(({ line: [ax, az, bx, bz] }) => ({
-          kind: 'berm',
-          x0: ax,
-          z0: az,
-          x1: bx,
-          z1: bz,
-          height: h,
-        }));
-        const estimate = specs.reduce((sum, s) => sum + Math.max(0, estimateCost(probe, s)), 0);
-        const actions: Action[] = specs.map((spec) => ({ phase: 'survey', tick: 0, spec }));
-        actions.push({ phase: 'eruption', tick: 0, spec: { kind: 'evacuate' } });
-        out.push({ summary: `${open ? 'open' : 'closed'} wall m${m} h${h} (${kept.length} sides)`, plan: { actions }, estimate });
+        add(`${open ? 'open' : 'closed'} wall m${m} h${h} (${kept.length} sides)`, kept.map((s) => s.line), h);
       }
+    }
   }
   // Cheapest first; the stable sort keeps generation order for ties.
   return out.sort((a, c) => a.estimate - c.estimate);

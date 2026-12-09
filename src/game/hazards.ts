@@ -4,16 +4,16 @@ import type { Game } from './game';
 
 // Hazard and modifier runtime, called from Game.step before the sim tick. Every draw uses world.rng.
 export const ASHFALL_RATE = 3; // ASH cells per tick
-export const ASH_RADIUS = 22; // around the main vent
+export const ASH_RADIUS = 36; // around the main vent (was 22)
 export const BOMB_INTERVAL = 40; // eruption ticks between lava bombs
-export const BOMB_MIN = 8; // bomb columns 8-20 from the vent
-export const BOMB_MAX = 20;
+export const BOMB_MIN = 12; // bomb columns 12-32 from the vent (was 8-20)
+export const BOMB_MAX = 32;
 export const FUMES_INTERVAL = 3; // eruption ticks between FUMES cells per vent
 export const QUAKE_POINTS = 6; // explosions on the steepest rock slopes
 export const QUAKE_RADIUS = 2;
 export const QUAKE_STUMBLE = 30; // villager cooldown added by a quake
 export const RAIN_RATE = 2; // WATER cells per tick
-const QUAKE_SAMPLES = 120;
+const QUAKE_SAMPLES = 240; // (was 120: the island has four times the columns)
 const FUMES_REACH = 10;
 
 // Runs the hazards and modifiers active for the current phase. Rain works in prepare and eruption; everything else
@@ -51,7 +51,7 @@ function ashfall(g: Game): void {
   }
 }
 
-// One lava bomb, 2 above the terrain, on a column 8-20 from the vent. Rejection sampling, so a bomb can be skipped.
+// One lava bomb, 2 above the terrain, on a column BOMB_MIN-BOMB_MAX from the vent. Rejection sampling, so a bomb can be skipped.
 function bomb(g: Game): void {
   const w = g.world;
   const v = g.level.vents[0];

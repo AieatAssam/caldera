@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Game } from '../src/game/game';
 import type { Biome, Level } from '../src/game/level';
 import { generateLevel, SEA } from '../src/game/procgen';
+import { BOMB_MAX, BOMB_MIN } from '../src/game/hazards';
 import { findPath } from '../src/game/path';
 import { WALK_TICKS } from '../src/game/game';
 import { Mat } from '../src/sim/materials';
@@ -63,24 +64,27 @@ function wallHut(world: World, inset: number, top: number): void {
 
 describe('ashfall', () => {
   it('piles ash during the eruption only', () => {
-    const g = new Game(flatLevel({ hazards: ['ashfall'] }));
+    // ASH_RADIUS (36) is wider than this 40x40 map, so the vent sits in the middle and the window is 60 ticks: about
+    // as much ash lands on the map as 30 ticks did at radius 22.
+    const g = new Game(flatLevel({ hazards: ['ashfall'], vents: [{ x: 20, y: 4, z: 20, rate: 0 }] }));
     g.startPrepare();
     for (let i = 0; i < 30; i++) g.step();
     expect(countMat(g.world, Mat.ASH)).toBe(0);
     g.startEruption();
-    for (let i = 0; i < 30; i++) g.step();
+    for (let i = 0; i < 60; i++) g.step();
     expect(countMat(g.world, Mat.ASH)).toBeGreaterThanOrEqual(30);
   });
 });
 
 describe('lava bombs', () => {
-  it('land in the 8-20 ring and set alight the LEAF canopy under them', () => {
-    const level = flatLevel({ hazards: ['wildfire'], eruptionTicks: 200 });
+  it('land in the BOMB_MIN-BOMB_MAX ring and set alight the LEAF canopy under them', () => {
+    // The ring (12-32) is wider than this 40x40 map, so the vent sits in the middle.
+    const level = flatLevel({ hazards: ['wildfire'], eruptionTicks: 200, vents: [{ x: 20, y: 4, z: 20, rate: 0 }] });
     const { world } = level;
     for (let z = 0; z < D; z++)
       for (let x = 0; x < W; x++) {
         const hut = x >= 4 && x <= 6 && z >= 4 && z <= 6;
-        const vent = x === 30 && z === 30;
+        const vent = x === 20 && z === 20;
         if (!hut && !vent) world.set(x, 4, z, Mat.LEAF);
       }
     const g = new Game(level);
@@ -92,8 +96,8 @@ describe('lava bombs', () => {
       if (world.cells[i] !== Mat.LAVA) continue;
       const x = i % W;
       const z = Math.floor(i / W) % D;
-      const d = Math.hypot(x - 30, z - 30);
-      if (d >= 8 && d <= 20) ring++;
+      const d = Math.hypot(x - 20, z - 20);
+      if (d >= BOMB_MIN && d <= BOMB_MAX) ring++;
     }
     expect(ring).toBeGreaterThanOrEqual(1);
     const leafBefore = countMat(world, Mat.LEAF);
@@ -150,7 +154,11 @@ describe('flood reservoir', () => {
       g.step();
       expect(basinWater(g)).toBe(held);
     }
-    const hut = level.buildings[0];
+    // The hut nearest the reservoir (the lane village is longer than the flood's reach along it).
+    const bx = (basin.x0 + basin.x1) / 2;
+    const bz = (basin.z0 + basin.z1) / 2;
+    const near = (b: (typeof level.buildings)[number]): number => Math.hypot(b.x + b.w / 2 - bx, b.z + b.d / 2 - bz);
+    const hut = level.buildings.reduce((a, b) => (near(b) < near(a) ? b : a));
     let reachedVillage = false;
     for (let i = 0; i < 300; i++) {
       g.step();
@@ -317,8 +325,23 @@ describe('biome generation', () => {
     const level = generateLevel(seed, { biome: 'jungle' });
     expect(countMat(level.world, Mat.LEAF)).toBeGreaterThanOrEqual(200);
     const plain = generateLevel(seed);
-    expect(countMat(plain.world, Mat.LEAF)).toBe(0);
+    expect(countMat(level.world, Mat.LEAF)).toBeGreaterThan(countMat(plain.world, Mat.LEAF));
     expect(countMat(level.world, Mat.WOOD)).toBeGreaterThan(countMat(plain.world, Mat.WOOD));
+  });
+
+  it.each(SEEDS)('default seed %i has a LEAF crown on every tree', (seed) => {
+    const { world, buildings } = generateLevel(seed);
+    const inHut = (x: number, z: number): boolean =>
+      buildings.some((b) => x >= b.x && x < b.x + b.w && z >= b.z && z < b.z + b.d);
+    let trees = 0;
+    for (let z = 0; z < world.d; z++)
+      for (let x = 0; x < world.w; x++)
+        for (let y = 0; y < world.h - 1; y++) {
+          if (world.get(x, y, z) !== Mat.WOOD || world.get(x, y + 1, z) === Mat.WOOD || inHut(x, z)) continue;
+          trees++;
+          expect(world.get(x, y + 1, z), `trunk top ${x},${y},${z}`).toBe(Mat.LEAF);
+        }
+    expect(trees).toBeGreaterThanOrEqual(60);
   });
 
   it.each(SEEDS)('glacier seed %i has an ICE cap and ASH on the upper slopes', (seed) => {
@@ -337,11 +360,12 @@ describe('biome generation', () => {
     expect(oil).toBeLessThanOrEqual(18);
   });
 
-  it.each(SEEDS)('farmland seed %i has 6-9 buildings, two barns and a reservoir', (seed) => {
+  it.each(SEEDS)('farmland seed %i has 12-18 buildings, two barns and a reservoir', (seed) => {
     const level = generateLevel(seed, { biome: 'farmland' });
-    expect(level.buildings.length).toBeGreaterThanOrEqual(6);
-    expect(level.buildings.length).toBeLessThanOrEqual(9);
-    const barns = level.buildings.filter((b) => b.w === 4 && b.d === 3 && b.value === 180);
+    expect(level.buildings.length).toBeGreaterThanOrEqual(12);
+    expect(level.buildings.length).toBeLessThanOrEqual(18);
+    // Barns are 4 along the lane and 3 across it, so 4x3 or 3x4.
+    const barns = level.buildings.filter((b) => b.w * b.d === 12 && Math.min(b.w, b.d) === 3 && b.value === 180);
     expect(barns).toHaveLength(2);
     expect(level.reservoir).toBeDefined();
   });
