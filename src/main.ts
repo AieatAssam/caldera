@@ -279,6 +279,7 @@ async function main(): Promise<void> {
   let last = performance.now();
   let lastViewProj = camera.viewProj(1);
   let run: Run;
+  let started = false; // the first run exists and the canvas is bound
   let toastTimer = 0;
 
   const aspect = (): number => canvas.width / canvas.height;
@@ -347,7 +348,7 @@ async function main(): Promise<void> {
     fresh.id = 'game';
     canvas.replaceWith(fresh);
     canvas = fresh;
-    bindCanvas(fresh);
+    if (started) bindCanvas(fresh); // at startup the canvas is bound once the first run exists
   };
 
   const rendererOptions = (): RendererOptions => ({ renderScale: settings.renderScale });
@@ -409,7 +410,6 @@ async function main(): Promise<void> {
   };
   const bindRenderer = (r: Renderer): void => r.onLost(onRendererLost);
 
-  bindCanvas(canvas);
   renderer = await buildRenderer();
   bindRenderer(renderer);
 
@@ -730,6 +730,8 @@ async function main(): Promise<void> {
   // Reads the level the page is opened on (a deep link) or the title.
   const initial = parseRoute(location.search);
   run = createRun(initial, devEruption);
+  bindCanvas(canvas); // only once a run exists: pointer events during renderer creation would find none
+  started = true;
   install(run, false);
   if (!initial) menu.show('menu');
 
