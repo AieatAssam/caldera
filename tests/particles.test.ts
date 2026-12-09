@@ -3,6 +3,7 @@ import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import { Fall, Smoke, puffColour } from '../src/render/particles';
 import { VERTEX_BYTES } from '../src/render/mesh';
+import { BILLBOARD_BYTES } from '../src/render/particles';
 
 // Ground of rock at y=0, a lava pool one cell deep on y=1 (8x8 in the middle), air elsewhere.
 function lavaPool(): World {
@@ -111,6 +112,37 @@ describe('Smoke', () => {
       expect(v[o + 5]).toBe(v[o + 6]);
       expect(v[o + 7]).toBeLessThanOrEqual(130);
       expect(v[o + 7]).toBeGreaterThanOrEqual(15);
+    }
+  });
+});
+
+describe('billboard instances', () => {
+  it('one 24-byte instance per puff, centred on the puff cell, with its colour', () => {
+    const w = new World(8, 8, 8, 1);
+    w.set(4, 2, 4, Mat.LAVA);
+    const s = new Smoke();
+    for (let t = 0; t < 40; t++) s.update(w);
+    const bytes = s.instances();
+    expect(bytes.length).toBe(s.count * BILLBOARD_BYTES);
+    const f = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+    for (let k = 0; k < s.count; k++) {
+      const [x, y, z] = [f[k * 6], f[k * 6 + 1], f[k * 6 + 2]];
+      expect(Number.isInteger(x - 0.5) && Number.isInteger(y - 0.5) && Number.isInteger(z - 0.5)).toBe(true);
+      expect(f[k * 6 + 3]).toBe(0.5);
+      expect(f[k * 6 + 4]).toBe(0.5);
+    }
+  });
+
+  it('a falling particle keeps its rgba and half extents in every instance', () => {
+    const fall = new Fall({ count: 5, x0: 0, z0: 0, x1: 7, z1: 7, top: 10, speed: 1, drift: 0, half: [0.02, 0.4, 0.02], rgba: [170, 190, 210, 190], seed: 3 });
+    const bytes = fall.instances();
+    expect(bytes.length).toBe(5 * BILLBOARD_BYTES);
+    for (let k = 0; k < 5; k++) {
+      const o = k * BILLBOARD_BYTES;
+      expect(Array.from(bytes.subarray(o + 20, o + 24))).toEqual([170, 190, 210, 190]);
+      const f = new Float32Array(bytes.buffer, bytes.byteOffset + o, 5);
+      expect(f[3]).toBeCloseTo(0.02, 6);
+      expect(f[4]).toBeCloseTo(0.4, 6);
     }
   });
 });

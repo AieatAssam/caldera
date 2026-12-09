@@ -7,7 +7,6 @@ const GROUPS: readonly { kind: Unlock['kind']; title: string }[] = [
   { kind: 'crew', title: 'Crew' },
   { kind: 'explosive', title: 'Explosives' },
   { kind: 'overlay', title: 'Survey' },
-  { kind: 'biome', title: 'Biomes' },
 ];
 
 const MARKUP = `
@@ -44,7 +43,7 @@ export class Workshop {
     el(root, '[data-reset]').addEventListener('click', () => this.setConfirm(true));
     el(root, '[data-keep]').addEventListener('click', () => this.setConfirm(false));
     el(root, '[data-erase]').addEventListener('click', () => {
-      this.store.commit(freshProfile());
+      this.store.replace(freshProfile());
       this.setConfirm(false);
       this.render();
     });
@@ -118,7 +117,7 @@ export class Workshop {
     btn.addEventListener('click', () => {
       const next = buy(this.store.current, u.id);
       if (!next) return;
-      this.store.commit(next);
+      this.store.update(() => next);
       this.render();
       el(this.root, '[data-groups]').focus({ preventScroll: true });
     });

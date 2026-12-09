@@ -1,9 +1,10 @@
 import { Bed, lfoNoise, tone } from './ambience';
 import { EVENT_CUES, OUTCOME_CUES, UI_CUES, type Cue, type UiKind, type VoiceGroup } from './cues';
-import type { GameEvent } from './events';
-import { groupEvents, layerTargets, clamp, smoothDanger, spatial, defaultVolumes, type Burst, type Listener, type Phase, type Volumes } from './math';
-import { MANIFEST, type AssetId } from './manifest';
+import type { GameEvent, GameEventKind } from './events';
+import { duckCurve, groupEvents, layerTargets, clamp, musicTrackFor, smoothDanger, spatial, defaultVolumes, type Burst, type Listener, type Phase, type TrackId, type Volumes } from './math';
+import { MANIFEST, isClipId, type ClipId } from './manifest';
 import { Music } from './music';
+import { Score } from './score';
 import { startMachineLoop, type Loop, type MachineLoopKind } from './synth';
 
 export { defaultVolumes, parseVolumes, serializeVolumes, type Listener, type Phase, type Volumes } from './math';
@@ -15,6 +16,7 @@ export type AudioState = 'locked' | 'running' | 'suspended';
 export interface AudioOptions {
   basePath?: string; // where public/audio is served from; relative so GitHub Pages subpaths work
   makeContext?: () => AudioContext | null; // injected by tests; the default is the browser's AudioContext
+  canPlay?: (mime: string) => string; // injected by tests; the default is an HTMLAudioElement's canPlayType
 }
 
 export interface FrameInput {
@@ -35,6 +37,7 @@ export interface Audio {
   events(events: readonly GameEvent[], listener: Listener): void;
   ui(kind: UiKind): void;
   outcome(saved: boolean): void; // the saved or lost cadence, once, when the run settles
+  setHidden(hidden: boolean): void; // suspends the context while the page is hidden, resumes it after
   dispose(): void;
 }
 
@@ -47,6 +50,15 @@ const LOOP_TIMEOUT = 1.5;
 // machine-work's cause names the job: bore is the drill, pump is the pump. Pipe laying has no loop.
 const LOOP_BY_JOB: Readonly<Record<string, MachineLoopKind>> = { bore: 'drill', pump: 'pump' };
 const DUCKED = 0.35; // bus level while paused
+// Music steps down for a moment under these alerts, and at eruption onset (see frame()).
+const DUCK_KINDS: ReadonlySet<GameEventKind> = new Set<GameEventKind>(['wall-breached', 'building-lost', 'evac-blocked']);
+const DUCK_DB = 4;
+const DUCK_HOLD = 1.5; // seconds
+const OGG_TYPE = 'audio/ogg; codecs="opus"';
+
+function defaultCanPlay(mime: string): string {
+  return typeof Audio === 'function' ? new Audio().canPlayType(mime) : '';
+}
 
 function defaultContext(): AudioContext | null {
   const Ctor = globalThis.AudioContext ?? (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -66,13 +78,7 @@ interface Buses {
   ui: GainNode;
 }
 
-interface Beds {
-  surf: Bed;
-  wind: Bed;
-  rain: Bed;
-  rumble: Bed;
-  fire: Bed;
-}
+type Beds = Record<ClipId, Bed>;
 
 interface LoopEntry {
   loop: Loop;
@@ -85,24 +91,31 @@ class Engine implements Audio {
   private ctx: AudioContext | null = null;
   private buses: Buses | null = null;
   private music: Music | null = null;
+  private score: Score | null = null;
+  private duck: GainNode | null = null;
   private beds: Beds | null = null;
   private loading = false;
   private disposed = false;
   private paused = false;
+  private hiddenSuspended = false;
   private muted = false;
   private volumes: Volumes = { ...defaultVolumes };
   private danger = 0;
   private ignites = 0;
   private last = 0;
+  private phase: Phase | null = null;
+  private readonly requested = new Set<TrackId>();
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly ends: Record<VoiceGroup, number[]> = { ui: [], dig: [], alert: [], world: [] };
   private readonly loops = new Map<string, LoopEntry>();
   private readonly basePath: string;
   private readonly makeContext: () => AudioContext | null;
+  private readonly canPlay: (mime: string) => string;
 
   constructor(opts: AudioOptions) {
     this.basePath = opts.basePath ?? './audio/';
     this.makeContext = opts.makeContext ?? defaultContext;
+    this.canPlay = opts.canPlay ?? defaultCanPlay;
   }
 
   get state(): AudioState {
@@ -148,14 +161,22 @@ class Engine implements Audio {
     const c = this.ctx;
     const beds = this.beds;
     const music = this.music;
-    if (!c || !beds || !music || this.disposed || c.state !== 'running') return;
+    const score = this.score;
+    if (!c || !beds || !music || !score || this.disposed || c.state !== 'running') return;
     const now = c.currentTime;
     const dt = clamp(now - this.last, 0, 0.25);
     this.last = now;
     this.paused = f.paused;
     this.danger = smoothDanger(this.danger, clamp(f.danger, 0, 1), dt);
     this.ignites *= Math.exp(-dt / 3);
-    music.setTargets(layerTargets(f.phase, this.danger));
+    const track = musicTrackFor(f.phase);
+    this.requestTrack(c, track);
+    score.select(track, now);
+    if (f.phase === 'eruption' && this.phase !== 'eruption') this.duckMusic(now);
+    this.phase = f.phase;
+    const targets = layerTargets(f.phase, this.danger);
+    // The synthesised stems step aside while the recorded track for the phase is audible.
+    music.setTargets(score.recorded() ? { ...targets, pad: 0, pulse: 0, rhythm: 0 } : targets);
     music.setTension(this.danger, now);
     music.update(now);
     beds.surf.setLevel(0.18, now);
@@ -176,7 +197,10 @@ class Engine implements Audio {
     const c = this.ctx;
     if (!c || !this.buses || this.disposed || c.state !== 'running') return;
     const now = c.currentTime;
-    for (const burst of groupEvents(events)) this.play(c, burst, listener, now);
+    for (const burst of groupEvents(events)) {
+      if (DUCK_KINDS.has(burst.kind)) this.duckMusic(now);
+      this.play(c, burst, listener, now);
+    }
   }
 
   ui(kind: UiKind): void {
@@ -189,6 +213,18 @@ class Engine implements Audio {
     const c = this.ctx;
     if (!c || this.disposed || c.state !== 'running') return;
     this.sound(c, 'alert', saved ? OUTCOME_CUES.saved : OUTCOME_CUES.lost, 1, undefined, 0, 1, c.currentTime);
+  }
+
+  setHidden(hidden: boolean): void {
+    const c = this.ctx;
+    if (!c || this.disposed) return;
+    if (hidden && c.state === 'running') {
+      this.hiddenSuspended = true;
+      void c.suspend().catch(() => undefined);
+    } else if (!hidden && this.hiddenSuspended) {
+      this.hiddenSuspended = false;
+      void c.resume().catch(() => undefined);
+    }
   }
 
   dispose(): void {
@@ -211,8 +247,14 @@ class Engine implements Audio {
       g.connect(master);
       return g;
     };
-    this.buses = { master, music: bus(), ambience: bus(), world: bus(), ui: bus() };
-    this.music = new Music(c, this.buses.music);
+    const music = bus();
+    // Music passes through a duck gain (alerts and eruption onset) before its bus.
+    const duck = c.createGain();
+    duck.connect(music);
+    this.duck = duck;
+    this.buses = { master, music, ambience: bus(), world: bus(), ui: bus() };
+    this.music = new Music(c, duck);
+    this.score = new Score(c, duck);
     const amb = this.buses.ambience;
     this.beds = {
       surf: new Bed(c, amb, (x, o) => lfoNoise(x, o, 'lowpass', 500, 0.7, 0.12, 0.5, 0.5)),
@@ -227,14 +269,46 @@ class Engine implements Audio {
     this.applyMix(c.currentTime);
   }
 
-  // Decodes the CC0 clips once, after unlock. A failed fetch or decode leaves the synthesised fallback running.
+  // Decodes the CC0 clips once, after unlock. Music is not here: each track loads when its phase first plays.
+  // A failed fetch or decode leaves the synthesised fallback running.
   private load(c: AudioContext): void {
     if (this.loading) return;
     this.loading = true;
-    for (const a of MANIFEST) void this.fetchClip(c, a.id, this.basePath + a.file);
+    for (const a of MANIFEST) if (isClipId(a.id)) void this.fetchClip(c, a.id, this.basePath + a.file);
   }
 
-  private async fetchClip(c: AudioContext, id: AssetId, url: string): Promise<void> {
+  private requestTrack(c: AudioContext, track: TrackId): void {
+    if (this.requested.has(track)) return;
+    this.requested.add(track);
+    const entry = MANIFEST.find((a) => a.id === track);
+    if (!entry) return;
+    // Ogg Opus where the browser plays it, otherwise the AAC copy (Safari).
+    const file = this.canPlay(OGG_TYPE) !== '' || !entry.altFile ? entry.file : entry.altFile;
+    void this.fetchTrack(c, track, this.basePath + file);
+  }
+
+  private async fetchTrack(c: AudioContext, track: TrackId, url: string): Promise<void> {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const clip = await c.decodeAudioData(await res.arrayBuffer());
+      if (this.disposed || !this.score) return;
+      this.score.attach(track, clip, c.currentTime);
+    } catch {
+      // Keep the synthesised stems for this phase.
+    }
+  }
+
+  // Linear gain curve on the music duck: 4 dB down for 1.5 s, with short attack and release.
+  private duckMusic(now: number): void {
+    const d = this.duck;
+    if (!d) return;
+    const { values, duration } = duckCurve(DUCK_DB, DUCK_HOLD);
+    d.gain.cancelScheduledValues(now);
+    d.gain.setValueCurveAtTime(values, now, duration);
+  }
+
+  private async fetchClip(c: AudioContext, id: ClipId, url: string): Promise<void> {
     try {
       const res = await fetch(url);
       if (!res.ok) return;

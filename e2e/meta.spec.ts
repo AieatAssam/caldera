@@ -188,9 +188,9 @@ test('forecast: the toggle marks columns and changes the survey frame', async ({
   await seeded(page, { ...freshProfile(), unlocked: ['forecast'] }, '/?level=0');
   await page.waitForTimeout(500);
   const off = await page.screenshot({ path: `${SHOT}/m6-forecast-off.png` });
-  await page.getByRole('button', { name: 'Forecast', exact: true }).click();
+  await page.locator('#tog-forecast').click();
   await page.waitForFunction(() => window.__caldera.forecastCount > 0, null, { timeout: 60_000 });
-  await expect(page.getByRole('button', { name: 'Forecast', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#tog-forecast')).toHaveAttribute('aria-pressed', 'true');
   await page.waitForTimeout(500);
   const on = await page.screenshot({ path: `${SHOT}/m6-forecast.png` });
   expect(on.equals(off)).toBe(false);

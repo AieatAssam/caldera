@@ -126,3 +126,48 @@ export function groupEvents(events: readonly GameEvent[], cell = 8): Burst[] {
   }
   return [...groups.values()].map(({ burst, sx, sz }) => ({ ...burst, x: sx / burst.n, z: sz / burst.n }));
 }
+
+export type TrackId = 'survey' | 'prepare' | 'eruption';
+
+// Menu and game-over use the survey track. Preparation and eruption each have their own.
+export function musicTrackFor(phase: Phase): TrackId {
+  switch (phase) {
+    case 'prepare':
+      return 'prepare';
+    case 'eruption':
+      return 'eruption';
+    case 'survey':
+    case 'over':
+      return 'survey';
+  }
+}
+
+// Equal-power fade over n samples: out^2 + in^2 = 1 at every point, so the summed power stays constant.
+export function equalPowerCurves(n: number): { out: Float32Array; in: Float32Array } {
+  const out = new Float32Array(n);
+  const fadeIn = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = (Math.PI / 2) * (i / (n - 1));
+    out[i] = Math.cos(a);
+    fadeIn[i] = Math.sin(a);
+  }
+  return { out, in: fadeIn };
+}
+
+// Linear gain for a bus duck: attack 0.05 s to the depth, hold for hold seconds, release 0.25 s back to 1.
+// Sampled at `rate` per second, starting at 1 so it can be set as a value curve at the current time.
+export function duckCurve(depthDb: number, hold: number, rate = 200): { values: Float32Array; duration: number } {
+  const depth = 10 ** (-Math.abs(depthDb) / 20);
+  const attack = 0.05;
+  const release = 0.25;
+  const duration = attack + hold + release;
+  const n = Math.ceil(duration * rate) + 1;
+  const values = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = Math.min(i / rate, duration);
+    if (t < attack) values[i] = 1 + (depth - 1) * (t / attack);
+    else if (t < attack + hold) values[i] = depth;
+    else values[i] = depth + (1 - depth) * ((t - attack - hold) / release);
+  }
+  return { values, duration };
+}

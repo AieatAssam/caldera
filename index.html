@@ -10,7 +10,13 @@
   <body>
     <canvas id="game"></canvas>
     <div id="ui"></div>
+    <div id="pause" hidden></div>
     <div id="screen"></div>
+    <div id="save-notice" role="alert" hidden>
+      <span>Progress is not saved in this browser. It stays in this page until it is saved.</span>
+      <button type="button" id="copy-save">Copy save</button>
+      <button type="button" id="retry-save">Retry save</button>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

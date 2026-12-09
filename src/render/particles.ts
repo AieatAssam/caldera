@@ -26,6 +26,45 @@ const CORNERS: readonly number[][] = [
 ];
 const TRI = [0, 1, 2, 0, 2, 3];
 
+// A camera-facing quad drawn by the renderer's billboard pass: centre x,y,z and half width and height along the screen
+// axes as float32, then rgba bytes. One instance per particle, so a particle costs 24 bytes instead of 36 faces.
+export const BILLBOARD_BYTES = 24;
+
+// Scratch for billboard instances: grown when needed, reused every frame. The view returned by view() is valid until
+// the next begin().
+class Instances {
+  private bytes = new Uint8Array(0);
+  private floats = new Float32Array(0);
+  private n = 0;
+
+  begin(count: number): void {
+    if (this.bytes.length < count * BILLBOARD_BYTES) {
+      this.bytes = new Uint8Array(count * BILLBOARD_BYTES);
+      this.floats = new Float32Array(this.bytes.buffer);
+    }
+    this.n = 0;
+  }
+
+  push(x: number, y: number, z: number, hw: number, hh: number, rgba: readonly number[]): void {
+    const f = this.n * (BILLBOARD_BYTES / 4);
+    this.floats[f] = x;
+    this.floats[f + 1] = y;
+    this.floats[f + 2] = z;
+    this.floats[f + 3] = hw;
+    this.floats[f + 4] = hh;
+    const b = this.n * BILLBOARD_BYTES + 20;
+    this.bytes[b] = rgba[0];
+    this.bytes[b + 1] = rgba[1];
+    this.bytes[b + 2] = rgba[2];
+    this.bytes[b + 3] = rgba[3];
+    this.n++;
+  }
+
+  view(): Uint8Array {
+    return this.bytes.subarray(0, this.n * BILLBOARD_BYTES);
+  }
+}
+
 interface Puff {
   x: number;
   y: number;
@@ -53,6 +92,7 @@ export class Smoke {
   readonly maxPuffs: number;
   private puffs: Puff[] = [];
   private rng = new Rng(0x5a0e);
+  private readonly sink = new Instances();
 
   constructor(maxPuffs = 1500) {
     this.maxPuffs = maxPuffs;
@@ -66,6 +106,16 @@ export class Smoke {
   update(w: World): void {
     this.advance(w);
     this.spawn(w);
+  }
+
+  // Billboard instances, one per puff: a half-voxel square at the puff's centre, shaded like a top face.
+  instances(): Uint8Array {
+    this.sink.begin(this.puffs.length);
+    for (const p of this.puffs) {
+      const [r, g, b, a] = puffColour(p.age, p.life);
+      this.sink.push(p.x + 0.5, p.y + 0.5, p.z + 0.5, 0.5, 0.5, [r, g, b, a]);
+    }
+    return this.sink.view();
   }
 
   // 12-byte vertices (mesh.ts layout), 36 per puff, emissive 0.
@@ -159,6 +209,7 @@ export class Fall {
   private readonly rng: Rng;
   private readonly pos: Float64Array; // x, y, z per particle
   private readonly geo = new Geometry();
+  private readonly sink = new Instances();
 
   constructor(spec: FallSpec) {
     this.spec = spec;
@@ -186,6 +237,14 @@ export class Fall {
       this.pos[i * 3 + 1] -= s.speed * dtSec;
       if (this.pos[i * 3 + 1] < 0) this.respawn(i);
     }
+  }
+
+  // Billboard instances, one per particle, sized by its half extents x and y.
+  instances(): Uint8Array {
+    const { half, rgba } = this.spec;
+    this.sink.begin(this.spec.count);
+    for (let i = 0; i < this.spec.count; i++) this.sink.push(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], half[0], half[1], rgba);
+    return this.sink.view();
   }
 
   vertices(): Uint8Array {

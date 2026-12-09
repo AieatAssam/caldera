@@ -15,6 +15,25 @@ export interface Debug {
   campaign: { index: number; hazards: string[]; modifiers: string[]; counter: string }[];
   labels: string[]; // text of the survey labels shown now
   shaking: boolean; // the camera is shaking from a quake
+  paused: boolean; // the sim is paused by the player or by the pause menu
+  droppedTicks: number; // ticks of backlog the frame clock discarded
+  phase: 'survey' | 'prepare' | 'eruption' | 'over';
+  tick: number;
+  saved: boolean;
+  orders: number; // non-cancelled orders
+  budget: number; // 0 = unlimited
+  spent: number;
+  score: number;
+  speed: 1 | 2 | 4;
+  village: { x: number; z: number };
+  zoom: number;
+  vents: { x: number; z: number }[];
+  alive: number;
+  evacuated: number;
+  dead: number;
+  ordersDone: number;
+  machines: number;
+  hash: string;
 }
 
 declare global {

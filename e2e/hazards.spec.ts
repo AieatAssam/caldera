@@ -213,7 +213,7 @@ test.describe('m7 hazard visuals and counters', () => {
     await page.goto(`/?renderer=webgl2&level=${entryWith(list, null, 'quake')}`);
     await ready(page);
     await page.getByRole('button', { name: 'Begin preparation', exact: true }).click();
-    await page.getByRole('button', { name: 'Trigger eruption now', exact: true }).click();
+    await page.getByRole('button', { name: 'Ready', exact: true }).click();
     await page.waitForFunction(() => window.__caldera.shaking, null, { timeout: 120_000, polling: 50 });
   });
 
@@ -226,7 +226,7 @@ test.describe('m7 hazard visuals and counters', () => {
     await ready(page);
     await page.getByRole('button', { name: 'Begin preparation', exact: true }).click();
     // No orders: the no-intervention run loses, so the end screen is a loss.
-    await page.getByRole('button', { name: 'Trigger eruption now', exact: true }).click();
+    await page.getByRole('button', { name: 'Ready', exact: true }).click();
     await expect(page.locator('#end')).toBeVisible({ timeout: 200_000 });
     await expect(page.locator('#end-title')).toHaveText('VILLAGE LOST');
     await expect(page.locator('#end-counter')).toContainText('What works here: a wall 2 high about 3 columns out on the volcano side');

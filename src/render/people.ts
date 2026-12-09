@@ -1,5 +1,5 @@
 import type { Game, Villager } from '../game/game';
-import { COLOR } from './palette';
+import { colourOf } from './palette';
 import { box, compose, Geometry, type Frame, IDENTITY, rotation } from './geometry';
 
 type Rgba = readonly [number, number, number, number];
@@ -15,6 +15,10 @@ const TROUSERS: Rgba = [84, 92, 116, 255];
 const TOOL: Rgba = [150, 150, 160, 255];
 const SHADOW: Rgba = [24, 24, 24, 255];
 const EVACUATING: Rgba = [60, 220, 230, 255]; // the cyan accent of the evacuation order
+// Carry token for dynamite (orders.ts DYNAMITE): not a material id, so it has its own look.
+export const CARRY_DYNAMITE = 255;
+const DYNAMITE_RED: Rgba = [190, 30, 30, 255];
+const FUSE: Rgba = [40, 36, 30, 255];
 const SCALE = 1.6; // figures are a little larger than life so they read at the default zoom
 export const FIGURE_HEIGHT = 0.96 * SCALE; // top of the head, world units above the ground
 const LEG_LEN = 0.36;
@@ -130,9 +134,9 @@ function poseOf(v: Villager, st: Walker, moving: boolean, t: number): Pose {
   return { swingL: 0, swingR: 0, armL: 0, armR: 0, loadFront: false };
 }
 
-// Emits one villager as a ground shadow and ten boxes, always the same count so the vertex count is fixed: two legs,
-// torso, head, two arms, a shovel blade (zero-sized unless digging), the carried load (zero-sized unless carrying) and
-// a cyan marker over the head (zero-sized unless evacuating).
+// Emits one villager as a ground shadow and eleven boxes, always the same count so the vertex count is fixed: two legs,
+// torso, head, two arms, a shovel blade (zero-sized unless digging), the carried load (zero-sized unless carrying), a
+// dynamite fuse (zero-sized unless carrying dynamite) and a cyan marker over the head (zero-sized unless evacuating).
 function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number): void {
   const p = advance(st, v, g, t);
   const dt = Math.min(0.1, t - st.lastT);
@@ -194,7 +198,20 @@ function emitFigure(geo: Geometry, v: Villager, st: Walker, g: Game, t: number):
           [0, 0, 0],
           [0, 0, 0],
         ];
-  box(geo, load[0], load[1], body, paint(v.carrying > 0 ? COLOR[v.carrying] : TOOL));
+  const carried: Rgba = v.carrying === CARRY_DYNAMITE ? DYNAMITE_RED : v.carrying > 0 ? colourOf(v.carrying) : TOOL;
+  box(geo, load[0], load[1], body, paint(carried));
+  // A dynamite bundle's fuse sticks out of the top; zero-sized otherwise.
+  const fuse: [number[], number[]] =
+    v.carrying === CARRY_DYNAMITE && !pose.loadFront
+      ? [
+          [-0.03, 1.34, -0.03],
+          [0.03, 1.5, 0.03],
+        ]
+      : [
+          [0, 0, 0],
+          [0, 0, 0],
+        ];
+  box(geo, fuse[0], fuse[1], body, paint(FUSE));
   const marker: [number[], number[]] = v.alive && v.evacuating
     ? [
         [p.x - 0.09, p.y + FIGURE_HEIGHT + 0.3 + bob, p.z - 0.09],

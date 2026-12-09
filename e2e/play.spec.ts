@@ -149,7 +149,7 @@ test('plays a level from survey to eruption', async ({ page }) => {
   await page.waitForTimeout(1000);
   expect((await read(page)).tick).toBe(still.tick);
 
-  const flow = page.getByRole('button', { name: 'Flow', exact: true });
+  const flow = page.getByRole('button', { name: 'Downhill route', exact: true });
   await flow.click();
   await expect(flow).toHaveAttribute('aria-pressed', 'true');
   mkdirSync(dirname(`${SHOT_DIR}/m3-survey.png`), { recursive: true });
@@ -236,7 +236,7 @@ test('plays a level from survey to eruption', async ({ page }) => {
   await page.screenshot({ path: `${SHOT_DIR}/m3-prepare.png` });
 
   // Eruption, triggered now.
-  await page.getByRole('button', { name: 'Trigger eruption now', exact: true }).click();
+  await page.getByRole('button', { name: 'Ready', exact: true }).click();
   await expect.poll(async () => (await read(page)).phase).toBe('eruption');
   await expect(page.getByRole('button', { name: 'Trench', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Charge', exact: true })).toBeEnabled();

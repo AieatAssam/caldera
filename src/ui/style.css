@@ -31,6 +31,8 @@ body {
   display: block;
   width: 100vw;
   height: 100vh;
+  /* Touch drags belong to the order tools, not to the browser's scroll: a cancelled touch would drop the order. */
+  touch-action: none;
 }
 
 #ui {
@@ -746,3 +748,230 @@ progress.bar::-moz-progress-bar {
   outline-offset: 2px;
 }
 
+
+/* The orders drawer folded to its header. */
+.orders.collapsed {
+  max-height: none;
+  overflow: hidden;
+}
+
+.orders.collapsed ol,
+.orders.collapsed .flash {
+  display: none;
+}
+
+/* Focus buttons: always visible, set apart from the phase groups. */
+.phase-bar .group.focus {
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+}
+
+/* Ready check: the one-line summary and its two choices, above the phase bar. */
+.ready {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--amber);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.ready p {
+  margin: 0;
+  color: var(--amber);
+}
+
+/* One line under an order: its ETA while work moves, or the reason it has stopped. */
+.order-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.order-note:empty {
+  display: none;
+}
+
+/* Pause menu: a centred panel over a dimmed island. Esc or P closes it. */
+#pause {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 12, 0.6);
+}
+
+.pause-panel {
+  width: 300px;
+  box-sizing: border-box;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.pause-panel h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.pause-seed {
+  margin: 0 0 12px;
+}
+
+.pause-actions,
+.pause-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pause-actions button,
+.pause-settings button {
+  text-align: left;
+  padding: 7px 10px;
+}
+
+.pause-settings {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pause-panel .note {
+  margin: 6px 0 0;
+}
+
+/* Save notice: shown whenever a write failed; progress stays in memory until a retry succeeds. */
+#save-notice {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 40;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--red);
+  color: var(--ink);
+}
+
+#save-notice span {
+  max-width: 340px;
+}
+
+/* Narrow layout (phones): the tool rail becomes a strip above the phase bar, the orders list a drawer under the top
+   bar, and the hint and ready check sit above the strip. */
+@media (max-width: 719px) {
+  .top {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 6px 8px;
+  }
+
+  .orders {
+    top: 62px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 40vh;
+  }
+
+  .left {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 96px;
+    width: auto;
+    max-height: none;
+    flex-direction: row;
+    align-items: flex-start;
+    overflow-x: auto;
+    padding: 0 8px;
+  }
+
+  .rail-tools {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .rail-tools button {
+    flex: 0 0 auto;
+  }
+
+  .plant {
+    flex: 0 0 auto;
+    width: 190px;
+  }
+
+  .phase-bar {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    transform: none;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    white-space: normal;
+  }
+
+  .phase-bar .group {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .phase-bar .group.focus {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  /* Hint and ready sit under the folded orders header, on the free canvas, clear of the tool strip. */
+  .hint {
+    top: 112px;
+    bottom: auto;
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    font-size: 11px;
+  }
+
+  .ready {
+    left: 8px;
+    right: 8px;
+    top: 112px;
+    bottom: auto;
+    transform: none;
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+
+  .end {
+    top: 62px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  #save-notice {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    flex-wrap: wrap;
+  }
+}

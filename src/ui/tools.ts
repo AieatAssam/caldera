@@ -5,6 +5,7 @@ import { estimateCost } from '../game/economy';
 import { lineCols, type OrderSpec } from '../game/orders';
 import type { OrderColourKind } from '../render/overlay';
 import type { Caps } from './caps';
+import { DragGesture } from './gesture';
 
 type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'clear' | 'pump' | 'charge' | 'evacuate';
 // bore is a charge's drill depth (0 = surface charge); radius is the blast radius, capped by bore.
@@ -107,7 +108,7 @@ export class Tools {
   active: ToolId = 'pan';
   readonly params: Record<ParamName, number> = { depth: 2, height: 1, radius: 2, priority: 3, bore: 0 };
   hover: Column | null = null;
-  private drag: { a: Column; b: Column } | null = null;
+  private readonly gesture = new DragGesture<Column>();
   private armedAt: number | null = null;
   private readonly host: ToolHost;
 
@@ -129,7 +130,7 @@ export class Tools {
       return;
     }
     this.active = tool;
-    this.drag = null;
+    this.gesture.abort();
     this.armedAt = null;
   }
 
@@ -167,15 +168,15 @@ export class Tools {
   sync(): void {
     if (!toolAllowed(this.active, this.host.game.phase)) {
       this.active = 'pan';
-      this.drag = null;
+      this.gesture.abort();
     }
   }
 
   // Columns of the line being dragged (or the single column of a charge click).
   previewColumns(): number[] {
-    if (!this.drag) return [];
-    const { a, b } = this.drag;
-    return lineCols(a.x, a.z, b.x, b.z, this.host.game.world.w);
+    const span = this.gesture.current;
+    if (!span) return [];
+    return lineCols(span.a.x, span.a.z, span.b.x, span.b.z, this.host.game.world.w);
   }
 
   previewKind(): OrderColourKind | null {
@@ -201,7 +202,8 @@ export class Tools {
     return { text: `est. ${cost} · ${colsText}`, tone: 'ok' };
   }
 
-  // Returns true when the tool consumed the press, so the camera does not pan.
+  // Returns true when the tool consumed the press, so the camera does not pan. The gesture belongs to this pointer
+  // until its release (pointerUp) or a cancel (pointerCancel, lost capture, Escape).
   pointerDown(e: PointerEvent): boolean {
     if (e.button !== 0 || this.active === 'pan') return false;
     const at = this.host.pick(e.clientX, e.clientY);
@@ -210,7 +212,7 @@ export class Tools {
       this.submit(at, at);
       return true;
     }
-    this.drag = { a: at, b: at };
+    this.gesture.begin(e.pointerId, at);
     return true;
   }
 
@@ -221,35 +223,43 @@ export class Tools {
     }
     const at = this.host.pick(e.clientX, e.clientY);
     this.hover = at;
-    if (this.drag && at) this.drag.b = at;
+    this.gesture.move(e.pointerId, at);
   }
 
+  // Only the pressing pointer's release places the order. A release off the world keeps the last column.
   pointerUp(e: PointerEvent): void {
-    if (!this.drag) return;
-    const at = this.host.pick(e.clientX, e.clientY) ?? this.drag.b;
-    const { a } = this.drag;
-    this.drag = null;
-    this.submit(a, at);
+    const span = this.gesture.end(e.pointerId, this.host.pick(e.clientX, e.clientY));
+    if (span) this.submit(span.a, span.b);
   }
 
-  // Escape cancels a drag; digits press the visible tools in rail order (the rail numbers them the same way).
+  // pointercancel and lost capture: the gesture is dropped and nothing is ordered.
+  pointerCancel(e: PointerEvent): void {
+    this.gesture.abort(e.pointerId);
+  }
+
+  // Cancels a live drag. Returns false when there was none, so Escape can do something else.
+  cancel(): boolean {
+    if (this.gesture.current === null) return false;
+    this.gesture.abort();
+    return true;
+  }
+
+  // Digits press the visible tools in rail order (the rail numbers them the same way). A held digit presses once, so
+  // a key repeat can never supply the second press that confirms Evacuate.
   key(e: KeyboardEvent): boolean {
-    if (e.key === 'Escape' && this.drag) {
-      this.drag = null;
-      return true;
-    }
     const n = Number(e.key);
+    if (!Number.isInteger(n) || n < 1 || n > 9) return false;
+    if (e.repeat) return true;
     const shown = TOOLS.filter((t) => this.visible(t.id));
-    if (Number.isInteger(n) && n >= 1 && n <= shown.length) {
-      this.press(shown[n - 1].id);
-      return true;
-    }
-    return false;
+    if (n > shown.length) return false;
+    this.press(shown[n - 1].id);
+    return true;
   }
 
   // The spec the current gesture would submit, for the readout: a drag line, or a Charge under the cursor.
   private previewSpec(): OrderSpec | null {
-    if (this.drag) return orderSpec(this.active, this.params, this.drag.a, this.drag.b);
+    const span = this.gesture.current;
+    if (span) return orderSpec(this.active, this.params, span.a, span.b);
     if (this.active === 'charge' && this.hover) return orderSpec(this.active, this.params, this.hover, this.hover);
     return null;
   }

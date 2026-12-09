@@ -1,6 +1,8 @@
-// The Forecast survey overlay: computed on demand, drawn as translucent cubes from yellow (late) to red (early).
+// The Forecast survey overlay: computed in a worker from a snapshot of the world, drawn as translucent cubes from
+// yellow (late) to red (early). Turning it off terminates the worker, which cancels a compute in progress.
 import type { Game } from '../game/game';
-import { forecast } from '../game/forecast';
+import { snapshotOf } from '../game/forecast';
+import type { ForecastMessage } from '../game/forecast.worker';
 import type { Cube } from '../render/overlay';
 
 const LATE: readonly [number, number, number] = [255, 214, 70];
@@ -10,8 +12,9 @@ const ALPHA = 150;
 export class ForecastView {
   private readonly game: Game;
   private on = false;
-  private busy = false;
-  private token = 0;
+  private worker: Worker | null = null;
+  private progress = 0; // eruption tick the worker has reached
+  private failed = false;
   private cells: Uint16Array | null = null;
   // Bumped whenever the overlay changes (toggled or computed), so the survey overlay cache knows when to rebuild.
   revision = 0;
@@ -25,7 +28,12 @@ export class ForecastView {
   }
 
   get label(): string {
-    return this.busy ? 'Forecasting...' : 'Forecast';
+    if (this.worker) {
+      const pct = Math.floor((100 * this.progress) / Math.max(1, this.game.level.eruptionTicks));
+      return `Forecasting ${pct}%`;
+    }
+    if (this.failed) return 'Forecast unavailable';
+    return 'Forecast: if nothing more gets built';
   }
 
   // Columns the forecast reaches, 0 while off or computing.
@@ -36,27 +44,47 @@ export class ForecastView {
     return n;
   }
 
-  // Turning on starts a fresh forecast, so earthworks finished since the last one are included. The compute waits two
-  // frames so that "Forecasting..." is on screen while it runs.
+  // Turning on starts a fresh forecast from the world as it stands, so earthworks finished since the last one count.
   toggle(): void {
     this.on = !this.on;
+    this.stop();
     this.cells = null;
-    this.token++;
+    this.failed = false;
     this.revision++;
-    if (!this.on) {
-      this.busy = false;
-      return;
-    }
-    this.busy = true;
-    const token = this.token;
-    requestAnimationFrame(() => requestAnimationFrame(() => this.compute(token)));
+    if (this.on) this.start();
   }
 
-  private compute(token: number): void {
-    if (token !== this.token || !this.on) return;
-    this.cells = forecast(this.game);
-    this.busy = false;
-    this.revision++;
+  // Dropped when the run ends.
+  dispose(): void {
+    this.on = false;
+    this.stop();
+  }
+
+  private start(): void {
+    const worker = new Worker(new URL('../game/forecast.worker.ts', import.meta.url), { type: 'module' });
+    this.worker = worker;
+    this.progress = 0;
+    worker.onmessage = (e: MessageEvent<ForecastMessage>) => {
+      const msg = e.data;
+      if (msg.kind === 'progress') {
+        this.progress = msg.tick;
+        return;
+      }
+      this.cells = msg.cells;
+      this.stop();
+      this.revision++;
+    };
+    worker.onerror = () => {
+      this.failed = true;
+      this.stop();
+      this.revision++;
+    };
+    worker.postMessage(snapshotOf(this.game.level));
+  }
+
+  private stop(): void {
+    this.worker?.terminate();
+    this.worker = null;
   }
 
   cubes(): Cube[] {

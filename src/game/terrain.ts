@@ -9,6 +9,8 @@ export class Terrain {
   readonly world: World;
   readonly top: Int16Array;
   readonly topMat: Uint8Array;
+  // Bumped whenever a column's top or top material changes: a walkability revision that searches compare against.
+  revision = 0;
 
   constructor(w: World) {
     this.world = w;
@@ -21,6 +23,14 @@ export class Terrain {
   refresh(): void {
     const w = this.world;
     for (let z = 0; z < w.d; z++) for (let x = 0; x < w.w; x++) this.scan(x, z);
+  }
+
+  // Rescans the columns within Chebyshev radius r of (x, z) (r = 0 is one column). Called after every discrete world
+  // edit made between sim steps, so the next actor sees the column as it is now.
+  rescan(x: number, z: number, r = 0): void {
+    const w = this.world;
+    for (let zz = Math.max(0, z - r); zz <= Math.min(w.d - 1, z + r); zz++)
+      for (let xx = Math.max(0, x - r); xx <= Math.min(w.w - 1, x + r); xx++) this.scan(xx, zz);
   }
 
   // Rescans only the column stacks holding an awake block. Every write through World.set or the sim wakes its block
@@ -63,13 +73,11 @@ export class Terrain {
       y = k;
     }
     const col = x + z * w.w;
-    if (y < 0) {
-      this.top[col] = 0;
-      this.topMat[col] = Mat.ROCK;
-    } else {
-      this.top[col] = y + 1;
-      this.topMat[col] = w.cells[w.idx(x, y, z)];
-    }
+    const top = y < 0 ? 0 : y + 1;
+    const mat = y < 0 ? Mat.ROCK : w.cells[w.idx(x, y, z)];
+    if (top !== this.top[col] || mat !== this.topMat[col]) this.revision++;
+    this.top[col] = top;
+    this.topMat[col] = mat;
   }
 
   walkable(x: number, z: number): boolean {

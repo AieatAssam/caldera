@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAudio } from '../src/audio/engine';
 import { EVENT_CUES } from '../src/audio/cues';
 import { GAME_EVENT_KINDS, type GameEvent, type GameEventKind } from '../src/audio/events';
 import { MANIFEST } from '../src/audio/manifest';
 import { dangerOf, type DangerView } from '../src/audio/danger';
-import { groupEvents, layerTargets, parseVolumes, serializeVolumes, smoothDanger, spatial, defaultVolumes, type Listener } from '../src/audio/math';
+import { duckCurve, equalPowerCurves, groupEvents, layerTargets, musicTrackFor, parseVolumes, serializeVolumes, smoothDanger, spatial, defaultVolumes, type Listener, type Phase } from '../src/audio/math';
 import { Mat } from '../src/sim/materials';
 import { Camera, project } from '../src/render/camera';
 import { World } from '../src/sim/world';
@@ -12,16 +12,24 @@ import { Terrain } from '../src/game/terrain';
 import type { Game } from '../src/game/game';
 
 // A minimal AudioContext: every node is recorded, every AudioParam accepts the calls the engine makes.
-function fakeContext(initial: 'running' | 'suspended' = 'running') {
+// `decodes` says whether decodeAudioData succeeds. `curves` records every value curve scheduled on any AudioParam.
+function fakeContext(initial: 'running' | 'suspended' = 'running', decodes = false) {
   const env = { state: initial as string };
   const created: Record<string, number> = {};
   const starts: string[] = [];
+  const curves: { length: number; duration: number }[] = [];
+  const decoded = { count: 0 };
   const param = () => {
     const p = {
       value: 0,
       setValueAtTime: () => p,
       linearRampToValueAtTime: () => p,
       setTargetAtTime: () => p,
+      cancelScheduledValues: () => p,
+      setValueCurveAtTime: (values: Float32Array, _t: number, duration: number) => {
+        curves.push({ length: values.length, duration });
+        return p;
+      },
     };
     return p;
   };
@@ -63,12 +71,17 @@ function fakeContext(initial: 'running' | 'suspended' = 'running') {
     resume: async () => {
       env.state = 'running';
     },
+    suspend: async () => {
+      env.state = 'suspended';
+    },
     close: async () => undefined,
-    decodeAudioData: async (): Promise<never> => {
-      throw new Error('no decoder in tests');
+    decodeAudioData: async (): Promise<AudioBuffer> => {
+      if (!decodes) throw new Error('no decoder in tests');
+      decoded.count++;
+      return { duration: 1, length: 1, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => new Float32Array(1) } as unknown as AudioBuffer;
     },
   };
-  return { ctx: ctx as unknown as AudioContext, created, starts, env };
+  return { ctx: ctx as unknown as AudioContext, created, starts, env, curves, decoded };
 }
 
 // Same pattern as perf.test.ts: no @types/node in this project, so only the two Node calls used here are declared.
@@ -277,25 +290,42 @@ describe('no audio context', () => {
 });
 
 describe('manifest', () => {
-  it('lists every recorded asset with its page, licence and an existing file', () => {
+  const fs = () => process.getBuiltinModule('node:fs');
+  const sizeOf = (file: string) => fs().statSync(`${process.cwd()}/public/audio/${file}`).size;
+
+  it('lists every recorded asset with its page, licence, changes and an existing file', () => {
     expect(MANIFEST.length).toBeGreaterThan(0);
-    let total = 0;
     for (const a of MANIFEST) {
+      expect(['music', 'ambience', 'sfx']).toContain(a.kind);
       expect(a.url).toMatch(/^https:\/\//);
       expect(a.page).toMatch(/^https:\/\//);
+      expect(a.title.length).toBeGreaterThan(0);
       expect(a.author.length).toBeGreaterThan(0);
-      expect(a.licence).toContain('CC0');
+      // Only CC0 1.0 or CC BY 3.0 / 4.0 (checked per track on its own page); never NC, ND or SA.
+      expect(a.licence).toMatch(/^(CC0 1\.0|CC BY (3\.0|4\.0))/);
       expect(a.licenceUrl).toMatch(/^https:\/\/creativecommons\.org\//);
-      const size = process.getBuiltinModule('node:fs').statSync(`${process.cwd()}/public/audio/${a.file}`).size;
-      expect(size).toBeGreaterThan(0);
-      total += size;
+      expect(a.edits.length).toBeGreaterThan(0);
+      expect(sizeOf(a.file)).toBeGreaterThan(0);
+      if (a.altFile !== undefined) expect(sizeOf(a.altFile)).toBeGreaterThan(0);
     }
-    expect(total).toBeLessThanOrEqual(6 * 1024 * 1024);
   });
 
   it('lists every audio file in public/audio, so none ships unlisted', () => {
-    const onDisk = process.getBuiltinModule('node:fs').readdirSync(`${process.cwd()}/public/audio`).filter((f) => f.endsWith('.ogg'));
-    expect([...onDisk].sort()).toEqual(MANIFEST.map((a) => a.file).sort());
+    const onDisk = fs().readdirSync(`${process.cwd()}/public/audio`).filter((f) => f.endsWith('.ogg') || f.endsWith('.m4a'));
+    const listed = MANIFEST.flatMap((a) => (a.altFile === undefined ? [a.file] : [a.file, a.altFile]));
+    expect([...onDisk].sort()).toEqual([...listed].sort());
+  });
+
+  it('gives each music track an Ogg file and an AAC copy, one track per mood', () => {
+    const music = MANIFEST.filter((a) => a.kind === 'music');
+    expect(music.map((a) => a.id).sort()).toEqual(['eruption', 'prepare', 'survey']);
+    for (const a of music) expect(a.altFile).toMatch(/\.m4a$/);
+  });
+
+  it('keeps public/audio within the 6 MB budget', () => {
+    let total = 0;
+    for (const f of fs().readdirSync(`${process.cwd()}/public/audio`)) total += sizeOf(f);
+    expect(total).toBeLessThanOrEqual(6 * 1024 * 1024);
   });
 });
 
@@ -383,5 +413,120 @@ describe('danger', () => {
   it('a real Game satisfies the danger view', () => {
     const asView = (g: Game): DangerView => g;
     expect(typeof asView).toBe('function');
+  });
+});
+
+describe('recorded music', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps each phase to its track, and game over returns to the survey track', () => {
+    const phases: Phase[] = ['survey', 'prepare', 'eruption', 'over'];
+    expect(phases.map(musicTrackFor)).toEqual(['survey', 'prepare', 'eruption', 'survey']);
+  });
+
+  it('crossfades on equal power: out squared plus in squared stays 1 through the fade', () => {
+    const { out, in: fadeIn } = equalPowerCurves(250);
+    expect(out[0]).toBe(1);
+    expect(fadeIn[0]).toBe(0);
+    expect(out[249]).toBeCloseTo(0, 6);
+    expect(fadeIn[249]).toBeCloseTo(1, 6);
+    for (let i = 0; i < 250; i++) {
+      expect(out[i] ** 2 + fadeIn[i] ** 2).toBeCloseTo(1, 5);
+      if (i > 0) {
+        expect(out[i]).toBeLessThanOrEqual(out[i - 1]);
+        expect(fadeIn[i]).toBeGreaterThanOrEqual(fadeIn[i - 1]);
+      }
+    }
+  });
+
+  it('ducks 4 dB for 1.5 s with a short attack and release, and returns to unity', () => {
+    const { values, duration } = duckCurve(4, 1.5, 100);
+    const depth = 10 ** (-4 / 20);
+    expect(duration).toBeCloseTo(0.05 + 1.5 + 0.25, 9);
+    expect(values[0]).toBe(1);
+    expect(values[values.length - 1]).toBeCloseTo(1, 9);
+    expect(Math.min(...values)).toBeCloseTo(depth, 3);
+    // Held at the depth through the middle of the hold.
+    expect(values[Math.round(0.8 * 100)]).toBeCloseTo(depth, 6);
+  });
+
+  it('ducks the music when an alert arrives and when eruption begins, and not again while eruption continues', async () => {
+    const f = fakeContext();
+    const audio = await unlocked(() => f.ctx);
+    const frame = (phase: Phase) => audio.frame({ phase, danger: 0, paused: false, rain: false, night: false, biome: 'jungle' });
+    const before = f.curves.length;
+    frame('eruption');
+    expect(f.curves.length).toBe(before + 1);
+    expect(f.curves[f.curves.length - 1].duration).toBeCloseTo(1.8, 9);
+    frame('eruption');
+    expect(f.curves.length).toBe(before + 1);
+    audio.events([ev('wall-breached', 50, 50)], LISTENER);
+    expect(f.curves.length).toBe(before + 2);
+    audio.dispose();
+  });
+
+  it('falls back to the synthesised stems when the track cannot be fetched or decoded', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) }));
+    const f = fakeContext();
+    const audio = await unlocked(() => f.ctx);
+    audio.frame({ phase: 'survey', danger: 0, paused: false, rain: false, night: false, biome: 'jungle' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.decoded.count).toBe(0);
+    audio.dispose();
+  });
+
+  it('keeps the synthesised stems when the fetched track does not decode', async () => {
+    vi.stubGlobal('fetch', async (url: string) => ({ ok: url.includes('music-'), arrayBuffer: async () => new ArrayBuffer(8) }));
+    const f = fakeContext('running', false);
+    const audio = await unlocked(() => f.ctx);
+    audio.frame({ phase: 'survey', danger: 0, paused: false, rain: false, night: false, biome: 'jungle' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.decoded.count).toBe(0);
+    audio.dispose();
+  });
+
+  it('starts the recorded track once it decodes, and picks the AAC copy when Ogg Opus is not playable', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      return { ok: url.includes('music-'), arrayBuffer: async () => new ArrayBuffer(8) };
+    });
+    const f = fakeContext('running', true);
+    const audio = createAudio({ makeContext: () => f.ctx, canPlay: () => '' });
+    await audio.unlock();
+    audio.frame({ phase: 'eruption', danger: 0, paused: false, rain: false, night: false, biome: 'jungle' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(urls.filter((u) => u.includes('music-'))).toEqual(['./audio/music-eruption.m4a']);
+    expect(f.decoded.count).toBe(1);
+    audio.dispose();
+  });
+
+  it('prefers the Ogg Opus file where the browser plays it', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      return { ok: false, arrayBuffer: async () => new ArrayBuffer(0) };
+    });
+    const f = fakeContext();
+    const audio = createAudio({ makeContext: () => f.ctx, canPlay: () => 'probably' });
+    await audio.unlock();
+    audio.frame({ phase: 'prepare', danger: 0, paused: false, rain: false, night: false, biome: 'jungle' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(urls).toContain('./audio/music-prepare.ogg');
+    audio.dispose();
+  });
+
+  it('suspends while the page is hidden and resumes when it is visible again', async () => {
+    const f = fakeContext();
+    const audio = await unlocked(() => f.ctx);
+    audio.setHidden(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.env.state).toBe('suspended');
+    audio.setHidden(false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.env.state).toBe('running');
+    audio.dispose();
   });
 });

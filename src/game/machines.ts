@@ -104,6 +104,7 @@ export class Fleet {
       lavaTicks: 0,
     };
     this.machines.push(m);
+    this.g.emit('machine-hire', m.x, m.z, { cause: kind, id: m.id });
     return m;
   }
 
@@ -199,10 +200,13 @@ export class Fleet {
     m.load = 0;
     m.path = null;
     this.g.orders.release(m, claimOf(m));
+    this.g.emit('machine-lost', m.x, m.z, { cause: m.kind, id: m.id });
   }
 
   private burn(m: Machine): void {
+    const was = m.fuel;
     m.fuel = Math.max(0, m.fuel - MACHINES[m.kind].fuelPerTick);
+    if (was > 0 && m.fuel === 0) this.g.emit('machine-fuel-out', m.x, m.z, { cause: m.kind, id: m.id });
   }
 
   // The claimed task, or null. A stale claim is released here.
@@ -254,8 +258,10 @@ export class Fleet {
     const y = t.top[site] - 1;
     const mat = w.get(x, y, z);
     w.set(x, y, z, Mat.AIR);
+    this.g.terrain.rescan(x, z);
     m.load++;
     m.loadMat = mat === Mat.ROCK ? Mat.GRAVEL : mat;
+    this.g.emit('dig', x, z, { y, cause: 'machine', id: m.id });
   }
 
   // Places one unit on site (a fill task when claimed, a spoil column when free). The machine releases when empty.
@@ -271,7 +277,11 @@ export class Fleet {
       this.g.orders.release(m, claimOf(m));
       return;
     }
-    w.set(site % w.w, y, Math.floor(site / w.w), mat);
+    const x = site % w.w;
+    const z = Math.floor(site / w.w);
+    w.set(x, y, z, mat);
+    this.g.terrain.rescan(x, z);
+    this.g.emit('place', x, z, { y, cause: 'machine', id: m.id });
     m.load--;
     if (m.load === 0) this.g.orders.release(m, claimOf(m));
   }
@@ -354,6 +364,8 @@ export class Fleet {
       const y = t.top[tk.col] - 1;
       // The cuttings leave the world: the bored material is removed, not carried. Mass is lost by design.
       w.set(tk.col % W, y, Math.floor(tk.col / W), Mat.AIR);
+      t.rescan(tk.col % W, Math.floor(tk.col / W));
+      this.g.emit('machine-work', tk.col % W, Math.floor(tk.col / W), { y, cause: 'bore', id: m.id });
       o.bored++;
       o.boreY = y;
       if (o.bored >= o.depth) {
@@ -393,7 +405,9 @@ export class Fleet {
         orders.release(m, claimOf(m));
         return;
       }
-      o.pipe.push(line[o.pipe.length]);
+      const laid = line[o.pipe.length];
+      o.pipe.push(laid);
+      this.g.emit('machine-work', laid % W, Math.floor(laid / W), { cause: 'pipe', id: m.id });
       return;
     }
     if (m.work === 0) m.work = PUMP_TICKS;
@@ -429,6 +443,9 @@ export class Fleet {
     const sz = Math.floor(src / W);
     w.set(sx, t.top[src] - 1, sz, Mat.AIR);
     w.set(ox, oy, oz, o.liquid);
+    t.rescan(sx, sz);
+    t.rescan(ox, oz);
+    this.g.emit('machine-work', ox, oz, { y: oy, cause: 'pump', id: m.id });
     o.dry = 0;
   }
 

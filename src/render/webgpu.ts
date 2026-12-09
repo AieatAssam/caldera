@@ -1,5 +1,8 @@
+import { BILLBOARD_BYTES } from './particles';
 import { VERTEX_BYTES, type RegionMesh } from './mesh';
-import type { Lighting, Renderer } from './renderer';
+import type { Lighting, Renderer, RendererOptions } from './renderer';
+import { clampScale, noteWebGPUContext } from './context';
+import { LossState } from './loss';
 
 // WGSL port of the GLSL in webgl2.ts; the maths is kept term for term so both backends look the same.
 // Clip z comes from the GL-style camera (-1..1) and is remapped to WebGPU's 0..1 in the vertex shader.
@@ -15,6 +18,8 @@ struct Scene {
   pad0: f32,
   pad1: f32,
   pad2: f32,
+  right: vec4f, // screen-right and screen-up directions in world space, for the billboard pass
+  up: vec4f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var samp: sampler;
@@ -35,6 +40,30 @@ struct VsOut {
   @location(3) derived: f32,
   @location(4) emissive: f32,
   @location(5) window: f32,
+}
+
+// Camera-facing quads: one instance per particle (centre, half extents along the screen axes, colour), drawn lit as
+// a top face. Same vertex outputs as vs, so fs_lit shades them.
+struct BillIn {
+  @location(0) centre: vec3f,
+  @location(1) half: vec2f,
+  @location(2) color: vec4f,
+}
+
+@vertex
+fn vs_billboard(@builtin(vertex_index) vi: u32, b: BillIn) -> VsOut {
+  var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+  let c = corners[vi];
+  var o: VsOut;
+  o.world = b.centre + scene.right.xyz * (c.x * b.half.x) + scene.up.xyz * (c.y * b.half.y);
+  o.color = b.color;
+  o.normal = vec3f(0.0, 1.0, 0.0);
+  o.derived = 0.0;
+  o.emissive = 0.0;
+  o.window = 0.0;
+  let clip = scene.viewProj * vec4f(o.world, 1.0);
+  o.clip = vec4f(clip.xy, clip.z * 0.5 + clip.w * 0.5, clip.w);
+  return o;
 }
 
 @vertex
@@ -142,10 +171,21 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
 const SAMPLES = 4;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth24plus';
 const SCENE_FORMAT: GPUTextureFormat = 'rgba8unorm';
-const UNIFORM_FLOATS = 24; // mat4 viewProj, time, aspect, night, windowsLit, rain, 3 pad (a 16-byte multiple)
+const UNIFORM_FLOATS = 32; // mat4 viewProj, time, aspect, night, windowsLit, rain, 3 pad, right and up (16-byte aligned)
 const NIGHT_SKY: GPUColor = { r: 0x08 / 255, g: 0x0b / 255, b: 0x16 / 255, a: 1 };
 const SKY: GPUColor = { r: 0x1b / 255, g: 0x23 / 255, b: 0x30 / 255, a: 1 };
 const ALPHA: GPUBlendComponent = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' };
+const BILLBOARD_VERTEX_STATE_BUFFERS: GPUVertexBufferLayout[] = [
+  {
+    arrayStride: BILLBOARD_BYTES,
+    stepMode: 'instance',
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x2' },
+      { shaderLocation: 2, offset: 20, format: 'unorm8x4' },
+    ],
+  },
+];
 
 interface VertexBuffer {
   buffer: GPUBuffer;
@@ -162,37 +202,132 @@ interface Targets {
   msaaScene: GPUTexture;
   msaaFx: GPUTexture;
   msaaDepth: GPUTexture;
-  msaaSwap: GPUTexture; // effects off: draws straight to the canvas format
   scene: GPUTexture;
   fx: GPUTexture;
   postBind: GPUBindGroup;
 }
 
-// Returns null when WebGPU cannot be used. Capability checks run before getContext so the canvas stays free for WebGL2.
-export async function createWebGPURenderer(canvas: HTMLCanvasElement): Promise<Renderer | null> {
+// Acquires a device, or null where WebGPU is missing.
+async function acquireDevice(): Promise<GPUDevice | null> {
+  if (!navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return null;
+  return adapter.requestDevice();
+}
+
+// Returns null when WebGPU cannot be used. Capability checks run before getContext so the canvas stays free for WebGL2;
+// a canvas that got a WebGPU context and then failed is noted, so createRenderer will not try WebGL2 on it.
+export async function createWebGPURenderer(canvas: HTMLCanvasElement, options: RendererOptions = {}): Promise<Renderer | null> {
   try {
-    if (!navigator.gpu) return null;
-    const adapter = await navigator.gpu.requestAdapter();
-    if (!adapter) return null;
-    const device = await adapter.requestDevice();
+    const device = await acquireDevice();
+    if (!device) return null;
     const context = canvas.getContext('webgpu');
     if (!context) {
       device.destroy();
       return null;
     }
-    return buildRenderer(canvas, device, context);
+    noteWebGPUContext(canvas);
+    return createRendererOn(canvas, device, context, options);
   } catch (err) {
     console.warn(`WebGPU initialisation failed: ${err}`);
     return null;
   }
 }
 
-function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GPUCanvasContext): Renderer {
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format, alphaMode: 'opaque' });
-  device.lost.then((info) => console.error(`WebGPU device lost: ${info.message}`));
-  device.addEventListener('uncapturederror', (e) => console.error(`WebGPU error: ${e.error.message}`));
+// The GPU objects of one device. Rebuilt from the CPU-side region meshes after a device loss.
+interface Gpu {
+  resize(width: number, height: number): void;
+  uploadRegion(index: number, mesh: RegionMesh): void;
+  uploadChunks(vertices: Uint8Array): void;
+  uploadParticles(vertices: Uint8Array): void;
+  uploadBillboards(instances: Uint8Array): void;
+  draw(viewProj: Float32Array, timeSec: number, lighting: Lighting): void;
+}
 
+function createRendererOn(canvas: HTMLCanvasElement, first: GPUDevice, context: GPUCanvasContext, options: RendererOptions): Renderer {
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  const scale = clampScale(options.renderScale);
+  const regionMeshes = new Map<number, RegionMesh>();
+  let device = first;
+  let gpu: Gpu | null = null;
+  const loss = new LossState();
+  let size: [number, number] = [canvas.width, canvas.height];
+  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
+
+  const watch = (d: GPUDevice): void => {
+    d.lost.then((info) => {
+      if (d !== device || info.reason === 'destroyed') return;
+      console.error(`WebGPU device lost: ${info.message}`);
+      gpu = null;
+      loss.markLost(info.message || 'WebGPU device lost');
+    });
+    d.addEventListener('uncapturederror', (e) => console.error(`WebGPU error: ${e.error.message}`));
+  };
+
+  const build = (d: GPUDevice): void => {
+    context.configure({ device: d, format, alphaMode: 'opaque' });
+    gpu = buildGpu(d, context, format);
+    gpu.resize(size[0], size[1]);
+    for (const [index, mesh] of regionMeshes) gpu.uploadRegion(index, mesh);
+  };
+  watch(first);
+  build(first);
+
+  return {
+    kind: 'webgpu',
+    get lost() {
+      return loss.lost;
+    },
+    get lostReason() {
+      return loss.lostReason;
+    },
+    onLost(callback) {
+      loss.onLost(callback);
+    },
+    async recreate() {
+      try {
+        const next = await acquireDevice();
+        if (!next) return false;
+        device = next;
+        watch(next);
+        build(next);
+        loss.recovered();
+        return true;
+      } catch (err) {
+        console.warn(`WebGPU recreate failed: ${err}`);
+        return false;
+      }
+    },
+    resize(width, height) {
+      size = [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+      canvas.width = size[0];
+      canvas.height = size[1];
+      gpu?.resize(size[0], size[1]);
+    },
+    uploadRegion(index, mesh) {
+      regionMeshes.set(index, mesh);
+      gpu?.uploadRegion(index, mesh);
+    },
+    uploadChunks(vertices) {
+      gpu?.uploadChunks(vertices);
+    },
+    uploadParticles(vertices) {
+      gpu?.uploadParticles(vertices);
+    },
+    uploadBillboards(instances) {
+      gpu?.uploadBillboards(instances);
+    },
+    setLighting(next) {
+      lighting = next;
+    },
+    draw(viewProj, timeSec) {
+      gpu?.draw(viewProj, timeSec, lighting);
+    },
+  };
+}
+
+// Builds the pipelines, buffers and targets for one device. The canvas format is the preferred one.
+function buildGpu(device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat): Gpu {
   const module = device.createShaderModule({ code: SHADER });
   const stages = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
   const sceneLayout = device.createBindGroupLayout({
@@ -224,15 +359,17 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
       },
     ],
   };
+  const billboardVertex: GPUVertexState = { module, entryPoint: 'vs_billboard', buffers: BILLBOARD_VERTEX_STATE_BUFFERS };
 
   const scenePipeline = (
     entryPoint: string,
     targets: GPUColorTargetState[],
     depthWrite: boolean,
+    state: GPUVertexState = vertex,
   ): GPURenderPipeline =>
     device.createRenderPipeline({
       layout: scenePipelineLayout,
-      vertex,
+      vertex: state,
       fragment: { module, entryPoint, targets },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: depthWrite, depthCompare: 'less' },
@@ -248,6 +385,13 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     false,
   );
   const translucent = scenePipeline('fs_lit', [{ format, blend: { color: ALPHA, alpha: ALPHA } }], false);
+  const billboardFx = scenePipeline(
+    'fs_lit',
+    [{ format: SCENE_FORMAT, blend: { color: ALPHA, alpha: ALPHA } }, { format: SCENE_FORMAT, writeMask: 0 }],
+    false,
+    billboardVertex,
+  );
+  const billboard = scenePipeline('fs_lit', [{ format, blend: { color: ALPHA, alpha: ALPHA } }], false, billboardVertex);
   const postPipeline = device.createRenderPipeline({
     layout: postPipelineLayout,
     vertex: { module, entryPoint: 'post_vs' },
@@ -278,14 +422,14 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     return { buffer, count: bytes.length / VERTEX_BYTES };
   };
 
-  // Grows by doubling; the buffer is rewritten every frame.
-  const dynamicBuffer = (): { write(bytes: Uint8Array): void; draw(pass: GPURenderPassEncoder): void } => {
+  // Grows by doubling; the buffer is rewritten every frame. Instanced buffers draw six vertices per instance.
+  const dynamicBuffer = (stride: number, instanced: boolean): { write(bytes: Uint8Array): void; draw(pass: GPURenderPassEncoder): void } => {
     let buffer: GPUBuffer | null = null;
     let size = 0;
     let count = 0;
     return {
       write(bytes) {
-        count = bytes.length / VERTEX_BYTES;
+        count = bytes.length / stride;
         if (bytes.length > size) {
           buffer?.destroy();
           size = Math.max(bytes.length, size * 2);
@@ -296,16 +440,16 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
       draw(pass) {
         if (!buffer || count === 0) return;
         pass.setVertexBuffer(0, buffer);
-        pass.draw(count);
+        if (instanced) pass.draw(6, count);
+        else pass.draw(count);
       },
     };
   };
 
   const regions = new Map<number, RegionBuffers>();
-  const chunks = dynamicBuffer();
-  const particles = dynamicBuffer();
-  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
-  let targets: Targets | null = null;
+  const chunks = dynamicBuffer(VERTEX_BYTES, false);
+  const particles = dynamicBuffer(VERTEX_BYTES, false);
+  const billboards = dynamicBuffer(BILLBOARD_BYTES, true);
 
   const drawStatic = (pass: GPURenderPassEncoder, b: VertexBuffer | null): void => {
     if (!b) return;
@@ -313,9 +457,18 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     pass.draw(b.count);
   };
 
-  const createTargets = (width: number, height: number): Targets => {
-    const texture = (format: GPUTextureFormat, usage: GPUTextureUsageFlags, sampleCount = 1): GPUTexture =>
-      device.createTexture({ size: { width, height }, format, sampleCount, usage });
+  // Effects targets exist only while fx is on, and the direct pass's own pair only while it is off. Both are allocated
+  // at the first draw in their mode after a resize.
+  let width = 0;
+  let height = 0;
+  let targets: Targets | null = null;
+  let targetsStale = true;
+  let direct: { colour: GPUTexture; depth: GPUTexture } | null = null;
+  let directStale = true;
+
+  const createTargets = (w: number, h: number): Targets => {
+    const texture = (fmt: GPUTextureFormat, usage: GPUTextureUsageFlags, sampleCount = 1): GPUTexture =>
+      device.createTexture({ size: { width: w, height: h }, format: fmt, sampleCount, usage });
     const sampled = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     const scene = texture(SCENE_FORMAT, sampled);
     const fx = texture(SCENE_FORMAT, sampled);
@@ -332,7 +485,6 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
       msaaScene: texture(SCENE_FORMAT, GPUTextureUsage.RENDER_ATTACHMENT, SAMPLES),
       msaaFx: texture(SCENE_FORMAT, GPUTextureUsage.RENDER_ATTACHMENT, SAMPLES),
       msaaDepth: texture(DEPTH_FORMAT, GPUTextureUsage.RENDER_ATTACHMENT, SAMPLES),
-      msaaSwap: texture(format, GPUTextureUsage.RENDER_ATTACHMENT, SAMPLES),
       scene,
       fx,
       postBind,
@@ -340,10 +492,15 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
   };
 
   const freeTargets = (t: Targets): void => {
-    for (const tex of [t.msaaScene, t.msaaFx, t.msaaDepth, t.msaaSwap, t.scene, t.fx]) tex.destroy();
+    for (const tex of [t.msaaScene, t.msaaFx, t.msaaDepth, t.scene, t.fx]) tex.destroy();
   };
 
-  const drawScene = (pass: GPURenderPassEncoder, opaquePipe: GPURenderPipeline, translucentPipe: GPURenderPipeline): void => {
+  const drawScene = (
+    pass: GPURenderPassEncoder,
+    opaquePipe: GPURenderPipeline,
+    translucentPipe: GPURenderPipeline,
+    billboardPipe: GPURenderPipeline,
+  ): void => {
     pass.setBindGroup(0, sceneBind);
     pass.setPipeline(opaquePipe);
     for (const r of regions.values()) drawStatic(pass, r.opaque);
@@ -351,15 +508,16 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     pass.setPipeline(translucentPipe);
     for (const r of regions.values()) drawStatic(pass, r.translucent);
     particles.draw(pass);
+    pass.setPipeline(billboardPipe);
+    billboards.draw(pass);
   };
 
   return {
-    kind: 'webgpu',
-    resize(width, height) {
-      canvas.width = width;
-      canvas.height = height;
-      if (targets) freeTargets(targets);
-      targets = createTargets(width, height);
+    resize(w, h) {
+      width = w;
+      height = h;
+      targetsStale = true;
+      directStale = true;
     },
     uploadRegion(index, mesh: RegionMesh) {
       const old = regions.get(index);
@@ -373,30 +531,47 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
     uploadParticles(vertices) {
       particles.write(vertices);
     },
-    setLighting(next) {
-      lighting = next;
+    uploadBillboards(instances) {
+      billboards.write(instances);
     },
-    draw(viewProj, timeSec) {
-      if (!targets) return;
+    draw(viewProj, timeSec, lighting) {
+      if (lighting.fx) {
+        if (targetsStale) {
+          if (targets) freeTargets(targets);
+          targets = createTargets(width, height);
+          targetsStale = false;
+        }
+      } else if (directStale) {
+        direct?.colour.destroy();
+        direct?.depth.destroy();
+        direct = {
+          colour: device.createTexture({ size: { width, height }, format, sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT }),
+          depth: device.createTexture({ size: { width, height }, format: DEPTH_FORMAT, sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT }),
+        };
+        directStale = false;
+      }
       const sky = lighting.night ? NIGHT_SKY : SKY;
       uniforms.set(viewProj);
       uniforms[16] = timeSec;
-      uniforms[17] = canvas.width / canvas.height;
+      uniforms[17] = width / height;
       uniforms[18] = lighting.night ? 1 : 0;
       uniforms[19] = lighting.windowsLit ? 1 : 0;
       uniforms[20] = lighting.rain ? 1 : 0;
+      // Screen-right and screen-up in world space: the rows of viewProj, normalised.
+      const right = Math.hypot(viewProj[0], viewProj[4], viewProj[8]) || 1;
+      const up = Math.hypot(viewProj[1], viewProj[5], viewProj[9]) || 1;
+      uniforms[24] = viewProj[0] / right;
+      uniforms[25] = viewProj[4] / right;
+      uniforms[26] = viewProj[8] / right;
+      uniforms[28] = viewProj[1] / up;
+      uniforms[29] = viewProj[5] / up;
+      uniforms[30] = viewProj[9] / up;
       device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
-      const t = targets;
       const swap = context.getCurrentTexture().createView();
       const encoder = device.createCommandEncoder();
-      const depthAttachment: GPURenderPassDepthStencilAttachment = {
-        view: t.msaaDepth.createView(),
-        depthClearValue: 1,
-        depthLoadOp: 'clear',
-        depthStoreOp: 'discard',
-      };
-      if (lighting.fx) {
+      if (lighting.fx && targets) {
+        const t = targets;
         const pass = encoder.beginRenderPass({
           colorAttachments: [
             {
@@ -414,9 +589,9 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
               storeOp: 'discard',
             },
           ],
-          depthStencilAttachment: depthAttachment,
+          depthStencilAttachment: { view: t.msaaDepth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
         });
-        drawScene(pass, opaqueFx, translucentFx);
+        drawScene(pass, opaqueFx, translucentFx, billboardFx);
         pass.end();
 
         const post = encoder.beginRenderPass({
@@ -426,20 +601,20 @@ function buildRenderer(canvas: HTMLCanvasElement, device: GPUDevice, context: GP
         post.setBindGroup(0, t.postBind);
         post.draw(3);
         post.end();
-      } else {
+      } else if (direct) {
         const pass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: t.msaaSwap.createView(),
+              view: direct.colour.createView(),
               resolveTarget: swap,
               clearValue: sky,
               loadOp: 'clear',
               storeOp: 'discard',
             },
           ],
-          depthStencilAttachment: depthAttachment,
+          depthStencilAttachment: { view: direct.depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
         });
-        drawScene(pass, opaque, translucent);
+        drawScene(pass, opaque, translucent, billboard);
         pass.end();
       }
       device.queue.submit([encoder.finish()]);

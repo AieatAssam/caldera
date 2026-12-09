@@ -1,5 +1,4 @@
 import { Mat } from '../sim/materials';
-import { explode } from '../sim/structural';
 import type { Game } from './game';
 import type { Level } from './level';
 
@@ -34,6 +33,7 @@ export function runHazards(g: Game): void {
   if (modifiers.includes('rain') && (g.phase === 'prepare' || g.phase === 'eruption')) rain(g);
   // The fumarole in the village opens GAS_SEEP_LEAD ticks before the eruption.
   const f = g.level.fumarole;
+  if (f && g.phase === 'prepare' && g.phaseTick === g.level.prepTicks - GAS_SEEP_LEAD) g.emit('gas-seep', f.x, f.z);
   if (f && (g.phase === 'eruption' || (g.phase === 'prepare' && g.phaseTick >= g.level.prepTicks - GAS_SEEP_LEAD)))
     seep(g, f.x, f.z);
   if (g.phase !== 'eruption') return;
@@ -91,6 +91,7 @@ function bomb(g: Game): void {
     const y = g.terrain.top[x + z * w.w] + 2;
     if (y >= w.h) continue;
     w.set(x, y, z, Mat.LAVA);
+    g.emit('bomb', x, z, { y });
     return;
   }
 }
@@ -150,6 +151,7 @@ function lahar(g: Game): void {
   const len = Math.hypot(c.x - v.x, c.z - v.z) || 1;
   const ux = (c.x - v.x) / len;
   const uz = (c.z - v.z) / len;
+  g.emit('lahar', v.x, v.z, { y: v.y });
   for (let z = 0; z < w.d; z++)
     for (let x = 0; x < w.w; x++) {
       const along = (x - v.x) * ux + (z - v.z) * uz;
@@ -177,7 +179,10 @@ function flood(g: Game): void {
   const r = g.level.reservoir;
   if (!r || r.burstTick < 0 || g.phaseTick < r.burstTick) return;
   const w = g.world;
-  if (g.phaseTick === r.burstTick) for (const c of r.dam) explode(w, c.x, c.y, c.z, QUAKE_RADIUS);
+  if (g.phaseTick === r.burstTick) {
+    g.emit('dam-burst', r.dam[0]?.x ?? 0, r.dam[0]?.z ?? 0, { y: r.dam[0]?.y, n: r.dam.length });
+    for (const c of r.dam) g.explodeAt(c.x, c.y, c.z, QUAKE_RADIUS, 'dam');
+  }
   const { x, z } = springOf(g.level);
   for (let k = 0; k < FLOOD_RATE; k++)
     for (let y = g.terrain.top[x + z * w.w]; y < w.h; y++) {
@@ -211,6 +216,7 @@ function springOf(level: Level): { x: number; z: number } {
 function quake(g: Game): void {
   const w = g.world;
   const t = g.terrain;
+  g.emit('quake', g.level.vents[0].x, g.level.vents[0].z);
   const steep: { col: number; slope: number }[] = [];
   for (let k = 0; k < QUAKE_SAMPLES; k++) {
     const x = w.rng.int(w.w);
@@ -263,5 +269,5 @@ function blast(g: Game, col: number): void {
   const w = g.world;
   const x = col % w.w;
   const z = (col - x) / w.w;
-  explode(w, x, g.terrain.top[col] - 1, z, QUAKE_RADIUS);
+  g.explodeAt(x, g.terrain.top[col] - 1, z, QUAKE_RADIUS, 'quake');
 }

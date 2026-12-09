@@ -76,6 +76,7 @@ function advanceChunks(w: World): void {
       for (let k = 0; k < chunk.cells.length; k++) chunk.cells[k] -= plane;
       continue;
     }
+    w.onSim?.('chunk-land', chunk.cells[0]);
     for (let k = 0; k < chunk.cells.length; k++) {
       const i = chunk.cells[k];
       const old = w.cells[i];

@@ -71,29 +71,28 @@ describe('economy: unlimited budget', () => {
     const g = makeGame();
     g.startPrepare();
     const estimate = estimateCost(g, TRENCH);
-    expect(estimate).toBe(TRENCH_CELLS * COSTS.wageDig); // dig cells only; spoil placement is not estimated
+    expect(estimate).toBe(TRENCH_CELLS * (COSTS.wageDig + COSTS.wagePlace)); // each carried cut pays both wages up front
     const o = g.orders.add(TRENCH)!;
     until(g, () => o.status === 'done' && carriedNothing(g), 6000);
     expect(o.status).toBe('done');
     expect(g.remaining).toBe(Infinity);
     expect(g.canAfford(1e9)).toBe(true);
     expect(g.broke).toBe(false);
-    // Every dug unit is placed again on a spoil column: spent = estimate + one placement per cell.
-    expect(g.spent).toBe(estimate + TRENCH_CELLS * COSTS.wagePlace);
+    // Every dug unit is placed again on a spoil column, and its placement was reserved when the cut started.
+    expect(g.spent).toBe(estimate);
     expect(g.spent).toBe(TRENCH_CELLS * (COSTS.wageDig + COSTS.wagePlace));
   });
 
-  it('a berm costs its pit digs plus its placements, which is the estimate plus one dig per fill cell', () => {
+  it('a berm with no cut to supply it pays a borrow-pit dig and a placement per fill cell, and the estimate counts both', () => {
     const g = makeGame();
     g.startPrepare();
     const berm: OrderSpec = { kind: 'berm', x0: 12, z0: 18, x1: 15, z1: 18, height: 1 }; // 4 columns, 1 layer each
     const estimate = estimateCost(g, berm);
-    expect(estimate).toBe(4 * COSTS.wagePlace);
+    expect(estimate).toBe(4 * (COSTS.wageDig + COSTS.wagePlace));
     const o = g.orders.add(berm)!;
     until(g, () => o.status === 'done' && carriedNothing(g), 6000);
     expect(o.status).toBe('done');
-    // Fill cells are paid for by the placement (in the estimate) and by a borrow-pit dig (not in it).
-    expect(g.spent).toBe(estimate + 4 * COSTS.wageDig);
+    expect(g.spent).toBe(estimate);
   });
 });
 
@@ -211,17 +210,17 @@ describe('economy: score', () => {
     g.startPrepare();
     expect(g.charge(120)).toBe(true);
     expect(g.saved).toBe(true);
-    expect(scoreOf(g)).toEqual({ villagersSaved: 4, casualties: 0, buildingValue: 20, unspent: 380, total: 800 });
+    expect(scoreOf(g)).toEqual({ villagersSaved: 4, casualties: 0, buildingValue: 20, unspent: 380, base: 800, objective: false, bonus: 0, total: 800 });
 
     g.villagers[0].alive = false;
     expect(g.saved).toBe(true); // 3 of 4 alive
-    expect(scoreOf(g)).toEqual({ villagersSaved: 3, casualties: 1, buildingValue: 20, unspent: 380, total: 550 });
+    expect(scoreOf(g)).toEqual({ villagersSaved: 3, casualties: 1, buildingValue: 20, unspent: 380, base: 550, objective: false, bonus: 0, total: 550 });
 
     g.villagers[1].alive = false;
     g.villagers[2].alive = false;
     expect(g.saved).toBe(false);
     // Lost: the unspent term is 0. 100 + 20 + 0 - 3 * 150.
-    expect(scoreOf(g)).toEqual({ villagersSaved: 1, casualties: 3, buildingValue: 20, unspent: 0, total: -330 });
+    expect(scoreOf(g)).toEqual({ villagersSaved: 1, casualties: 3, buildingValue: 20, unspent: 0, base: -330, objective: false, bonus: 0, total: -330 });
   });
 });
 
@@ -339,3 +338,28 @@ describe('economy: firebreak estimate', () => {
   });
 });
 
+
+describe('economy: a cut and its placement are paid together (REVIEW 1.7)', () => {
+  it('with a budget that cannot pay for a cut and its placement, no cut starts and the order says out of funds', () => {
+    const g = makeGame({ budget: 2 }); // a dig plus its placement costs 3
+    g.startPrepare();
+    const o = g.orders.add(TRENCH)!;
+    let digs = 0;
+    for (let i = 0; i < 200; i++) {
+      g.step();
+      digs += g.drainEvents().filter((e) => e.kind === 'dig').length;
+    }
+    expect(digs).toBe(0);
+    expect(g.spent).toBe(0);
+    expect(o.status).toBe('open');
+    expect(o.blocked).toBe('out of funds');
+  });
+
+  it('an affordable order is not marked blocked', () => {
+    const g = makeGame({ budget: 1000 });
+    g.startPrepare();
+    const o = g.orders.add(TRENCH)!;
+    g.step();
+    expect(o.blocked).toBeNull();
+  });
+});

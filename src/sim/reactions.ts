@@ -98,6 +98,7 @@ function lava(w: World, x: number, y: number, z: number, i: number): void {
     if (j < 0 || cells[j] !== Mat.WATER || claimed[j]) continue;
     emit(j, Mat.STEAM, 0);
     emit(i, Mat.OBSIDIAN, 0);
+    w.onSim?.('quench', i);
     return;
   }
   if ((y + 1 >= H || cells[i + SY] !== Mat.LAVA) && hasFace(Mat.AIR, i, x, y, z)) {
@@ -112,7 +113,10 @@ function fuel(w: World, x: number, y: number, z: number, i: number, m: number, m
     if (!hasHotFace(i, x, y, z)) return;
     next[curBlock] = 1;
     const chance = m === Mat.WOOD ? WOOD_IGNITE_CHANCE : m === Mat.OIL ? OIL_IGNITE_CHANCE : LEAF_IGNITE_CHANCE;
-    if (w.rng.float() < chance) emit(i, m, m === Mat.WOOD ? WOOD_BURN_TICKS : m === Mat.OIL ? OIL_BURN_TICKS : LEAF_BURN_TICKS);
+    if (w.rng.float() < chance) {
+      emit(i, m, m === Mat.WOOD ? WOOD_BURN_TICKS : m === Mat.OIL ? OIL_BURN_TICKS : LEAF_BURN_TICKS);
+      w.onSim?.('ignite', i);
+    }
     return;
   }
   if (m === Mat.WOOD && hasFace(Mat.WATER, i, x, y, z)) {

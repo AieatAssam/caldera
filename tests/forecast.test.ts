@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { Game } from '../src/game/game';
 import { validatedLevel } from '../src/game/levels';
-import { forecast } from '../src/game/forecast';
+import { forecast, forecastOf, restoreLevel, snapshotOf } from '../src/game/forecast';
 
 const RING_MARGIN = 3;
 const RING_HEIGHT = 5;
@@ -64,5 +64,15 @@ describe('flow forecast', () => {
     const f = forecast(game);
     const inside = cells(villageBox(level.buildings, 0));
     expect(inside.every(([x, z]) => f[x + z * W] === 0)).toBe(true);
+  }, FORECAST_TIMEOUT_MS);
+
+  it('the worker path (a structured-cloned snapshot, rebuilt) forecasts exactly what the live game does', () => {
+    const game = new Game(validatedLevel(0));
+    // postMessage clones the snapshot, so the worker never shares the live arrays.
+    const snapshot = structuredClone(snapshotOf(game.level));
+    const ticks: number[] = [];
+    const fromWorker = forecastOf(restoreLevel(snapshot), (t) => ticks.push(t));
+    expect(Array.from(fromWorker)).toEqual(Array.from(forecast(game)));
+    expect(ticks[0]).toBe(30);
   }, FORECAST_TIMEOUT_MS);
 });

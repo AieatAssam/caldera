@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { LEVELS } from '../src/game/levels';
+import type { RunSummary } from '../src/game/records';
 import {
   UNLOCKS,
   DAILY_BONUS,
@@ -7,6 +9,12 @@ import {
   levelKey,
   award,
   awardDaily,
+  awardRun,
+  awardDailyRun,
+  unlockAchievements,
+  recordSeries,
+  campaignKeys,
+  isLevelKey,
   canBuy,
   buy,
   loadoutOf,
@@ -190,7 +198,7 @@ describe('loadoutOf', () => {
     expect(l.forecast).toBe(true);
     expect(l.surfaceChargeRadius).toBe(2);
     expect(l.drilledCharges).toBe(true);
-    expect(l.biomes).toEqual(['jungle', 'farmland', 'desert', 'glacier']);
+    expect(l.biomes).toEqual(['jungle']); // biome unlocks were removed: the free biome is all there is
   });
 });
 
@@ -261,7 +269,7 @@ describe('serialization', () => {
     ['empty string', ''],
     ['not json', 'not json'],
     ['empty object', '{}'],
-    ['wrong version', JSON.stringify({ version: 2, bank: 10, lifetime: 10, unlocked: [], best: {}, daily: {} })],
+    ['unknown version', JSON.stringify({ version: 3, bank: 10, lifetime: 10, unlocked: [], best: {}, daily: {} })],
     ['array', '[]'],
   ])('returns a fresh profile for %s', (_name, text) => {
     expect(parse(text)).toEqual(freshProfile());
@@ -278,7 +286,7 @@ describe('serialization', () => {
     ];
     for (const c of cases) {
       const p = parse(JSON.stringify(c));
-      expect(p.version).toBe(1);
+      expect(p.version).toBe(2);
       expect(p.bank).toBeGreaterThanOrEqual(0);
       expect(Number.isFinite(p.bank)).toBe(true);
       expect(p.unlocked.every((id) => UNLOCKS.some((u) => u.id === id))).toBe(true);
@@ -336,5 +344,164 @@ describe('load and save', () => {
       },
     };
     expect(save(throwing, freshProfile())).toBe(false);
+  });
+});
+
+const SAVED = { saved: true, score: 500, medal: 2 as const, spent: 300 };
+const LOST = { saved: false, score: 1900, medal: 0 as const, spent: 0 };
+
+describe('awardRun (REVIEW 1.2: a lost village pays nothing)', () => {
+  it('a lost run banks nothing, does not clear the level, and still counts as an attempt', () => {
+    const r = awardRun(freshProfile(), levelKey('jungle', 5), LOST);
+    expect(r.earned).toBe(0);
+    expect(r.profile.bank).toBe(0);
+    expect(r.profile.best).toEqual({});
+    expect(r.profile.levels[levelKey('jungle', 5)]).toMatchObject({ cleared: false, attempts: 1 });
+  });
+
+  it('a saved run banks its score once, clears the level, and then pays only improvements', () => {
+    const key = levelKey('jungle', 5);
+    const first = awardRun(freshProfile(), key, SAVED);
+    expect(first.earned).toBe(500);
+    expect(first.profile.levels[key]).toMatchObject({ cleared: true, bestScore: 500, bestMedal: 2, bestSpend: 300 });
+    const again = awardRun(first.profile, key, { ...SAVED, score: 400 });
+    expect(again.earned).toBe(0);
+    expect(again.profile.bank).toBe(500);
+    expect(again.profile.levels[key].attempts).toBe(2);
+  });
+
+  it('a lost run after a saved one leaves the banked best alone', () => {
+    const key = levelKey('jungle', 5);
+    const won = awardRun(freshProfile(), key, SAVED).profile;
+    const lost = awardRun(won, key, LOST);
+    expect(lost.profile.bank).toBe(500);
+    expect(lost.profile.levels[key]).toMatchObject({ cleared: true, bestScore: 500, attempts: 2 });
+  });
+});
+
+describe('awardDailyRun', () => {
+  it('a lost daily pays no bonus and writes no daily score', () => {
+    const r = awardDailyRun(freshProfile(), '2026-12-08', 3, LOST);
+    expect(r.earned).toBe(0);
+    expect(r.profile.daily).toEqual({});
+    expect(r.profile.dailies['2026-12-08']).toEqual({ date: '2026-12-08', challengeId: 3, bestScore: 0, attempts: 1 });
+  });
+
+  it('a saved daily pays the bonus once on its first completion', () => {
+    const first = awardDailyRun(freshProfile(), '2026-12-08', 3, SAVED);
+    expect(first.earned).toBe(500 + DAILY_BONUS);
+    const second = awardDailyRun(first.profile, '2026-12-08', 3, { ...SAVED, score: 600 });
+    expect(second.earned).toBe(100);
+    expect(second.profile.dailies['2026-12-08']).toMatchObject({ bestScore: 600, attempts: 2 });
+  });
+});
+
+describe('achievements and series in the profile', () => {
+  it('unlockAchievements keeps the earned ids and reports only new ones', () => {
+    const run = {
+      saved: true, villagers: 4, dead: 0, evacuated: 0, spent: 0, par: null, gasDeaths: 0, earlyEvacuation: false,
+      diverted: false, firebreakStopped: false, digs: 0, machineDigs: 0, machinesHired: 0, quakeSurvived: false,
+      doubleWall: false, career: { goldLevels: 0, streak: 0, biomesCleared: 0, tutorialDone: false },
+    } satisfies RunSummary;
+    const first = unlockAchievements(freshProfile(), run);
+    expect(first.earned.map((a) => a.id)).toContain('clean-save');
+    expect(first.profile.achievements).toContain('clean-save');
+    const second = unlockAchievements(first.profile, run);
+    expect(second.earned).toEqual([]);
+    expect(second.profile).toBe(first.profile);
+  });
+
+  it('recordSeries keeps the longest chain', () => {
+    const p = recordSeries(recordSeries(freshProfile(), 2), 1);
+    expect(p.seriesBest).toBe(2);
+    expect(recordSeries(p, 3).seriesBest).toBe(3);
+  });
+
+  it('round-trips the version 2 fields and drops unknown achievement ids', () => {
+    const key = levelKey('jungle', 5);
+    let p = awardRun(freshProfile(), key, SAVED).profile;
+    p = awardDailyRun(p, '2026-12-08', 3, SAVED).profile;
+    p = { ...p, achievements: ['clean-save'], seriesBest: 2 };
+    expect(parse(serialize(p))).toEqual(p);
+    const tampered = JSON.parse(serialize(p));
+    tampered.achievements = ['clean-save', 'made-up'];
+    expect(parse(JSON.stringify(tampered)).achievements).toEqual(['clean-save']);
+  });
+
+  it('drops records with a bad key, a bad medal or a bad date', () => {
+    const p = parse(
+      JSON.stringify({
+        ...freshProfile(),
+        levels: {
+          'jungle:5': { cleared: true, bestScore: 10, bestMedal: 9, bestSpend: null, attempts: 1 },
+          'moon:5': { cleared: true, bestScore: 10, bestMedal: 1, bestSpend: null, attempts: 1 },
+        },
+        dailies: { '2026-02-30': { challengeId: 1, bestScore: 1, attempts: 1 } },
+      }),
+    );
+    expect(Object.keys(p.levels)).toEqual(['jungle:5']);
+    expect(p.levels['jungle:5'].bestMedal).toBe(0);
+    expect(p.dailies).toEqual({});
+  });
+});
+
+describe('version 1 saves (migration)', () => {
+  const keys = campaignKeys();
+
+  it('reads the campaign keys from the validated list', () => {
+    expect(keys).toHaveLength(LEVELS.length);
+    expect(keys[0]).toBe(levelKey(LEVELS[0].biome, LEVELS[0].seed));
+  });
+
+  it('grandfathers bank, unlocks and the score bests, and clears only the levels below the highest best', () => {
+    const v1 = {
+      version: 1,
+      bank: 1234,
+      lifetime: 2000,
+      unlocked: ['drill'],
+      best: { [keys[0]]: 900, [keys[1]]: 700, [keys[3]]: 100 },
+      daily: { '2026-12-08': 150 },
+    };
+    const p = parse(JSON.stringify(v1));
+    expect(p.version).toBe(2);
+    expect(p.bank).toBe(1234);
+    expect(p.lifetime).toBe(2000);
+    expect(p.unlocked).toEqual(['drill']);
+    expect(p.best).toEqual(v1.best);
+    expect(p.levels[keys[0]].cleared).toBe(true);
+    expect(p.levels[keys[1]].cleared).toBe(true);
+    expect(p.levels[keys[3]].cleared).toBe(false); // the highest index with a best stays uncleared
+    expect(p.levels[keys[3]].bestScore).toBe(100);
+    expect(p.dailies['2026-12-08']).toMatchObject({ bestScore: 150, attempts: 1 });
+  });
+
+  it('refunds biome purchases from version 1 into the bank', () => {
+    const p = parse(JSON.stringify({ version: 1, bank: 10, lifetime: 10, unlocked: ['farmland', 'desert', 'glacier', 'pump'], best: {}, daily: {} }));
+    expect(p.unlocked).toEqual(['pump']);
+    expect(p.bank).toBe(10 + 400 + 800 + 1200);
+  });
+
+  it('refunds an unlock whose prerequisite is not owned', () => {
+    const p = parse(JSON.stringify({ version: 1, bank: 0, lifetime: 0, unlocked: ['deep-charge'], best: {}, daily: {} }));
+    expect(p.unlocked).toEqual([]);
+    expect(p.bank).toBe(450);
+  });
+
+  it('keeps the migrated profile stable on the next read', () => {
+    const v1 = { version: 1, bank: 5, lifetime: 5, unlocked: [], best: { [keys[0]]: 1 }, daily: {} };
+    const once = parse(JSON.stringify(v1));
+    expect(parse(serialize(once))).toEqual(once);
+  });
+});
+
+describe('isLevelKey', () => {
+  it('accepts biome:safe-seed keys and nothing else', () => {
+    expect(isLevelKey('jungle:5')).toBe(true);
+    expect(isLevelKey('glacier:0')).toBe(true);
+    expect(isLevelKey('moon:5')).toBe(false);
+    expect(isLevelKey('jungle:-5')).toBe(false);
+    expect(isLevelKey('jungle:1e30')).toBe(false);
+    expect(isLevelKey('jungle:05')).toBe(false);
+    expect(isLevelKey('jungle')).toBe(false);
   });
 });

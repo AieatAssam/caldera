@@ -12,6 +12,10 @@ export interface Chunk {
 // Activity blocks are 8x8x8 cells (edge blocks may be partial).
 export const BLOCK_SHIFT = 3;
 
+// Sim transitions the game layer reports (see Game): a fuel cell catches, lava cools to obsidian beside water, or a
+// detached chunk lands. The hook is null unless a Game is attached; it never affects the state, the wakes or the rng.
+export type SimEventKind = 'ignite' | 'quench' | 'chunk-land';
+
 export class World {
   readonly w: number;
   readonly h: number;
@@ -21,6 +25,7 @@ export class World {
   tick: number;
   rng: Rng;
   chunks: Chunk[];
+  onSim: ((kind: SimEventKind, i: number) => void) | null = null;
 
   // --- Sim bookkeeping (not part of the state hash). ---
   // false = reference mode: every block is processed and the support flood runs on every interval tick.

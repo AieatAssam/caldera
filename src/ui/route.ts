@@ -1,19 +1,26 @@
-// URL routing. No parameters is the title menu; the game screens are chosen by URL so each one starts from a clean page.
+// URL routing. The URL is parsed once at load into a RunConfig; in-app navigation then starts runs without a reload and
+// keeps the URL in step with history.replaceState (see routeSearch). No route parameters is the title menu.
 import { LEVEL_COUNT } from '../game/levels';
 import type { Biome, Hazard, LevelOptions, Modifier } from '../game/level';
+import type { OrderSpec } from '../game/orders';
 
-export type GameRoute =
-  | { kind: 'campaign'; index: number; autoplan: boolean }
-  | { kind: 'daily'; date: string; index: number }
-  | { kind: 'tutorial'; autoplan: boolean }
-  | { kind: 'practice'; seed: number };
-
-export type Route = { kind: 'menu' } | GameRoute;
+export interface RunConfig {
+  kind: 'campaign' | 'daily' | 'practice' | 'tutorial';
+  level?: number; // campaign: index into LEVELS
+  date?: string; // daily: local ISO date
+  seed?: number; // practice: generated level seed
+  options?: LevelOptions; // practice: biome, hazards and modifiers
+  autoplan?: boolean; // campaign and tutorial: play the solver's plan (test and demo hook)
+  blueprint?: OrderSpec[]; // orders restored as queued Survey orders at the start ("retry with plan")
+}
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const BIOMES: readonly Biome[] = ['jungle', 'glacier', 'desert', 'farmland'];
 const HAZARDS: readonly Hazard[] = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas'];
 const MODIFIERS: readonly Modifier[] = ['secondVent', 'quake', 'rain', 'night'];
+const MAX_SEED = 0x7fffffff;
+// Keys that name a run; every other query parameter is a dev or display hook and survives navigation.
+const ROUTE_KEYS = ['level', 'daily', 'tutorial', 'seed', 'autoplan', 'biome', 'hazards', 'modifiers', 'phase'] as const;
 
 function oneOf<T extends string>(value: string, allowed: readonly T[]): value is T {
   return (allowed as readonly string[]).includes(value);
@@ -33,22 +40,53 @@ export function levelOptionsOf(search: string): LevelOptions {
   return out;
 }
 
-// ?daily= picks today's level (dailyIndex), ?level= a campaign level, ?seed= a raw generated level for dev and tests.
-// ?autoplan=1 only means something with ?level=; it is a test and demo hook that plays the solver's plan.
-export function parseRoute(search: string, dailyIndexOf: (date: string) => number): Route {
+// A real calendar date in YYYY-MM-DD form (02-30 is refused).
+export function isCalendarDate(text: string): boolean {
+  if (!ISO_DATE.test(text)) return false;
+  const d = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text;
+}
+
+// ?daily= plays that date's level, ?level= a campaign level, ?tutorial=1 the tutorial, ?seed= a raw generated level.
+// ?autoplan=1 only means something with ?level= or ?tutorial=1.
+export function parseRoute(search: string): RunConfig | null {
   const params = new URLSearchParams(search);
+  const autoplan = params.get('autoplan') === '1';
   const daily = params.get('daily');
-  if (daily !== null && ISO_DATE.test(daily)) return { kind: 'daily', date: daily, index: dailyIndexOf(daily) };
-  if (params.get('tutorial') === '1') return { kind: 'tutorial', autoplan: params.get('autoplan') === '1' };
+  if (daily !== null && isCalendarDate(daily)) return { kind: 'daily', date: daily };
+  if (params.get('tutorial') === '1') return { kind: 'tutorial', autoplan };
   const level = params.get('level');
   if (level !== null && /^\d+$/.test(level) && Number(level) < LEVEL_COUNT)
-    return { kind: 'campaign', index: Number(level), autoplan: params.get('autoplan') === '1' };
+    return { kind: 'campaign', level: Number(level), autoplan };
   const seed = params.get('seed');
   if (seed !== null) {
-    const n = Number(seed);
-    return { kind: 'practice', seed: Number.isFinite(n) ? n : 1 };
+    const n = /^\d{1,10}$/.test(seed) ? Number(seed) : NaN;
+    const valid = Number.isSafeInteger(n) && n <= MAX_SEED;
+    return { kind: 'practice', seed: valid ? n : 1, options: levelOptionsOf(search) };
   }
-  return { kind: 'menu' };
+  return null;
+}
+
+// The query string that names a run, keeping the dev and display parameters already in the URL.
+export function routeSearch(current: string, config: RunConfig | null): string {
+  const params = new URLSearchParams(current);
+  for (const key of ROUTE_KEYS) params.delete(key);
+  if (config?.kind === 'campaign') {
+    params.set('level', String(config.level ?? 0));
+    if (config.autoplan) params.set('autoplan', '1');
+  } else if (config?.kind === 'daily') params.set('daily', config.date ?? '');
+  else if (config?.kind === 'tutorial') {
+    params.set('tutorial', '1');
+    if (config.autoplan) params.set('autoplan', '1');
+  } else if (config?.kind === 'practice') {
+    params.set('seed', String(config.seed ?? 1));
+    const o = config.options ?? {};
+    if (o.biome) params.set('biome', o.biome);
+    if (o.hazards) params.set('hazards', o.hazards.join(','));
+    if (o.modifiers) params.set('modifiers', o.modifiers.join(','));
+  }
+  const text = params.toString();
+  return text === '' ? '' : `?${text}`;
 }
 
 // The local calendar date as YYYY-MM-DD. The daily challenge uses this, never the UTC date.

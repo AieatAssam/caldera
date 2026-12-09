@@ -1,7 +1,7 @@
 import { Mat } from '../sim/materials';
 import type { World } from '../sim/world';
 import type { Building } from '../game/game';
-import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
+import { colourOf, COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
 import { CORNERS, Geometry } from './geometry';
 import { emitHouse } from './houses';
 
@@ -93,7 +93,7 @@ export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = 
       // Ice is one smooth sheet: per-column tint would show as a diamond pattern on its bright surface.
       const jit = m === Mat.ICE ? 1 : jitter(x, y, z);
       const grass = m === Mat.SOIL && (y + 1 >= w.h || LIQUID[cells[i + layer]] === 0);
-      const c = COLOR[m];
+      const c = colourOf(m);
       const t = grass ? GRASS : c;
       for (let ch = 0; ch < 3; ch++) {
         top[col * 3 + ch] = t[ch] * jit;
@@ -477,7 +477,7 @@ class Mesher {
           const jit = jitter(x, y, z);
           // Ground-level LEAF on soil or sand is dry grass: a straw slab DRY_GRASS_HEIGHT high.
           const dry = m === Mat.LEAF && y === ground[col] && y > 0 && (cells[i - layer] === Mat.SOIL || cells[i - layer] === Mat.SAND);
-          const rgb = dry ? DRY_GRASS : COLOR[m];
+          const rgb = dry ? DRY_GRASS : colourOf(m);
           this.rgba[0] = rgb[0] * jit;
           this.rgba[1] = rgb[1] * jit;
           this.rgba[2] = rgb[2] * jit;
@@ -533,6 +533,14 @@ class Mesher {
   }
 }
 
+// Natural ground height of column col as the cells stand now: the unbroken run of GROUND cells from y=0.
+function groundNow(w: World, col: number): number {
+  const layer = w.w * w.d;
+  let n = 0;
+  while (n < w.h && GROUND[w.cells[col + n * layer]] === 1) n++;
+  return n;
+}
+
 function jitter(x: number, y: number, z: number): number {
   let h = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(z, 0x9e3779b1);
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
@@ -561,7 +569,7 @@ export function meshChunks(w: World): Uint8Array {
           corners[v * 3 + 1] = y + CORNERS[f][v * 3 + 1];
           corners[v * 3 + 2] = z + CORNERS[f][v * 3 + 2];
         }
-        g.quad(corners, f, COLOR[chunk.mats[k]], 0);
+        g.quad(corners, f, colourOf(chunk.mats[k]), 0);
       }
     }
   return g.bytes();
@@ -569,6 +577,18 @@ export function meshChunks(w: World): Uint8Array {
 
 // A cell's geometry reads columns up to two away (corner clusters and the normals and walls built on them).
 const REACH = 2;
+// The cell itself, then its six face neighbours in DX/DY/DZ order.
+const NEIGHBOUR_X = [0, ...DX];
+const NEIGHBOUR_Y = [0, ...DY];
+const NEIGHBOUR_Z = [0, ...DZ];
+const GLOWS = new Uint8Array(256);
+GLOWS[Mat.WOOD] = 1;
+GLOWS[Mat.OIL] = 1;
+GLOWS[Mat.LEAF] = 1;
+// 1 when the cell draws lit: a burning WOOD, OIL or LEAF cell. Other meta values draw the same.
+function glowOf(cell: number, meta: number): number {
+  return GLOWS[cell] & (meta > 0 ? 1 : 0);
+}
 
 export class WorldMesher {
   readonly nx: number;
@@ -602,12 +622,56 @@ export class WorldMesher {
     return Math.floor(x / REGION) + Math.floor(z / REGION) * this.nx + Math.floor(y / REGION) * this.nx * this.nz;
   }
 
-  // Marks every region whose geometry can depend on cell i: all layers over the columns within REACH (a column's
-  // surface moves between layers as its ground changes), and the region of any house whose footing reads them.
-  private markAround(dirty: Uint8Array, i: number): void {
+  // Marks what a change to cell i can alter. Above the column's natural ground the change reaches only the cell and
+  // its six neighbours, which draw their faces against it: their regions are dirty and the scene is unchanged. At or
+  // below the ground the surface, walls and corner heights of the columns within REACH can move, so every layer over
+  // those columns is dirty (a column's surface moves between layers as its ground changes) and the scene is refreshed.
+  private markChange(dirty: Uint8Array, i: number): void {
     const { w } = this;
     const x = i % w.w;
     const z = Math.floor(i / w.w) % w.d;
+    const y = Math.floor(i / (w.w * w.d));
+    if (y > this.scene.ground[x + z * w.w]) {
+      for (let k = 0; k < 7; k++) {
+        const cx = x + NEIGHBOUR_X[k];
+        const cy = y + NEIGHBOUR_Y[k];
+        const cz = z + NEIGHBOUR_Z[k];
+        if (cx >= 0 && cy >= 0 && cz >= 0 && cx < w.w && cy < w.h && cz < w.d) dirty[this.regionOf(cx, cy, cz)] = 1;
+      }
+    } else {
+      this.markLayers(dirty, x, z);
+    }
+    this.markHouses(dirty, x, z);
+  }
+
+  // The columns within REACH of (x, z) and their surfaces, walls and cubes reach no higher than the tallest natural
+  // ground among them (before or after the change), so the layers above it are not dirtied; the scene is refreshed.
+  private markLayers(dirty: Uint8Array, x: number, z: number): void {
+    const { w } = this;
+    this.extendBox(x, z);
+    const x0 = Math.max(0, x - REACH);
+    const x1 = Math.min(w.w - 1, x + REACH);
+    const z0 = Math.max(0, z - REACH);
+    const z1 = Math.min(w.d - 1, z + REACH);
+    let top = 0;
+    for (let cz = z0; cz <= z1; cz++)
+      for (let cx = x0; cx <= x1; cx++) top = Math.max(top, this.scene.ground[cx + cz * w.w], groundNow(w, cx + cz * w.w));
+    const ryTop = Math.min(this.ny - 1, Math.floor(top / REGION));
+    for (let ry = 0; ry <= ryTop; ry++)
+      for (let rz = Math.floor(z0 / REGION); rz <= Math.floor(z1 / REGION); rz++)
+        for (let rx = Math.floor(x0 / REGION); rx <= Math.floor(x1 / REGION); rx++)
+          dirty[rx + rz * this.nx + ry * this.nx * this.nz] = 1;
+  }
+
+  // The region of any house whose footing touches column (x, z).
+  private markHouses(dirty: Uint8Array, x: number, z: number): void {
+    for (const b of this.scene.buildings) {
+      const d = b.def;
+      if (x >= d.x - 1 && x <= d.x + d.w && z >= d.z - 1 && z <= d.z + d.d) dirty[this.regionOf(d.x, b.floor, d.z)] = 1;
+    }
+  }
+
+  private extendBox(x: number, z: number): void {
     const box = this.changedCols;
     if (box[2] < box[0]) {
       box[0] = box[2] = x;
@@ -618,21 +682,16 @@ export class WorldMesher {
       box[2] = Math.max(box[2], x);
       box[3] = Math.max(box[3], z);
     }
-    const rx0 = Math.floor(Math.max(0, x - REACH) / REGION);
-    const rx1 = Math.floor(Math.min(w.w - 1, x + REACH) / REGION);
-    const rz0 = Math.floor(Math.max(0, z - REACH) / REGION);
-    const rz1 = Math.floor(Math.min(w.d - 1, z + REACH) / REGION);
-    for (let ry = 0; ry < this.ny; ry++)
-      for (let rz = rz0; rz <= rz1; rz++)
-        for (let rx = rx0; rx <= rx1; rx++) dirty[rx + rz * this.nx + ry * this.nx * this.nz] = 1;
-    for (const b of this.scene.buildings) {
-      const d = b.def;
-      if (x >= d.x - 1 && x <= d.x + d.w && z >= d.z - 1 && z <= d.z + d.d) dirty[this.regionOf(d.x, b.floor, d.z)] = 1;
-    }
   }
 
-  private markIfChanged(dirty: Uint8Array, i: number): void {
-    if (this.w.cells[i] !== this.prevCells[i] || this.w.meta[i] !== this.prevMeta[i]) this.markAround(dirty, i);
+  // A cell's meshed output reads its meta only as "burning" (WOOD, OIL and LEAF glow while meta is above zero).
+  private markAndKeep(dirty: Uint8Array, i: number): void {
+    const { w } = this;
+    const cell = w.cells[i];
+    const meta = w.meta[i];
+    if (cell !== this.prevCells[i] || glowOf(cell, meta) !== glowOf(this.prevCells[i], this.prevMeta[i])) this.markChange(dirty, i);
+    this.prevCells[i] = cell;
+    this.prevMeta[i] = meta;
   }
 
   // Re-mesh every region that changed since the last call; returns their indices.
@@ -650,20 +709,24 @@ export class WorldMesher {
     const meta = new Uint32Array(w.meta.buffer, w.meta.byteOffset, words);
     const prevCells = new Uint32Array(this.prevCells.buffer, 0, words);
     const prevMeta = new Uint32Array(this.prevMeta.buffer, 0, words);
+    // Each changed cell is marked, then its previous value is brought up to date: an idle update copies nothing.
     for (let k = 0; k < words; k++) {
       if (cells[k] === prevCells[k] && meta[k] === prevMeta[k]) continue;
-      for (let i = k * 4; i < k * 4 + 4; i++) this.markIfChanged(dirty, i);
+      for (let i = k * 4; i < k * 4 + 4; i++) this.markAndKeep(dirty, i);
     }
-    for (let i = words * 4; i < w.cells.length; i++) this.markIfChanged(dirty, i);
+    for (let i = words * 4; i < w.cells.length; i++) this.markAndKeep(dirty, i);
     scene.buildings.forEach((b, k) => {
       const d = b.destroyed ? 1 : 0;
       if (d === this.prevDestroyed[k]) return;
-      for (const i of b.cells) this.markAround(dirty, i);
+      for (const i of b.cells) {
+        const x = i % w.w;
+        const z = Math.floor(i / w.w) % w.d;
+        this.markLayers(dirty, x, z);
+        this.markHouses(dirty, x, z);
+      }
       dirty[this.regionOf(b.def.x, b.floor, b.def.z)] = 1;
       this.prevDestroyed[k] = d;
     });
-    this.prevCells.set(w.cells);
-    this.prevMeta.set(w.meta);
     this.primed = true;
     if (box[2] >= box[0]) refreshScene(scene, box[0], box[1], box[2], box[3]);
 

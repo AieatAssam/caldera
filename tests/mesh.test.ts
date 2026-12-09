@@ -280,32 +280,37 @@ describe('hazard surfaces', () => {
 });
 
 describe('WorldMesher', () => {
-  it('first update returns every region; no change returns none; an edit dirties every layer over the columns within two', () => {
+  it('first update returns every region; no change returns none; an edit above the ground dirties only its cell and neighbours', () => {
     const w = new World(32, 32, 32, 1);
     const m = new WorldMesher(w);
     expect([m.nx, m.ny, m.nz]).toEqual([2, 2, 2]);
     expect(m.update()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(m.update()).toEqual([]);
 
-    // Columns x 1..5, z 1..5 lie in rx 0, rz 0: regions 0 (ry 0) and 4 (ry 1).
+    // Air above the ground: the cell and its six neighbours are all in region 0 (ry 0, rz 0, rx 0).
     w.set(3, 3, 3, Mat.ROCK);
-    expect(m.update()).toEqual([0, 4]);
+    expect(m.update()).toEqual([0]);
     expect(faces(m.meshes[0].opaque)).toBe(6);
 
-    // Columns x 13..17 straddle rx 0 and 1; z 3..7 is rz 0.
+    // Cell (15,20,5) is in region 4 (ry 1); its neighbour at x=16 is in region 5.
     w.set(15, 20, 5, Mat.ROCK);
-    expect(m.update()).toEqual([0, 1, 4, 5]);
+    expect(m.update()).toEqual([4, 5]);
   });
 
-  it('a meta-only change dirties the regions over its column', () => {
+  it('a meta change dirties its region only when the glow changes', () => {
     const w = new World(32, 32, 32, 1);
     const m = new WorldMesher(w);
     m.update();
     w.set(20, 2, 20, Mat.WOOD, 0);
-    expect(m.update()).toEqual([3, 7]);
+    expect(m.update()).toEqual([3]);
     expect(m.update()).toEqual([]);
     w.set(20, 2, 20, Mat.WOOD, 40);
-    expect(m.update()).toEqual([3, 7]);
+    expect(m.update()).toEqual([3]);
+    // A burn countdown that stays above zero draws the same glow: no remesh.
+    w.set(20, 2, 20, Mat.WOOD, 39);
+    expect(m.update()).toEqual([]);
+    w.set(20, 2, 20, Mat.WOOD, 0);
+    expect(m.update()).toEqual([3]);
   });
 
   it('digging and filling at a region border matches a fresh mesh', () => {

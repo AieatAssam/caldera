@@ -1,5 +1,4 @@
 import { Mat } from '../sim/materials';
-import { explode } from '../sim/structural';
 import type { Game, Villager } from './game';
 import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
@@ -48,6 +47,7 @@ export interface Order {
   liquid: number; // pump: liquid Mat drawn, fixed at the first claim (0 before)
   pipe: number[]; // pump: columns of the pipe laid so far
   dry: number; // pump: ticks in a row without source liquid
+  blocked: string | null; // why the order cannot progress right now (e.g. 'out of funds'), else null
 }
 
 // What the shared labour code needs from a worker. Villagers and machines both satisfy it.
@@ -88,6 +88,13 @@ const SLOT = 65536;
 const DYNAMITE = 255;
 const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear'];
 const STATUSES: Order['status'][] = ['open', 'done', 'cancelled'];
+
+// The cell an order is reported at (the safe point for an evacuation).
+function anchorOf(g: Game, spec: OrderSpec): [number, number] {
+  if (spec.kind === 'evacuate') return [g.level.safe.x, g.level.safe.z];
+  if (spec.kind === 'charge') return [spec.x, spec.z];
+  return [spec.x0, spec.z0];
+}
 
 function inRange(v: number, lo: number, hi: number): boolean {
   return Number.isInteger(v) && v >= lo && v <= hi;
@@ -231,6 +238,8 @@ export function lineCols(x0: number, z0: number, x1: number, z1: number, W: numb
 export class OrderBook {
   readonly orders: Order[] = [];
   readonly road: Uint8Array;
+  // The surface material each road column had when it was stamped (see update).
+  private readonly roadMat: Uint8Array;
   private readonly g: Game;
   private readonly index: Map<number, Task>[] = [];
   // Columns of unfinished earthwork tasks. Villagers never step onto one (they may step off), so nobody walks
@@ -242,41 +251,54 @@ export class OrderBook {
   private readonly retry = new WeakMap<Worker, { at: number; gap: number }>();
   // Set when a search for work found no reachable task (reset before each seekWork).
   private missed = false;
+  // The claim on each column (-1 = none), across every order: two tasks on one column are never worked at once.
+  private readonly colClaim: Int32Array;
+  // Why the latest add() returned null, in words for the player; null after an accepted order.
+  lastRejection: string | null = null;
 
   constructor(g: Game) {
     this.g = g;
     this.road = new Uint8Array(g.world.w * g.world.d);
+    this.roadMat = new Uint8Array(g.world.w * g.world.d);
     this.block = new Uint8Array(g.world.w * g.world.d);
+    this.colClaim = new Int32Array(g.world.w * g.world.d).fill(-1);
   }
 
   add(spec: OrderSpec): Order | null {
     if (spec.kind === 'evacuate') {
-      if (this.g.phase === 'over') return null;
+      if (this.g.phase === 'over') return this.reject(spec, 'the eruption is over');
       this.g.evacuate();
       const o = this.push('evacuate', 3, [], this.g.level.safe.x, this.g.level.safe.z, 0);
       o.status = 'done';
+      this.accept(o);
       return o;
     }
     const plan = planOrder(this.g, spec);
-    if (!plan) return null;
+    if (!plan) return this.reject(spec, this.reasonFor(spec));
     const priority = spec.priority ?? 3;
     const tasks = plan.cols.map((col, k) => ({ col, targetTop: plan.targets[k], claimedBy: -1, done: false }));
     if (spec.kind !== 'charge' && spec.kind !== 'pump' && spec.kind !== 'clear') for (const tk of tasks) this.block[tk.col] = 1;
+    let o: Order;
     switch (spec.kind) {
       case 'charge':
-        return this.push('charge', priority, tasks, spec.x, spec.z, spec.radius, spec.depth ?? 0, -1);
+        o = this.push('charge', priority, tasks, spec.x, spec.z, spec.radius, spec.depth ?? 0, -1);
+        break;
       case 'pump':
-        return this.push('pump', priority, tasks, spec.x0, spec.z0, 0, 0, plan.outlet);
+        o = this.push('pump', priority, tasks, spec.x0, spec.z0, 0, 0, plan.outlet);
+        break;
       default:
-        return this.push(spec.kind, priority, tasks, spec.x0, spec.z0, 0);
+        o = this.push(spec.kind, priority, tasks, spec.x0, spec.z0, 0);
     }
+    this.accept(o);
+    return o;
   }
 
   cancel(id: number): void {
     const o: Order | undefined = this.orders[id];
     if (!o || o.status !== 'open' || o.fuse >= 0) return; // a lit fuse cannot be cancelled
     o.status = 'cancelled';
-    for (const tk of o.tasks) tk.claimedBy = -1;
+    for (const tk of o.tasks) this.unclaim(tk);
+    this.g.emit('order-cancelled', o.x, o.z, { cause: o.kind, id });
   }
 
   setPriority(id: number, priority: number): void {
@@ -285,16 +307,18 @@ export class OrderBook {
   }
 
   update(): void {
-    const { world: w, terrain: t, villagers } = this.g;
+    const { terrain: t, villagers } = this.g;
     for (const v of villagers) if (v.task >= 0 && (!v.alive || v.evacuated || v.evacuating)) this.drop(v);
+    // An earthwork that still has work is blocked while the budget cannot pay for one dig and its placement.
+    const broke = this.g.budget > 0 && this.g.remaining < COSTS.wageDig + COSTS.wagePlace;
     for (const o of this.orders) {
       if (o.status !== 'open' || o.kind === 'pump') continue; // pumps finish themselves
       if (o.kind === 'charge') {
         if (o.fuse > 0 && --o.fuse === 0) {
-          const y = o.depth > 0 ? o.boreY : t.top[o.tasks[0].col] - 1;
-          explode(w, o.x, y, o.z, o.radius);
+          this.g.explodeAt(o.x, o.boreY, o.z, o.radius, 'charge');
           o.tasks[0].done = true;
           o.status = 'done';
+          this.g.emit('order-done', o.x, o.z, { cause: o.kind, id: o.id });
         }
         continue;
       }
@@ -304,11 +328,24 @@ export class OrderBook {
         tk.done = o.kind === 'dam' ? top >= tk.targetTop : top === tk.targetTop;
         if (!tk.done) finished = false;
       }
+      o.blocked = broke && isEarth(o) && o.tasks.some((tk) => !tk.done) ? 'out of funds' : null;
       if (finished) {
         o.status = 'done';
-        if (o.kind === 'road') for (const tk of o.tasks) this.road[tk.col] = 1;
+        o.blocked = null;
+        if (o.kind === 'road')
+          for (const tk of o.tasks) {
+            this.road[tk.col] = 1;
+            this.roadMat[tk.col] = t.topMat[tk.col];
+          }
+        this.g.emit('order-done', o.x, o.z, { cause: o.kind, id: o.id });
       }
     }
+    // A road stays valid only while the surface it was built to is still there: a later cut or blast removes it.
+    for (const o of this.orders)
+      if (o.status === 'done' && o.kind === 'road')
+        for (const tk of o.tasks)
+          if (this.road[tk.col] === 1 && (t.top[tk.col] !== tk.targetTop || t.topMat[tk.col] !== this.roadMat[tk.col]))
+            this.road[tk.col] = 0;
     this.block.fill(0);
     for (const o of this.orders) if (o.status === 'open' && isEarth(o)) for (const tk of o.tasks) if (!tk.done) this.block[tk.col] = 1;
   }
@@ -452,7 +489,7 @@ export class OrderBook {
   release(w: Worker, claim: number): void {
     if (w.task >= 0) {
       const tk = this.taskOf(w.task);
-      if (tk && tk.claimedBy === claim) tk.claimedBy = -1;
+      if (tk && tk.claimedBy === claim) this.unclaim(tk);
     }
     w.task = -1;
     w.work = 0;
@@ -510,6 +547,33 @@ export class OrderBook {
     return 'moving';
   }
 
+  private unclaim(tk: Task): void {
+    tk.claimedBy = -1;
+    this.colClaim[tk.col] = -1;
+  }
+
+  private accept(o: Order): void {
+    this.lastRejection = null;
+    this.g.emit('order-added', o.x, o.z, { cause: o.kind, id: o.id });
+  }
+
+  private reject(spec: OrderSpec, reason: string): null {
+    const [x, z] = anchorOf(this.g, spec);
+    this.lastRejection = reason;
+    this.g.emit('order-rejected', x, z, { cause: reason });
+    return null;
+  }
+
+  // The reason planOrder refused a spec (only called when it did).
+  private reasonFor(spec: OrderSpec): string {
+    const g = this.g;
+    if (g.phase === 'over') return 'the eruption is over';
+    if (g.phase === 'eruption' && spec.kind !== 'charge') return 'only charges and evacuation during the eruption';
+    if ('priority' in spec && spec.priority !== undefined && !inRange(spec.priority, 1, 5)) return 'priority must be 1 to 5';
+    if (spec.kind === 'charge' && (spec.depth ?? 0) > 0 && !g.options.drilledCharges) return 'drilled charges are not unlocked';
+    return 'the order does not fit the ground here';
+  }
+
   private push(
     kind: OrderKind,
     priority: number,
@@ -537,6 +601,7 @@ export class OrderBook {
       liquid: 0,
       pipe: [],
       dry: 0,
+      blocked: null,
     };
     this.orders.push(o);
     this.index.push(new Map(tasks.map((t) => [t.col, t] as const)));
@@ -571,7 +636,7 @@ export class OrderBook {
   }
 
   private free(o: Order, tk: Task): boolean {
-    if (tk.done || tk.claimedBy >= 0) return false;
+    if (tk.done || tk.claimedBy >= 0 || this.colClaim[tk.col] >= 0) return false;
     if (o.kind === 'charge') return o.fuse < 0;
     if (o.kind === 'pump') return true;
     return this.modeOf(tk) !== null;
@@ -587,7 +652,7 @@ export class OrderBook {
   private openTask(c: number, want: Mode): [Order, Task] | null {
     for (const o of this.orders) {
       const tk = o.status === 'open' && isEarth(o) ? this.lookup(o, c) : undefined;
-      if (tk && !tk.done && tk.claimedBy < 0 && this.modeOf(tk) === want) return [o, tk];
+      if (tk && !tk.done && tk.claimedBy < 0 && this.colClaim[c] < 0 && this.modeOf(tk) === want) return [o, tk];
     }
     return null;
   }
@@ -661,6 +726,7 @@ export class OrderBook {
 
   private claimTask(w: Worker, claim: number, o: Order, tk: Task, path: Int32Array | null): void {
     tk.claimedBy = claim;
+    this.colClaim[tk.col] = claim;
     w.task = o.id * SLOT + o.tasks.indexOf(tk);
     w.path = path;
     w.pathPos = 0;
@@ -734,11 +800,9 @@ export class OrderBook {
     const x = site % w.w;
     const z = Math.floor(site / w.w);
     if (v.carrying > 0) {
+      // The placement wage was reserved when the cut started (see digCost).
       if (this.occupied(site)) return true;
-      if (v.work === 0) {
-        this.g.charge(COSTS.wagePlace); // unaffordable placement is free
-        v.work = PLACE_TICKS;
-      }
+      if (v.work === 0) v.work = PLACE_TICKS;
       if (--v.work > 0) return true;
       const y = t.top[site];
       if (y >= w.h) {
@@ -746,6 +810,8 @@ export class OrderBook {
         return false;
       }
       w.set(x, y, z, v.task >= 0 ? Mat.SOIL : v.carrying);
+      t.rescan(x, z);
+      this.g.emit('place', x, z, { y, cause: 'villager', id: v.id });
       v.carrying = 0;
     } else {
       const base = DIG_TICKS[t.topMat[site]];
@@ -754,7 +820,9 @@ export class OrderBook {
         return false;
       }
       if (v.work === 0) {
-        if (!this.g.charge(COSTS.wageDig)) {
+        // One rule for a cut that feeds a delivery: the dig wage and the placement wage are reserved together, so a
+        // cut that starts is always paid for through to its placement. Neither is charged when the budget cannot.
+        if (!this.g.charge(this.digCost(t.topMat[site]))) {
           this.drop(v);
           return false;
         }
@@ -764,10 +832,18 @@ export class OrderBook {
       const y = t.top[site] - 1;
       const m = w.get(x, y, z);
       w.set(x, y, z, Mat.AIR);
+      t.rescan(x, z);
       v.carrying = m === Mat.ROCK ? Mat.GRAVEL : m === Mat.LEAF ? 0 : m; // leaves vanish when cut
+      this.g.emit('dig', x, z, { y, cause: 'villager', id: v.id });
     }
     this.drop(v);
     return true;
+  }
+
+  // What a villager pays to start cutting a column whose top is mat: the dig wage, plus the placement wage unless
+  // the cut is leaves (they vanish, so nothing is carried).
+  digCost(mat: number): number {
+    return COSTS.wageDig + (mat === Mat.LEAF ? 0 : COSTS.wagePlace);
   }
 
   private runCharge(v: Villager, o: Order, tk: Task): boolean {
@@ -793,7 +869,10 @@ export class OrderBook {
     if (r === 'moving') return true;
     if (v.work === 0) v.work = PLACE_TICKS;
     if (--v.work > 0) return true;
+    // The fuse keeps the placed height: the blast goes off where the charge was set, not on the column's later top.
+    o.boreY = this.g.terrain.top[tk.col] - 1;
     o.fuse = FUSE_TICKS;
+    this.g.emit('charge-placed', o.x, o.z, { y: o.boreY, id: o.id });
     this.drop(v);
     return true;
   }

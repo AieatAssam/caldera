@@ -35,3 +35,9 @@ export const EMISSIVE: readonly number[] = COLOR.map((_, m) =>
 export function isTranslucent(mat: number): boolean {
   return COLOR[mat][3] < 255 && mat !== Mat.AIR;
 }
+
+// Drawn for any id that has no palette entry, so a bad id shows as magenta on screen instead of throwing.
+const MISSING: readonly [number, number, number, number] = [255, 0, 255, 255];
+export function colourOf(id: number): readonly [number, number, number, number] {
+  return id >= 0 && id < COLOR.length ? COLOR[id] : MISSING;
+}

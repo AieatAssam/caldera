@@ -518,3 +518,57 @@ describe('labour retries', () => {
     expect(searches).toBeLessThanOrEqual(20 * 8);
   });
 });
+
+describe('shared columns and in-tick edits (REVIEW 1.5, 1.7)', () => {
+  it('never works two open tasks on one column at once, across overlapping orders', () => {
+    const g = new Game(makeLevel({ prepTicks: 2000, eruptionTicks: 2000 }));
+    g.startPrepare();
+    g.orders.add({ kind: 'berm', x0: 12, z0: 10, x1: 12, z1: 16, height: 1 });
+    g.orders.add({ kind: 'trench', x0: 12, z0: 12, x1: 12, z1: 18, depth: 1 });
+    let sawClaim = false;
+    for (let i = 0; i < 400; i++) {
+      g.step();
+      const claims = new Map<number, number>();
+      for (const o of g.orders.orders)
+        if (o.status === 'open')
+          for (const tk of o.tasks)
+            if (!tk.done && tk.claimedBy >= 0) {
+              claims.set(tk.col, (claims.get(tk.col) ?? 0) + 1);
+              sawClaim = true;
+            }
+      for (const n of claims.values()) expect(n).toBeLessThanOrEqual(1);
+    }
+    expect(sawClaim).toBe(true);
+  });
+
+  it('removes a road stamp once its column is cut or blasted', () => {
+    const g = new Game(makeLevel({ prepTicks: 2000, eruptionTicks: 2000 }));
+    g.startPrepare();
+    g.orders.add({ kind: 'road', x0: 10, z0: 10, x1: 10, z1: 12 });
+    g.step();
+    const c = col(10, 11);
+    expect(g.orders.road[c]).toBe(1);
+    g.explodeAt(10, 6, 11, 1, 'test');
+    g.step();
+    expect(g.orders.road[c]).toBe(0);
+  });
+
+  it('a surface charge blasts where it was set, even when its column is raised before the fuse runs out', () => {
+    const g = new Game(makeLevel({ prepTicks: 2000, eruptionTicks: 2000 }));
+    g.startPrepare();
+    g.orders.add({ kind: 'charge', x: 10, z: 10, radius: 1 });
+    let placed: { y?: number } | undefined;
+    for (let i = 0; i < 1000 && !placed; i++) {
+      g.step();
+      placed = g.drainEvents().find((e) => e.kind === 'charge-placed');
+    }
+    expect(placed).toBeDefined();
+    g.world.set(10, 7, 10, Mat.SOIL); // fresh fill on top of the charge's column
+    let blast: { y?: number } | undefined;
+    for (let i = 0; i < FUSE_TICKS + 5 && !blast; i++) {
+      g.step();
+      blast = g.drainEvents().find((e) => e.kind === 'blast' && e.cause === 'charge');
+    }
+    expect(blast?.y).toBe(placed?.y);
+  });
+});

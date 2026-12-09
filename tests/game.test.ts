@@ -5,7 +5,7 @@ import type { BuildingDef, Level } from '../src/game/level';
 import { Terrain } from '../src/game/terrain';
 import { step as simStep } from '../src/sim/sim';
 import { explode } from '../src/sim/structural';
-import { findPath, findPathToAny } from '../src/game/path';
+import { findPath, findPathToAny, pathSearches } from '../src/game/path';
 import { EXPOSURE_LIMIT, Game, type GameOptions, WALK_TICKS } from '../src/game/game';
 
 const W = 24;
@@ -463,3 +463,64 @@ describe('GameOptions', () => {
   });
 });
 
+
+describe('evacuation with no initial route (REVIEW 1.4)', () => {
+  // The five columns within distance 1 of SAFE (the only arrival cells), raised into a 2-high wall: no route reaches them.
+  const ARRIVALS = [
+    [SAFE.x, SAFE.z],
+    [SAFE.x - 1, SAFE.z],
+    [SAFE.x + 1, SAFE.z],
+    [SAFE.x, SAFE.z - 1],
+    [SAFE.x, SAFE.z + 1],
+  ];
+
+  it('marks stranded evacuees blocked, reports each once, and moves them when the route reopens', () => {
+    const level = makeLevel({ prepTicks: 1000, eruptionTicks: 1000 });
+    const g = new Game(level);
+    g.startPrepare();
+    for (const [x, z] of ARRIVALS) {
+      g.world.set(x, 4, z, Mat.ROCK);
+      g.world.set(x, 5, z, Mat.ROCK);
+    }
+    g.step();
+    g.evacuate();
+    const reports = () => g.drainEvents().filter((e) => e.kind === 'evac-blocked').length;
+    expect(g.villagers.every((v) => g.evacState(v) === 'blocked')).toBe(true);
+    expect(reports()).toBe(g.villagers.length);
+    for (let i = 0; i < 300; i++) g.step();
+    expect(g.villagers.every((v) => g.evacState(v) === 'blocked')).toBe(true);
+    expect(reports()).toBe(0);
+    for (const [x, z] of ARRIVALS) {
+      g.world.set(x, 4, z, Mat.SOIL);
+      g.world.set(x, 5, z, Mat.AIR);
+    }
+    for (let i = 0; i < 1500 && g.evacuated < g.villagers.length; i++) g.step();
+    expect(g.evacuated).toBe(g.villagers.length);
+    expect(g.villagers.every((v) => g.evacState(v) === 'safe')).toBe(true);
+  });
+
+  it('searches again only after the walkability changed and the backoff has passed', () => {
+    const g = new Game(makeLevel());
+    g.startPrepare();
+    for (const [x, z] of ARRIVALS) {
+      g.world.set(x, 4, z, Mat.ROCK);
+      g.world.set(x, 5, z, Mat.ROCK);
+    }
+    g.step();
+    g.evacuate();
+    const before = pathSearches.n;
+    for (let i = 0; i < 200; i++) g.step(); // nothing changes: no searches at all
+    expect(pathSearches.n - before).toBe(0);
+  });
+});
+
+describe('within-tick terrain (REVIEW 1.5)', () => {
+  it('explodeAt rescans the columns it reaches, so later actors see the new ground', () => {
+    const g = new Game(makeLevel());
+    g.startPrepare();
+    g.explodeAt(10, 4, 10, 2, 'test');
+    const fresh = new Terrain(g.world);
+    expect(Array.from(g.terrain.top)).toEqual(Array.from(fresh.top));
+    expect(Array.from(g.terrain.topMat)).toEqual(Array.from(fresh.topMat));
+  });
+});

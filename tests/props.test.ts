@@ -270,7 +270,7 @@ describe('villager figures', () => {
     const early = villagerBytes(g, 1);
     const later = villagerBytes(g, 1.25);
     expect(early.length).toBe(later.length);
-    expect(early.length).toBe(n * 10 * 36 * VERTEX_BYTES); // shadow, legs, torso, head, arms, blade, load, marker
+    expect(early.length).toBe(n * 11 * 36 * VERTEX_BYTES); // shadow, legs, torso, head, arms, blade, load, fuse, marker
     g.villagers[0].path = Int32Array.from([g.villagers[0].x]);
     g.villagers[0].task = 0;
     g.villagers[0].carrying = Mat.SAND;
@@ -318,6 +318,28 @@ describe('villager figures', () => {
     const block = vs.filter((p) => p.r === sand[0] && p.g === sand[1] && p.b === sand[2] && p.a === sand[3]);
     expect(block.length).toBe(36);
     expect(Math.min(...block.map((p) => p.y))).toBeGreaterThan(ground + 1.0);
+  });
+
+  it('a villager carrying a surface charge (token 255) draws a red dynamite bundle and a fuse, and never throws', () => {
+    const g = gameWithHut();
+    const v = g.villagers[0];
+    v.carrying = 255;
+    v.task = -1;
+    v.path = null;
+    const vs = decode(villagerBytes(g, 3));
+    const red = vs.filter((p) => p.r === 190 && p.g === 30 && p.b === 30 && p.a === 255);
+    expect(red.length).toBe(36);
+    expect(vs.some((p) => p.r === 40 && p.g === 36 && p.b === 30)).toBe(true);
+  });
+
+  it('a carried id with no palette entry draws as magenta instead of throwing', () => {
+    const g = gameWithHut();
+    const v = g.villagers[0];
+    v.carrying = 200;
+    v.task = -1;
+    v.path = null;
+    const vs = decode(villagerBytes(g, 3));
+    expect(vs.filter((p) => p.r === 255 && p.g === 0 && p.b === 255).length).toBe(36);
   });
 
   it('dead villagers lie flat (under 60% of standing height) and fade to grey', () => {

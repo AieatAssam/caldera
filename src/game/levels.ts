@@ -1,4 +1,4 @@
-import entries from './levels.json';
+import entries from './levels.json' with { type: 'json' };
 import { BIOMES, HAZARDS, MODIFIERS, type Biome, type Hazard, type Level, type Modifier } from './level';
 import { generateLevel } from './procgen';
 

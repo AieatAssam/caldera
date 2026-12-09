@@ -1,5 +1,8 @@
+import { BILLBOARD_BYTES } from './particles';
 import { VERTEX_BYTES, type RegionMesh } from './mesh';
-import type { Lighting, Renderer } from './renderer';
+import type { Lighting, Renderer, RendererOptions } from './renderer';
+import { LossState } from './loss';
+import { clampScale } from './context';
 
 // Normal index order matches mesh.ts faces: +x, -x, +y, -y, +z, -z.
 const VERT = `#version 300 es
@@ -111,15 +114,41 @@ const NO_FX = new Float32Array([0, 0, 0, 0]);
 const FAR_DEPTH = new Float32Array([1]);
 const QUAD = new Float32Array([-1, -1, 3, -1, -1, 3]);
 
-interface GpuBuffer {
-  vao: WebGLVertexArrayObject;
-  vbo: WebGLBuffer;
-  count: number; // vertices
-}
+// Camera-facing quads: one instance per particle (centre, half extents along the screen axes, colour). The screen axes
+// come from the rows of viewProj, so the quads face the orthographic camera at any yaw.
+const VERT_BILL = `#version 300 es
+in vec3 aCenter;
+in vec2 aHalf;
+in vec4 aColor;
+uniform mat4 uViewProj;
+uniform vec3 uRight;
+uniform vec3 uUp;
+out vec3 vPos;
+out vec4 vColor;
+out float vEmissive;
+out vec3 vNormal;
+out float vDerived;
+out float vWindow;
+const vec2 CORNER[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+void main() {
+  vec2 c = CORNER[gl_VertexID];
+  vec3 p = aCenter + uRight * (c.x * aHalf.x) + uUp * (c.y * aHalf.y);
+  vPos = p;
+  vColor = aColor;
+  vEmissive = 0.0;
+  vNormal = vec3(0.0, 1.0, 0.0);
+  vDerived = 0.0;
+  vWindow = 0.0;
+  gl_Position = uViewProj * vec4(p, 1.0);
+}`;
 
-interface RegionBuffers {
-  opaque: GpuBuffer;
-  translucent: GpuBuffer;
+// Lays out the screen-right and screen-up directions of a column-major viewProj (rows 0 and 1, normalised).
+function screenAxes(m: Float32Array): { right: Float32Array; up: Float32Array } {
+  const norm = (x: number, y: number, z: number): Float32Array => {
+    const l = Math.hypot(x, y, z) || 1;
+    return new Float32Array([x / l, y / l, z / l]);
+  };
+  return { right: norm(m[0], m[4], m[8]), up: norm(m[1], m[5], m[9]) };
 }
 
 // Multisampled scene target, resolved into two single-sample textures for the post pass.
@@ -131,6 +160,12 @@ interface Targets {
   resolve: WebGLFramebuffer;
   scene: WebGLTexture;
   fx: WebGLTexture;
+}
+
+interface GpuBuffer {
+  vao: WebGLVertexArrayObject;
+  vbo: WebGLBuffer;
+  count: number; // vertices (or instances, for billboards)
 }
 
 // Throws a clear error where WebGL returned null (lost context, or an unsupported object).
@@ -203,10 +238,18 @@ function freeTargets(gl: WebGL2RenderingContext, t: Targets): void {
   gl.deleteTexture(t.fx);
 }
 
-export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
-  const gl = canvas.getContext('webgl2', { antialias: true });
-  if (!gl) throw new Error('WebGL2 is not available in this browser');
+// Everything that lives in one WebGL2 context. Rebuilt from the CPU-side region meshes after a context loss.
+interface Gl {
+  draw(viewProj: Float32Array, timeSec: number, lighting: Lighting): void;
+  resize(width: number, height: number): void;
+  uploadRegion(index: number, mesh: RegionMesh): void;
+  uploadChunks(vertices: Uint8Array): void;
+  uploadParticles(vertices: Uint8Array): void;
+  uploadBillboards(instances: Uint8Array): void;
+}
 
+// Builds the GL objects, programs and buffers for a context that is not lost.
+function buildGl(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): Gl {
   const program = linkProgram(gl, VERT, FRAG);
   const uViewProj = gl.getUniformLocation(program, 'uViewProj');
   const uTime = gl.getUniformLocation(program, 'uTime');
@@ -217,6 +260,18 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   const aNormal = gl.getAttribLocation(program, 'aNormal');
   const aColor = gl.getAttribLocation(program, 'aColor');
   const aAux = gl.getAttribLocation(program, 'aAux');
+
+  const billProgram = linkProgram(gl, VERT_BILL, FRAG);
+  const bViewProj = gl.getUniformLocation(billProgram, 'uViewProj');
+  const bRight = gl.getUniformLocation(billProgram, 'uRight');
+  const bUp = gl.getUniformLocation(billProgram, 'uUp');
+  const bTime = gl.getUniformLocation(billProgram, 'uTime');
+  const bNight = gl.getUniformLocation(billProgram, 'uNight');
+  const bRain = gl.getUniformLocation(billProgram, 'uRain');
+  const bWindowsLit = gl.getUniformLocation(billProgram, 'uWindowsLit');
+  const bCenter = gl.getAttribLocation(billProgram, 'aCenter');
+  const bHalf = gl.getAttribLocation(billProgram, 'aHalf');
+  const bColor = gl.getAttribLocation(billProgram, 'aColor');
 
   const postProgram = linkProgram(gl, POST_VERT, POST_FRAG);
   const pPos = gl.getAttribLocation(postProgram, 'aPos');
@@ -255,10 +310,29 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     return { vao, vbo, count: 0 };
   };
 
-  const fill = (b: GpuBuffer, bytes: Uint8Array, usage: number): void => {
+  // One vao per instance buffer: centre (float x3), half extents (float x2), colour (unorm8 x4), 24 bytes each.
+  const makeInstanceBuffer = (): GpuBuffer => {
+    const vao = must(gl.createVertexArray(), 'vertex array');
+    const vbo = must(gl.createBuffer(), 'buffer');
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.enableVertexAttribArray(bCenter);
+    gl.vertexAttribPointer(bCenter, 3, gl.FLOAT, false, BILLBOARD_BYTES, 0);
+    gl.vertexAttribDivisor(bCenter, 1);
+    gl.enableVertexAttribArray(bHalf);
+    gl.vertexAttribPointer(bHalf, 2, gl.FLOAT, false, BILLBOARD_BYTES, 12);
+    gl.vertexAttribDivisor(bHalf, 1);
+    gl.enableVertexAttribArray(bColor);
+    gl.vertexAttribPointer(bColor, 4, gl.UNSIGNED_BYTE, true, BILLBOARD_BYTES, 20);
+    gl.vertexAttribDivisor(bColor, 1);
+    gl.bindVertexArray(null);
+    return { vao, vbo, count: 0 };
+  };
+
+  const fill = (b: GpuBuffer, bytes: Uint8Array, usage: number, stride: number): void => {
     gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo);
     gl.bufferData(gl.ARRAY_BUFFER, bytes, usage);
-    b.count = bytes.length / VERTEX_BYTES;
+    b.count = bytes.length / stride;
   };
 
   const drawBuffer = (b: GpuBuffer): void => {
@@ -267,16 +341,24 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, b.count);
   };
 
-  const regions = new Map<number, RegionBuffers>();
+  const drawInstances = (b: GpuBuffer): void => {
+    if (b.count === 0) return;
+    gl.bindVertexArray(b.vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, b.count);
+  };
+
+  const regions = new Map<number, { opaque: GpuBuffer; translucent: GpuBuffer }>();
   const chunks = makeBuffer();
   const particles = makeBuffer();
+  const billboards = makeInstanceBuffer();
   const BOTH = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
   const LIT_ONLY = [gl.COLOR_ATTACHMENT0];
 
-  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
+  // Effects targets exist only while fx is on, and are rebuilt at the next draw after a resize.
   let targets: Targets | null = null;
+  let targetsStale = true;
 
-  const clearScene = (fx: boolean): void => {
+  const clearScene = (fx: boolean, lighting: Lighting): void => {
     gl.depthMask(true);
     gl.clearBufferfv(gl.COLOR, 0, lighting.night ? NIGHT_SKY_RGBA : SKY_RGBA);
     if (fx) gl.clearBufferfv(gl.COLOR, 1, NO_FX);
@@ -284,7 +366,7 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
   };
 
   // Multisample resolve per attachment, then the post pass to the canvas.
-  const postProcess = (t: Targets, timeSec: number): void => {
+  const postProcess = (t: Targets, timeSec: number, lighting: Lighting): void => {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.msaa);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.resolve);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE]);
@@ -311,14 +393,20 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
     gl.bindVertexArray(null);
   };
 
+  // Frees the old targets and allocates the sized pair; called from draw only while fx is on.
+  function rebuild(): Targets {
+    if (targets) freeTargets(gl, targets);
+    targets = createTargets(gl, canvas.width, canvas.height);
+    targetsStale = false;
+    return targets;
+  }
+
   return {
-    kind: 'webgl2',
     resize(width, height) {
+      gl.viewport(0, 0, width, height);
+      targetsStale = true;
       canvas.width = width;
       canvas.height = height;
-      gl.viewport(0, 0, width, height);
-      if (targets) freeTargets(gl, targets);
-      targets = createTargets(gl, width, height);
     },
     uploadRegion(index, mesh: RegionMesh) {
       let r = regions.get(index);
@@ -326,27 +414,27 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
         r = { opaque: makeBuffer(), translucent: makeBuffer() };
         regions.set(index, r);
       }
-      fill(r.opaque, mesh.opaque, gl.STATIC_DRAW);
-      fill(r.translucent, mesh.translucent, gl.STATIC_DRAW);
+      fill(r.opaque, mesh.opaque, gl.STATIC_DRAW, VERTEX_BYTES);
+      fill(r.translucent, mesh.translucent, gl.STATIC_DRAW, VERTEX_BYTES);
     },
     uploadChunks(vertices) {
-      fill(chunks, vertices, gl.DYNAMIC_DRAW);
+      fill(chunks, vertices, gl.DYNAMIC_DRAW, VERTEX_BYTES);
     },
     uploadParticles(vertices) {
-      fill(particles, vertices, gl.DYNAMIC_DRAW);
+      fill(particles, vertices, gl.DYNAMIC_DRAW, VERTEX_BYTES);
     },
-    setLighting(next) {
-      lighting = next;
+    uploadBillboards(instances) {
+      fill(billboards, instances, gl.DYNAMIC_DRAW, BILLBOARD_BYTES);
     },
-    draw(viewProj, timeSec) {
-      const fxTargets = lighting.fx ? targets : null;
+    draw(viewProj, timeSec, lighting) {
+      const fxTargets = lighting.fx ? (targetsStale ? rebuild() : targets) : null;
       if (fxTargets) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fxTargets.msaa);
         gl.drawBuffers(BOTH);
       } else {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
-      clearScene(fxTargets !== null);
+      clearScene(fxTargets !== null, lighting);
       gl.useProgram(program);
       gl.uniformMatrix4fv(uViewProj, false, viewProj);
       gl.uniform1f(uTime, timeSec);
@@ -366,12 +454,90 @@ export function createWebGL2Renderer(canvas: HTMLCanvasElement): Renderer {
       if (fxTargets) gl.drawBuffers(LIT_ONLY);
       for (const r of regions.values()) drawBuffer(r.translucent);
       drawBuffer(particles);
+      const { right, up } = screenAxes(viewProj);
+      gl.useProgram(billProgram);
+      gl.uniformMatrix4fv(bViewProj, false, viewProj);
+      gl.uniform3fv(bRight, right);
+      gl.uniform3fv(bUp, up);
+      gl.uniform1f(bTime, timeSec);
+      gl.uniform1f(bNight, lighting.night ? 1 : 0);
+      gl.uniform1f(bRain, lighting.rain ? 1 : 0);
+      gl.uniform1f(bWindowsLit, lighting.windowsLit ? 1 : 0);
+      drawInstances(billboards);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
       if (fxTargets) {
         gl.drawBuffers(BOTH);
-        postProcess(fxTargets, timeSec);
+        postProcess(fxTargets, timeSec, lighting);
       }
+    },
+  };
+}
+
+// Renders through a WebGL2 context on canvas. The CPU-side region meshes are kept, so after a context loss recreate()
+// rebuilds every GPU object from them. The canvas is scaled by renderScale (the post pass upscales it).
+export function createWebGL2Renderer(canvas: HTMLCanvasElement, options: RendererOptions = {}): Renderer {
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  if (!gl) throw new Error('WebGL2 is not available in this browser');
+  const scale = clampScale(options.renderScale);
+  const regionMeshes = new Map<number, RegionMesh>();
+  let lighting: Lighting = { fx: true, night: false, rain: false, windowsLit: false };
+  let size: [number, number] = [canvas.width, canvas.height];
+  let inner: Gl | null = null;
+  const loss = new LossState();
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    inner = null;
+    loss.markLost('WebGL2 context lost');
+  });
+
+  const build = (): void => {
+    inner = buildGl(gl, canvas);
+    for (const [index, mesh] of regionMeshes) inner.uploadRegion(index, mesh);
+    inner.resize(size[0], size[1]);
+  };
+  build();
+
+  return {
+    kind: 'webgl2',
+    get lost() {
+      return loss.lost;
+    },
+    get lostReason() {
+      return loss.lostReason;
+    },
+    onLost(callback) {
+      loss.onLost(callback);
+    },
+    async recreate() {
+      // A lost context is not restored by WebGL2 itself: the canvas must be replaced.
+      if (gl.isContextLost()) return false;
+      build();
+      loss.recovered();
+      return true;
+    },
+    resize(width, height) {
+      size = [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+      inner?.resize(size[0], size[1]);
+    },
+    uploadRegion(index, mesh) {
+      regionMeshes.set(index, mesh);
+      inner?.uploadRegion(index, mesh);
+    },
+    uploadChunks(vertices) {
+      inner?.uploadChunks(vertices);
+    },
+    uploadParticles(vertices) {
+      inner?.uploadParticles(vertices);
+    },
+    uploadBillboards(instances) {
+      inner?.uploadBillboards(instances);
+    },
+    setLighting(next) {
+      lighting = next;
+    },
+    draw(viewProj, timeSec) {
+      inner?.draw(viewProj, timeSec, lighting);
     },
   };
 }

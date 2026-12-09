@@ -1,6 +1,7 @@
 import { Mat, PROPS } from '../sim/materials';
 import { hash as worldHash, step as simStep } from '../sim/sim';
-import type { World } from '../sim/world';
+import { explode } from '../sim/structural';
+import type { SimEventKind, World } from '../sim/world';
 import type { BuildingDef, Level } from './level';
 import { OrderBook } from './orders';
 import { CHEAPEST_ACTION, COSTS } from './economy';
@@ -8,8 +9,25 @@ import { Fleet, type MachineKind } from './machines';
 import { runHazards } from './hazards';
 import { findPathToAny } from './path';
 import { DX, DZ, Terrain } from './terrain';
+import { EVENT_CAP, type GameEvent, type GameEventKind } from './events';
 
 export type Phase = 'survey' | 'prepare' | 'eruption' | 'over';
+// Where an evacuating villager is: on its way, stuck with no route to the safe point, or safe.
+export type EvacState = 'en-route' | 'blocked' | 'safe';
+
+// What a finished run did, for scoring, medals and achievements. Pure reads of the game; nothing here is hashed.
+export interface RunOutcome {
+  saved: boolean;
+  villagers: number;
+  alive: number;
+  dead: number;
+  evacuated: number;
+  buildingValueStanding: number;
+  buildingValueTotal: number;
+  spent: number;
+  budget: number; // 0 = unlimited
+  trenchLava: boolean; // lava reached a completed trench column during the eruption
+}
 
 export interface Villager {
   id: number;
@@ -26,6 +44,12 @@ export interface Villager {
   carrying: number; // Mat id, 0 = nothing
   task: number; // order task ref (see orders.ts), -1 = none
   work: number; // ticks left on the current dig or place
+  // Evacuation retry (see Game.setEvacPath): the walkability revision of the last search, the tick of the next allowed
+  // search, the current backoff gap, and whether this villager's current blocked spell has been reported.
+  evacRev: number;
+  evacAt: number;
+  evacGap: number;
+  evacReported: boolean;
 }
 
 export interface Building {
@@ -36,6 +60,19 @@ export interface Building {
   wet: number; // consecutive ticks flooded (see INUNDATION_TICKS)
   destroyed: boolean;
 }
+
+// A completed berm or dam and the columns on its village side, with their tops when the eruption began (or when the
+// order completed, if later). A breach is the first tick one of them holds lava, mud or water above that top.
+interface Wall {
+  order: number;
+  cols: number[];
+  tops: number[];
+  breached: boolean;
+}
+
+// Eruption ticks a stranded evacuee waits before it searches again (doubling up to EVAC_RETRY_MAX).
+export const EVAC_RETRY_TICKS = 15;
+export const EVAC_RETRY_MAX = 240;
 
 // Orders hook: returning true skips the default movement for this villager this tick.
 export type VillagerBrain = (g: Game, v: Villager) => boolean;
@@ -133,6 +170,11 @@ function isFlood(m: number): boolean {
   return m === Mat.WATER || m === Mat.MUD || m === Mat.LAVA;
 }
 
+// Liquids that count as a breach of a wall (see Wall).
+function isBreachLiquid(m: number): boolean {
+  return m === Mat.LAVA || m === Mat.MUD || m === Mat.WATER;
+}
+
 // Materials that load a roof until it collapses.
 function isRoofLoad(m: number): boolean {
   return m === Mat.ASH || m === Mat.MUD || m === Mat.GRAVEL || m === Mat.SAND;
@@ -143,6 +185,9 @@ function fnv1a(s: string): string {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(16).padStart(8, '0');
 }
+
+// Sim transition kinds, indexed into the aggregation key (they are also GameEventKinds).
+const SIM_KINDS: SimEventKind[] = ['ignite', 'quench', 'chunk-land'];
 
 export class Game {
   readonly level: Level;
@@ -159,8 +204,16 @@ export class Game {
   readonly depot: number; // column the charge crews fetch dynamite from
   budget: number; // 0 = unlimited
   spent = 0;
+  trenchLava = false; // lava has reached a completed trench column (see RunOutcome)
+  blastTick = -1; // world tick of the latest blast (building damage cause)
   private readonly walkTicks: number;
   private readonly exposureLimit: number;
+  private events: GameEvent[] = [];
+  // Sim transitions of this step, aggregated per (kind, 8^3 block); flushed at the end of step.
+  private simAgg = new Map<number, GameEvent>();
+  private walls: Wall[] = [];
+  // Huts that have raised a building-damaged event (once per hut).
+  private readonly hurtHuts = new Set<Building>();
 
   constructor(level: Level, options: GameOptions = {}) {
     this.level = level;
@@ -193,6 +246,7 @@ export class Game {
       this.fleet.hire = (kind) => (allowed.includes(kind) ? hire(kind) : null);
     }
     this.brain = (g, v) => this.orders.brain(g, v);
+    this.world.onSim = (kind, i) => this.simEvent(kind, i);
     const first = spawnColumn(this.terrain, level.buildings[0]);
     this.depot = first.x + first.z * level.world.w;
     let id = 0;
@@ -214,6 +268,10 @@ export class Game {
           carrying: 0,
           task: -1,
           work: 0,
+          evacRev: -1,
+          evacAt: 0,
+          evacGap: 0,
+          evacReported: false,
         });
     });
   }
@@ -227,11 +285,76 @@ export class Game {
   }
 
   evacuate(): void {
+    let n = 0;
     for (const v of this.villagers) {
       if (!v.alive || v.evacuated) continue;
       v.evacuating = true;
-      v.path = this.pathToSafe(v);
-      v.pathPos = 0;
+      v.evacReported = false;
+      this.setEvacPath(v);
+      n++;
+    }
+    if (n > 0) this.emit('evacuate', this.level.safe.x, this.level.safe.z, { cause: this.phase, n });
+  }
+
+  // Where an evacuee stands. Null for villagers who are not evacuating (and for the dead).
+  evacState(v: Villager): EvacState | null {
+    if (v.evacuated) return 'safe';
+    if (!v.alive || !v.evacuating) return null;
+    return v.path ? 'en-route' : 'blocked';
+  }
+
+  // Events raised since the last drain, oldest first. Draining never changes the game.
+  drainEvents(): GameEvent[] {
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+
+  // Raises an event at the current world tick. Used by the game's own rules and by the fleet and hazards.
+  emit(kind: GameEventKind, x: number, z: number, extra: Omit<GameEvent, 'tick' | 'kind' | 'x' | 'z'> = {}): void {
+    this.events.push({ tick: this.world.tick, kind, x, z, ...extra });
+    if (this.events.length > EVENT_CAP) this.events.splice(0, this.events.length - EVENT_CAP);
+  }
+
+  // Explodes at a point and rescans the columns it can reach, so later actors in this step see the new ground.
+  explodeAt(x: number, y: number, z: number, radius: number, cause: string): void {
+    explode(this.world, x, y, z, radius);
+    this.terrain.rescan(x, z, Math.ceil(radius));
+    this.blastTick = this.world.tick;
+    this.emit('blast', x, z, { y, n: radius, cause });
+  }
+
+  // Outcome of the run so far: what scoring, medals and achievements read.
+  get outcome(): RunOutcome {
+    return {
+      saved: this.saved,
+      villagers: this.villagers.length,
+      alive: this.alive,
+      dead: this.dead,
+      evacuated: this.evacuated,
+      buildingValueStanding: this.buildingValueStanding,
+      buildingValueTotal: this.buildingValueTotal,
+      spent: this.spent,
+      budget: this.budget,
+      trenchLava: this.trenchLava,
+    };
+  }
+
+  // Pins the walkability revision a stranded evacuee searched at; the next search needs a changed revision and the gap.
+  private setEvacPath(v: Villager): void {
+    v.path = this.pathToSafe(v);
+    v.pathPos = 0;
+    v.evacRev = this.terrain.revision;
+    if (v.path) {
+      v.evacReported = false;
+      v.evacGap = 0;
+      return;
+    }
+    v.evacGap = v.evacGap === 0 ? EVAC_RETRY_TICKS : Math.min(EVAC_RETRY_MAX, 2 * v.evacGap);
+    v.evacAt = this.world.tick + v.evacGap;
+    if (!v.evacReported) {
+      v.evacReported = true;
+      this.emit('evac-blocked', v.x, v.z, { id: v.id });
     }
   }
 
@@ -244,18 +367,24 @@ export class Game {
 
   step(): void {
     if (this.phase === 'survey' || this.phase === 'over') return;
-    if (this.phase === 'eruption') this.emitVents();
+    if (this.phase === 'eruption') {
+      this.snapshotWalls();
+      this.emitVents();
+    }
     runHazards(this);
     simStep(this.world);
     this.terrain.refreshAwake();
     this.orders.update();
+    if (this.phase === 'eruption') this.trackTrench();
     for (const v of this.villagers) this.updateVillager(v);
     this.fleet.update();
     for (const b of this.buildings) this.updateBuilding(b);
+    if (this.phase === 'eruption') this.checkWalls();
     this.phaseTick++;
     if (this.phase === 'prepare' && this.phaseTick >= this.level.prepTicks) this.startEruption();
     else if (this.phase === 'eruption' && this.phaseTick >= this.level.eruptionTicks)
       this.setPhase('over');
+    this.flushSim();
   }
 
   get remaining(): number {
@@ -303,6 +432,7 @@ export class Game {
           v.carrying,
           v.task,
           v.work,
+          ...(v.evacuating ? [v.evacRev, v.evacAt, v.evacGap, +v.evacReported] : []),
         ].join(' '),
       );
     for (const b of this.buildings)
@@ -346,6 +476,8 @@ export class Game {
   private setPhase(phase: Phase): void {
     this.phase = phase;
     this.phaseTick = 0;
+    this.emit('phase', this.level.safe.x, this.level.safe.z, { cause: phase });
+    if (phase === 'over') this.emit('over', this.level.safe.x, this.level.safe.z);
   }
 
   // Each vent draws one rng value per tick. A firing vent walks up from its cell past LAVA and turns the first
@@ -354,6 +486,7 @@ export class Game {
     const w = this.world;
     for (const v of this.level.vents) {
       if (w.rng.float() >= v.rate) continue;
+      this.emit('vent-open', v.x, v.z, { y: v.y });
       for (let k = 0; k <= VENT_REACH && v.y + k < w.h; k++) {
         if (w.get(v.x, v.y + k, v.z) === Mat.LAVA) continue;
         w.set(v.x, v.y + k, v.z, Mat.LAVA);
@@ -362,9 +495,10 @@ export class Game {
     }
   }
 
-  private kill(v: Villager): void {
+  private kill(v: Villager, cause: string): void {
     v.alive = false;
     v.path = null;
+    this.emit('villager-dead', v.x, v.z, { cause, id: v.id });
   }
 
   private updateVillager(v: Villager): void {
@@ -374,7 +508,8 @@ export class Game {
     const col = v.x + v.z * w.w;
     const feetY = t.top[col];
     if (isHot(w.get(v.x, feetY, v.z)) || isHot(w.get(v.x, feetY + 1, v.z))) {
-      this.kill(v);
+      const lava = w.get(v.x, feetY, v.z) === Mat.LAVA || w.get(v.x, feetY + 1, v.z) === Mat.LAVA;
+      this.kill(v, lava ? 'lava' : 'fire');
       return;
     }
     let add = 0;
@@ -385,7 +520,14 @@ export class Game {
     if (PROPS[t.topMat[col]].phase === 'liquid') add += 1; // swimming
     v.exposure = add > 0 ? v.exposure + add : Math.max(0, v.exposure - 1);
     if (v.exposure >= this.exposureLimit) {
-      this.kill(v);
+      const cause = lavaTouching(w, v.x, feetY, v.z)
+        ? 'lava'
+        : head === Mat.GAS || head === Mat.FUMES || w.get(v.x, feetY, v.z) === Mat.FUMES
+          ? 'fumes'
+          : t.topMat[col] === Mat.MUD
+            ? 'mud'
+            : 'flood';
+      this.kill(v, cause);
       return;
     }
     if (this.brain && !v.evacuating && this.brain(this, v)) return;
@@ -401,8 +543,11 @@ export class Game {
       v.evacuated = true;
       v.evacuating = false;
       v.path = null;
+      this.emit('villager-safe', v.x, v.z, { id: v.id });
       return;
     }
+    // A stranded evacuee searches again once the walkability has changed and its backoff gap has passed.
+    if (v.evacuating && !v.path && this.terrain.revision !== v.evacRev && w.tick >= v.evacAt) this.setEvacPath(v);
     if (v.cooldown > 0) {
       v.cooldown--;
       return;
@@ -416,8 +561,7 @@ export class Game {
         this.enter(v, nx, nz);
         v.pathPos++;
       } else if (v.evacuating) {
-        v.path = this.pathToSafe(v);
-        v.pathPos = 0;
+        this.setEvacPath(v);
       } else {
         v.path = null;
       }
@@ -441,26 +585,135 @@ export class Game {
     v.cooldown = this.orders.road[x + z * this.world.w] ? Math.ceil(this.walkTicks / 2) : this.walkTicks;
   }
 
+  // Terrain, hazards and the sim have settled for this tick; the walls' village-side columns are read here.
+  private snapshotWalls(): void {
+    for (const o of this.orders.orders) {
+      if (o.status !== 'done' || (o.kind !== 'berm' && o.kind !== 'dam')) continue;
+      if (this.walls.some((wl) => wl.order === o.id)) continue;
+      const own = new Set(o.tasks.map((tk) => tk.col));
+      const cols: number[] = [];
+      for (const tk of o.tasks) {
+        for (const n of this.neighbours(tk.col)) {
+          if (own.has(n) || cols.includes(n) || this.distToVillage(n) >= this.distToVillage(tk.col)) continue;
+          cols.push(n);
+        }
+      }
+      this.walls.push({ order: o.id, cols, tops: cols.map((c) => this.terrain.top[c]), breached: false });
+    }
+  }
+
+  private checkWalls(): void {
+    const t = this.terrain;
+    for (const wl of this.walls) {
+      if (wl.breached) continue;
+      wl.cols.forEach((c, k) => {
+        if (wl.breached || t.top[c] <= wl.tops[k] || !isBreachLiquid(t.topMat[c])) return;
+        wl.breached = true;
+        this.emit('wall-breached', c % this.world.w, Math.floor(c / this.world.w), { id: wl.order });
+      });
+    }
+  }
+
+  // Lava on a completed trench column: the trench was in the lava's path.
+  private trackTrench(): void {
+    if (this.trenchLava) return;
+    const t = this.terrain;
+    for (const o of this.orders.orders)
+      if (o.status === 'done' && o.kind === 'trench' && o.tasks.some((tk) => t.topMat[tk.col] === Mat.LAVA)) {
+        this.trenchLava = true;
+        return;
+      }
+  }
+
+  private neighbours(col: number): number[] {
+    const W = this.world.w;
+    const x = col % W;
+    const z = Math.floor(col / W);
+    const out: number[] = [];
+    for (let k = 0; k < 4; k++) {
+      const nx = x + DX[k];
+      const nz = z + DZ[k];
+      if (nx >= 0 && nz >= 0 && nx < W && nz < this.world.d) out.push(nx + nz * W);
+    }
+    return out;
+  }
+
+  private villageCentre(): { x: number; z: number } {
+    const b = this.level.buildings;
+    let x = 0;
+    let z = 0;
+    for (const d of b) {
+      x += d.x + d.w / 2;
+      z += d.z + d.d / 2;
+    }
+    return { x: x / b.length, z: z / b.length };
+  }
+
+  private distToVillage(col: number): number {
+    const c = this.villageCentre();
+    return Math.hypot((col % this.world.w) + 0.5 - c.x, Math.floor(col / this.world.w) + 0.5 - c.z);
+  }
+
+  // Sim transitions arrive per cell; they are counted per (kind, block) and emitted once per tick at flush.
+  private simEvent(kind: SimEventKind, i: number): void {
+    const w = this.world;
+    const x = i % w.w;
+    const z = Math.floor(i / w.w) % w.d;
+    const y = Math.floor(i / (w.w * w.d));
+    const block = (x >> 3) + (z >> 3) * w.bw + (y >> 3) * w.bw * w.bd;
+    const key = block * SIM_KINDS.length + SIM_KINDS.indexOf(kind);
+    const e = this.simAgg.get(key);
+    if (e) e.n = (e.n ?? 0) + 1;
+    else this.simAgg.set(key, { tick: w.tick, kind, x, z, y, n: 1 });
+  }
+
+  private flushSim(): void {
+    for (const e of this.simAgg.values()) this.events.push(e);
+    this.simAgg.clear();
+    if (this.events.length > EVENT_CAP) this.events.splice(0, this.events.length - EVENT_CAP);
+  }
+
   // A hut falls when its ground is under water, mud or lava for INUNDATION_TICKS in a row, or when ash, mud, gravel or
   // sand stacks 3 high on half its roof.
   private updateBuilding(b: Building): void {
     if (b.destroyed) return;
     const w = this.world;
+    const cause = this.blastTick === w.tick ? 'blast' : 'fire';
     let standing = 0;
     for (const i of b.cells) if (w.cells[i] === Mat.WOOD && w.meta[i] === 0) standing++;
+    if (standing < b.cells.length) this.damage(b, cause);
     if (standing * 2 < b.cells.length) {
-      b.destroyed = true;
+      this.lose(b, cause);
       return;
     }
-    b.wet = this.flooded(b) ? b.wet + 1 : 0;
-    if (b.wet >= INUNDATION_TICKS || this.roofLoaded(b)) b.destroyed = true;
+    const liquid = this.floodOf(b);
+    b.wet = liquid ? b.wet + 1 : 0;
+    if (liquid && b.wet === 1) this.damage(b, liquid === Mat.MUD ? 'mud' : liquid === Mat.LAVA ? 'lava' : 'flood');
+    if (b.wet >= INUNDATION_TICKS) return this.lose(b, liquid === Mat.MUD ? 'mud' : liquid === Mat.LAVA ? 'lava' : 'flood');
+    if (this.roofLoaded(b)) {
+      this.damage(b, 'ash-load');
+      this.lose(b, 'ash-load');
+    }
   }
 
-  // Half the ground-level ring around the footprint, or half the footprint at ground+1, is flood.
-  private flooded(b: Building): boolean {
+  private damage(b: Building, cause: string): void {
+    if (this.hurtHuts.has(b)) return;
+    this.hurtHuts.add(b);
+    this.emit('building-damaged', b.def.x + b.def.w / 2, b.def.z + b.def.d / 2, { cause, n: b.def.value });
+  }
+
+  private lose(b: Building, cause: string): void {
+    b.destroyed = true;
+    this.emit('building-lost', b.def.x + b.def.w / 2, b.def.z + b.def.d / 2, { cause, n: b.def.value });
+  }
+
+  // Half the ground-level ring around the footprint, or half the footprint at ground+1, is flood. Returns the flood
+  // material (the most common one counted), or 0 when the hut is not flooded.
+  private floodOf(b: Building): number {
     const { def, floor } = b;
     const w = this.world;
     const t = this.terrain;
+    const count = new Map<number, number>();
     let ring = 0;
     let ringWet = 0;
     for (let z = def.z - 1; z <= def.z + def.d; z++)
@@ -469,16 +722,31 @@ export class Game {
         if (inside || x < 0 || z < 0 || x >= w.w || z >= w.d) continue;
         ring++;
         // The ground-level cell of a column is the one just below its top, which is the liquid itself when submerged.
-        if (isFlood(w.get(x, t.top[x + z * w.w] - 1, z))) ringWet++;
+        const m = w.get(x, t.top[x + z * w.w] - 1, z);
+        if (isFlood(m)) {
+          ringWet++;
+          count.set(m, (count.get(m) ?? 0) + 1);
+        }
       }
     let inside = 0;
     let insideWet = 0;
     for (let z = def.z; z < def.z + def.d; z++)
       for (let x = def.x; x < def.x + def.w; x++) {
         inside++;
-        if (isFlood(w.get(x, floor + 1, z))) insideWet++;
+        const m = w.get(x, floor + 1, z);
+        if (isFlood(m)) {
+          insideWet++;
+          count.set(m, (count.get(m) ?? 0) + 1);
+        }
       }
-    return (ring > 0 && ringWet * 2 >= ring) || insideWet * 2 >= inside;
+    if (!((ring > 0 && ringWet * 2 >= ring) || insideWet * 2 >= inside)) return 0;
+    let best = 0;
+    let bestN = -1;
+    for (const [m, n] of count) if (n > bestN) {
+      best = m;
+      bestN = n;
+    }
+    return best;
   }
 
   private roofLoaded(b: Building): boolean {

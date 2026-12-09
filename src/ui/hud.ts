@@ -9,9 +9,12 @@ import { ORDER_TOOLS, PARAM_LABEL, TOOLS, toolAllowed, type Readout, type Tools 
 import type { Caps } from './caps';
 import type { ForecastView } from './forecast-view';
 import type { Settlement } from './progress';
+import type { RunConfig } from './route';
+import { etaText, readinessOf, remainingTasks, stopReason, WorkRate } from './readiness';
 
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
+export type FocusTarget = 'island' | 'village' | 'threat';
 
 function isSpeed(n: number): n is Speed {
   return SPEEDS.some((s) => s === n);
@@ -30,6 +33,7 @@ export interface Session {
 }
 
 const TICKS_PER_SECOND = 30;
+const STALL_TICKS = 3 * TICKS_PER_SECOND; // an open order with no task finished for this long shows its reason
 const PHASE_NAME = { survey: 'SURVEY', prepare: 'PREPARATION', eruption: 'ERUPTION', over: 'OVER' } as const;
 const KIND_NAME: Record<Order['kind'], string> = {
   trench: 'Trench',
@@ -101,6 +105,7 @@ const MACHINE_NAME: Record<MachineKind, string> = {
 const LOW_BUDGET_SHARE = 0.2;
 const FLASH_MS = 1600;
 const NO_ROUTE = 'no drivable route: build a road';
+const WORK_WINDOW_TICKS = 10 * TICKS_PER_SECOND;
 
 function el<T extends HTMLElement>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
@@ -136,12 +141,6 @@ function keyParam(spec: OrderSpec | undefined): string {
   }
 }
 
-// The rejection reason, if the order book exposes one (`lastRejection`); otherwise null.
-function rejectionReason(orders: object): string | null {
-  if (!('lastRejection' in orders) || typeof orders.lastRejection !== 'string') return null;
-  return orders.lastRejection;
-}
-
 const railButtons = TOOLS.map(
   (t) =>
     `<button type="button" data-tool="${t.id}" title="${t.label}" aria-pressed="false">` +
@@ -162,14 +161,13 @@ function hireButtons(kinds: readonly MachineKind[]): string {
 const MARKUP = `
 <header class="top">
   <div class="brand">CALDERA</div>
-  <div class="stat"><span class="lbl">Seed</span><span class="val num" id="seed"></span></div>
-  <div class="stat"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
   <div class="stat"><span class="lbl">Phase</span><span class="val" id="phase"></span><span class="val num" id="clock"></span></div>
   <div class="stat"><span class="lbl">Alive</span><span class="val num" id="alive"></span></div>
   <div class="stat"><span class="lbl">Evacuated</span><span class="val num" id="evacuated"></span></div>
   <div class="stat"><span class="lbl">Dead</span><span class="val num" id="dead"></span></div>
   <div class="stat"><span class="lbl">Buildings</span><span class="val num" id="buildings"></span></div>
   <div class="stat" id="budget-stat"><span class="lbl">Budget</span><span class="val num" id="budget"></span></div>
+  <div class="stat"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
   <div class="stat" id="briefing"><span class="val" id="chips"></span></div>
 </header>
 <div class="left">
@@ -198,7 +196,7 @@ const MARKUP = `
   </section>
 </div>
 <aside class="orders" aria-label="Orders">
-  <h2 class="lbl">Orders</h2>
+  <h2 class="lbl"><button type="button" id="orders-toggle" aria-expanded="true" aria-controls="order-list">Orders</button></h2>
   <ol id="order-list"></ol>
   <p class="flash" id="flash" role="status"></p>
 </aside>
@@ -206,11 +204,16 @@ const MARKUP = `
   <p>Survey the island. Place orders, then begin preparation.</p>
   <ul class="survey-hints" id="survey-hints"></ul>
 </div>
+<section class="ready" id="ready" hidden aria-live="polite">
+  <p id="ready-text"></p>
+  <button type="button" id="ready-go">Start anyway</button>
+  <button type="button" id="ready-wait">Keep preparing</button>
+</section>
 <footer class="phase-bar">
   <div class="group" data-phase="survey">
     <button type="button" id="begin">Begin preparation</button>
     <button type="button" id="tog-elev" aria-pressed="false">Elevation</button>
-    <button type="button" id="tog-flow" aria-pressed="false">Flow</button>
+    <button type="button" id="tog-flow" aria-pressed="false">Downhill route</button>
     <button type="button" id="tog-forecast" aria-pressed="false" hidden>Forecast</button>
   </div>
   <div class="group" data-phase="prepare">
@@ -218,10 +221,15 @@ const MARKUP = `
     <button type="button" class="speed" data-speed="1" aria-pressed="false">1x</button>
     <button type="button" class="speed" data-speed="2" aria-pressed="false">2x</button>
     <button type="button" class="speed" data-speed="4" aria-pressed="false">4x</button>
-    <button type="button" id="trigger">Trigger eruption now</button>
+    <button type="button" id="trigger">Ready</button>
   </div>
   <div class="group" data-phase="eruption">
     <button type="button" id="pause-erupt">Pause</button>
+  </div>
+  <div class="group focus" aria-label="Camera focus">
+    <button type="button" data-focus="island">Island (F)</button>
+    <button type="button" data-focus="village">Village (V)</button>
+    <button type="button" data-focus="threat">Threat (T)</button>
   </div>
 </footer>
 <section class="end" id="end" hidden aria-live="polite">
@@ -239,6 +247,7 @@ const MARKUP = `
   <p class="end-line" id="end-note"></p>
   <div class="end-actions">
     <button type="button" id="retry"></button>
+    <button type="button" id="retry-plan">Retry with my plan</button>
     <button type="button" id="next"></button>
     <button type="button" id="menu">Menu</button>
   </div>
@@ -247,6 +256,7 @@ const MARKUP = `
 interface OrderRow {
   item: HTMLLIElement;
   count: HTMLSpanElement;
+  note: HTMLSpanElement;
   bar: HTMLProgressElement;
   prio: HTMLSpanElement;
 }
@@ -259,13 +269,22 @@ interface FleetRow {
   refuel: HTMLButtonElement;
 }
 
+// What the HUD asks of the app: navigation and camera moves. The app owns runs; the HUD only names what was pressed.
+export interface HudActions {
+  focus(target: FocusTarget): void;
+  retry(withPlan: boolean): void;
+  start(config: RunConfig): void;
+  menu(): void;
+}
+
 export interface HudDeps {
   game: Game;
   tools: Tools;
   session: Session;
   caps: Caps;
   forecast: ForecastView;
-  mode: string; // top-bar label of the run: DAILY, LEVEL n or PRACTICE
+  actions: HudActions;
+  mode: string; // top-bar label of the run: DAILY, LEVEL n, PRACTICE or TUTORIAL
   counter: string | null; // the campaign level's counter ('' for a plain wall); null on other routes
 }
 
@@ -281,16 +300,21 @@ export class Hud {
   private readonly session: Session;
   private readonly caps: Caps;
   private readonly forecast: ForecastView;
+  private readonly actions: HudActions;
   private readonly mode: string;
   private readonly counter: string | null;
   private readonly root: HTMLElement;
-  private nextHref: string | null = null;
   private readonly toolButtons = new Map<string, HTMLButtonElement>();
   private readonly rows = new Map<number, OrderRow>();
   private readonly fleetRows = new Map<number, FleetRow>();
   private readonly specs = new Map<number, OrderSpec>();
+  private readonly rate = new WorkRate(WORK_WINDOW_TICKS);
+  // Per open order: the done-task count last seen and the tick it last changed (for stall reasons).
+  private readonly progressSeen = new Map<number, { done: number; tick: number }>();
   private listKey = '';
   private flashTimer = 0;
+  private readyOpen = false;
+  private nextConfig: RunConfig | null = null;
 
   constructor(root: HTMLElement, deps: HudDeps) {
     this.root = root;
@@ -299,6 +323,7 @@ export class Hud {
     this.session = deps.session;
     this.caps = deps.caps;
     this.forecast = deps.forecast;
+    this.actions = deps.actions;
     this.mode = deps.mode;
     this.counter = deps.counter;
     root.innerHTML = MARKUP;
@@ -329,6 +354,13 @@ export class Hud {
       btn.title = `${t.label} (key ${key})`;
     }
     this.bind();
+    this.setDrawer(!window.matchMedia('(max-width: 719px)').matches);
+  }
+
+  // The orders list: open or folded to its header. Phones start folded so the island keeps the screen.
+  setDrawer(open: boolean): void {
+    el(this.root, '#orders-toggle').setAttribute('aria-expanded', String(open));
+    el(this.root, '.orders').classList.toggle('collapsed', !open);
   }
 
   flash(message: string): void {
@@ -344,9 +376,10 @@ export class Hud {
     this.specs.set(id, spec);
   }
 
-  // The rejection reason from the order book when it reports one, else the generic text.
-  rejected(): string {
-    return rejectionReason(this.game.orders) ?? 'Order rejected';
+  // Ready: starts the eruption at once when nothing is left; otherwise opens the summary with the two choices.
+  requestStart(): void {
+    if (readinessOf(this.game).ready) this.game.startEruption();
+    else this.readyOpen = true;
   }
 
   update(): void {
@@ -360,10 +393,11 @@ export class Hud {
     el(this.root, '#hint').hidden = phase !== 'survey' || this.liveOrders().length > 0;
     el(this.root, '#end').hidden = phase !== 'over';
     el(this.root, '.orders').hidden = phase === 'over';
+    this.updateReady();
   }
 
   private bind(): void {
-    const { root, game, tools, session } = this;
+    const { root, game, tools, session, actions } = this;
     for (const t of TOOLS) {
       this.toolButtons.get(t.id)?.addEventListener('click', () => tools.press(t.id));
     }
@@ -380,11 +414,21 @@ export class Hud {
         if (!isMachineKind(kind)) return;
         if (!game.fleet.hire(kind)) this.flash('No drivable route from the depot');
       });
+    el(root, '#orders-toggle').addEventListener('click', () => {
+      this.setDrawer(el(root, '#orders-toggle').getAttribute('aria-expanded') !== 'true');
+    });
     el(root, '#begin').addEventListener('click', () => {
       session.paused = false;
       game.startPrepare();
     });
-    el(root, '#trigger').addEventListener('click', () => game.startEruption());
+    el(root, '#trigger').addEventListener('click', () => this.requestStart());
+    el(root, '#ready-go').addEventListener('click', () => {
+      this.readyOpen = false;
+      this.game.startEruption();
+    });
+    el(root, '#ready-wait').addEventListener('click', () => {
+      this.readyOpen = false;
+    });
     for (const id of ['pause-prep', 'pause-erupt']) {
       el(root, `#${id}`).addEventListener('click', () => {
         session.paused = !session.paused;
@@ -397,6 +441,11 @@ export class Hud {
         session.speed = speed;
         session.paused = false;
       });
+    for (const b of root.querySelectorAll<HTMLButtonElement>('[data-focus]'))
+      b.addEventListener('click', () => {
+        const target = b.dataset.focus;
+        if (target === 'island' || target === 'village' || target === 'threat') actions.focus(target);
+      });
     el(root, '#tog-elev').addEventListener('click', () => {
       session.elevation = !session.elevation;
     });
@@ -404,11 +453,12 @@ export class Hud {
       session.flow = !session.flow;
     });
     el(root, '#tog-forecast').addEventListener('click', () => this.forecast.toggle());
-    el(root, '#retry').addEventListener('click', () => location.reload());
+    el(root, '#retry').addEventListener('click', () => actions.retry(false));
+    el(root, '#retry-plan').addEventListener('click', () => actions.retry(true));
     el(root, '#next').addEventListener('click', () => {
-      if (this.nextHref) location.assign(this.nextHref);
+      if (this.nextConfig) actions.start(this.nextConfig);
     });
-    el(root, '#menu').addEventListener('click', () => location.assign(location.pathname));
+    el(root, '#menu').addEventListener('click', () => actions.menu());
   }
 
   // Steps the parameter in stepper slot `slot` of the active tool.
@@ -425,7 +475,6 @@ export class Hud {
     const { game, root } = this;
     const { phase } = game;
     const total = phase === 'prepare' ? game.level.prepTicks : phase === 'eruption' ? game.level.eruptionTicks : 0;
-    el(root, '#seed').textContent = String(game.level.seed);
     el(root, '#mode').textContent = this.mode;
     el(root, '#phase').textContent = PHASE_NAME[phase];
     el(root, '#clock').textContent =
@@ -584,6 +633,12 @@ export class Hud {
         list.append(empty);
       }
     }
+    const tick = this.game.world.tick;
+    let doneTasks = 0;
+    for (const o of this.game.orders.orders) doneTasks += o.tasks.filter((t) => t.done).length;
+    this.rate.record(tick, doneTasks);
+    const perTick = this.rate.perTick();
+    const crew = this.game.alive;
     for (const o of shown) {
       const row = this.rows.get(o.id);
       if (!row) continue;
@@ -593,7 +648,21 @@ export class Hud {
       row.bar.value = total === 0 ? (o.status === 'done' ? 1 : 0) : done;
       row.count.textContent = this.countText(o, done, total);
       row.prio.textContent = String(o.priority);
+      row.note.textContent = this.noteText(o, done, perTick, crew, tick);
     }
+  }
+
+  // The line under an order: its stop reason when it is stalled, else its ETA while work is moving.
+  private noteText(o: Order, done: number, perTick: number, crew: number, tick: number): string {
+    if (o.status !== 'open' || o.kind === 'charge' || o.kind === 'pump') return '';
+    const seen = this.progressSeen.get(o.id);
+    if (!seen || seen.done !== done) this.progressSeen.set(o.id, { done, tick });
+    const reason = stopReason(o, crew);
+    if (reason) return reason;
+    const stalledFor = tick - (this.progressSeen.get(o.id)?.tick ?? tick);
+    if (stalledFor >= STALL_TICKS && this.game.phase === 'prepare') return 'stopped: no progress for 3 s';
+    const remaining = remainingTasks(o);
+    return remaining > 0 ? etaText(remaining, perTick) : '';
   }
 
   private countText(o: Order, done: number, total: number): string {
@@ -646,14 +715,16 @@ export class Hud {
     }
     const bar = document.createElement('progress');
     bar.className = 'bar';
-    item.append(head, bar);
-    this.rows.set(o.id, { item, count, bar, prio });
+    const note = document.createElement('span');
+    note.className = 'note order-note';
+    item.append(head, bar, note);
+    this.rows.set(o.id, { item, count, note, bar, prio });
     return item;
   }
 
   private updatePhaseBar(): void {
     const { game, session, root } = this;
-    for (const g of root.querySelectorAll<HTMLElement>('.phase-bar .group'))
+    for (const g of root.querySelectorAll<HTMLElement>('.phase-bar .group[data-phase]'))
       g.hidden = g.dataset.phase !== game.phase;
     const pause = session.paused ? 'Resume' : 'Pause';
     el(root, '#pause-prep').textContent = pause;
@@ -668,8 +739,17 @@ export class Hud {
     forecastBtn.setAttribute('aria-pressed', String(this.forecast.pressed));
   }
 
-  // Written once when the run settles. Practice runs bank nothing, so they show no earned line.
-  showEnd(result: Settlement): void {
+  // The Ready summary: shown only while the player is asked to confirm, and only during preparation.
+  private updateReady(): void {
+    const open = this.readyOpen && this.game.phase === 'prepare';
+    const box = el(this.root, '#ready');
+    box.hidden = !open;
+    if (open) el(this.root, '#ready-text').textContent = readinessOf(this.game).summary;
+  }
+
+  // Written once when the run settles. Practice runs bank nothing, so they show no earned line. next is the run that
+  // follows (null hides the button); planCount is how many orders the retry-with-plan action would restore.
+  showEnd(result: Settlement, next: { label: string; config: RunConfig } | null, planCount: number): void {
     const { game, root } = this;
     const end = el(root, '#end');
     end.hidden = false; // the camera refits to the free area, which must already count this panel
@@ -697,22 +777,13 @@ export class Hud {
           ? 'Progress cannot be saved in this browser.'
           : '';
     el(root, '#end-note').textContent = note;
-    const retry = el(root, '#retry');
-    const next = el(root, '#next');
-    if (tutorial) {
-      retry.textContent = 'Retry';
-      this.nextHref = null;
-    } else if (practice) {
-      retry.textContent = 'Retry seed';
-      next.textContent = 'Next seed';
-      const params = new URLSearchParams(location.search);
-      params.set('seed', String(game.level.seed + 1));
-      this.nextHref = `?${params.toString()}`;
-    } else {
-      retry.textContent = 'Retry';
-      next.textContent = 'Next level';
-      this.nextHref = result.nextIndex === null ? null : `?level=${result.nextIndex}`;
-    }
-    next.hidden = this.nextHref === null;
+    el(root, '#retry').textContent = practice ? 'Retry seed' : 'Retry';
+    const planBtn = el<HTMLButtonElement>(root, '#retry-plan');
+    planBtn.disabled = planCount === 0;
+    planBtn.title = planCount === 0 ? 'No Survey or Prepare orders to restore' : `Restores ${planCount} orders`;
+    const nextBtn = el<HTMLButtonElement>(root, '#next');
+    this.nextConfig = next?.config ?? null;
+    nextBtn.hidden = next === null;
+    nextBtn.textContent = next?.label ?? '';
   }
 }
