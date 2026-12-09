@@ -913,10 +913,10 @@ async function main(): Promise<void> {
     // Smoke, rain and ash go out as camera-facing billboards (one instance per point). Overlays and the translucent
     // cubes stay cube meshes.
     const falling: Uint8Array[] = [];
-    if (r.rain && weatherOn) falling.push(r.rain.vertices());
-    if (r.ash && g.phase === 'eruption') falling.push(r.ash.vertices());
+    if (r.rain && weatherOn) falling.push(r.rain.instances());
+    if (r.ash && g.phase === 'eruption') falling.push(r.ash.instances());
     renderer.uploadParticles(concatBytes([overlays, cubeBytes(translucent)]));
-    renderer.uploadBillboards(pointInstances(concatBytes([r.smoke.vertices(), ...falling])));
+    renderer.uploadBillboards(concatBytes([pointInstances(r.smoke.vertices()), ...falling]));
 
     // The quake's shake offsets the target for this draw only, so panning and the labels keep the true view.
     const rest = camera.target;
@@ -1236,7 +1236,7 @@ function villageOf(game: Game): Point {
 // Rain falls around the village in preparation and eruption (drawn, not simulated).
 function rainOf(village: Point): Fall {
   return new Fall({
-    count: 320,
+    count: 700,
     x0: village.x - RAIN_RADIUS,
     z0: village.z - RAIN_RADIUS,
     x1: village.x + RAIN_RADIUS,
@@ -1244,8 +1244,8 @@ function rainOf(village: Point): Fall {
     top: 24,
     speed: 26,
     drift: 0.6,
-    half: [0.02, 0.4, 0.02],
-    rgba: [170, 190, 210, 190],
+    half: [0.07, 0.5, 0.07],
+    rgba: [185, 205, 225, 210],
     seed: 0x7a1e,
   });
 }

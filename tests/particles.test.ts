@@ -140,15 +140,17 @@ describe('billboard instances', () => {
 
 describe('Fall', () => {
   const spec = { count: 40, x0: 0, z0: 0, x1: 9, z1: 9, top: 20, speed: 10, drift: 0.5, half: [0.1, 0.4, 0.1] as const, rgba: [1, 2, 3, 4], seed: 7 };
-  const BYTES = spec.count * VERTEX_BYTES; // one billboard point per particle, no cube faces
+  const BYTES = spec.count * BILLBOARD_BYTES; // one billboard per particle
 
-  it('draws one billboard point per particle and moves with frame time, not with sim ticks', () => {
+  it('draws one streak billboard per particle, taller than wide, and moves with frame time', () => {
     const f = new Fall(spec);
-    const before = f.vertices();
+    const before = f.instances().slice();
     expect(before.length).toBe(BYTES);
-    for (let v = 0; v < spec.count; v++) expect(before[v * VERTEX_BYTES + 3]).toBe(SMOKE_POINT);
+    const fl = new Float32Array(before.buffer, 0, 5);
+    expect(fl[3]).toBeCloseTo(0.1);
+    expect(fl[4]).toBeCloseTo(0.4);
     f.update(0.5);
-    expect(f.vertices()).not.toEqual(before);
+    expect(f.instances()).not.toEqual(before);
   });
 
   it('is deterministic for a seed and keeps its count when particles reach the ground', () => {
@@ -156,9 +158,9 @@ describe('Fall', () => {
     const b = new Fall(spec);
     a.update(0.3);
     b.update(0.3);
-    expect(a.vertices()).toEqual(b.vertices());
+    expect(a.instances().slice()).toEqual(b.instances().slice());
     a.update(100);
-    expect(a.vertices().length).toBe(BYTES);
+    expect(a.instances().length).toBe(BYTES);
   });
 });
 

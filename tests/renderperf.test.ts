@@ -103,7 +103,7 @@ describe('render performance (Node, real level 1)', () => {
     for (let t = 0; t < 400 && smoke.count < smoke.maxPuffs; t++) smoke.update(lava);
     const rain = new Fall({ count: 320, x0: 0, z0: 0, x1: 63, z1: 63, top: 24, speed: 26, drift: 0.6, half: [0.02, 0.4, 0.02], rgba: [170, 190, 210, 190], seed: 1 });
     const ash = new Fall({ count: 260, x0: 0, z0: 0, x1: 63, z1: 63, top: 18, speed: 1.6, drift: 0.8, half: [0.05, 0.05, 0.05], rgba: [120, 120, 120, 200], seed: 2 });
-    const payload = smoke.vertices().length + rain.vertices().length + ash.vertices().length;
+    const payload = smoke.vertices().length + rain.instances().length + ash.instances().length;
     console.log(`[renderperf] particle payload at caps (${smoke.count} smoke, 320 rain, 260 ash): ${(payload / 1000).toFixed(1)} KB per frame`);
     expect.soft(payload).toBeLessThanOrEqual(PARTICLE_BYTES);
   }, 120_000);

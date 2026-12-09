@@ -236,6 +236,7 @@ export class Fall {
   private readonly spec: FallSpec;
   private readonly rng: Rng;
   private readonly pos: Float64Array; // x, y, z per particle
+  private readonly sink = new Instances();
 
   constructor(spec: FallSpec) {
     this.spec = spec;
@@ -266,13 +267,11 @@ export class Fall {
   }
 
 
-  // One point per particle, drawn as a billboard of its half width (no cube faces).
-  vertices(): Uint8Array {
-    const { half, rgba } = this.spec;
-    const out = new Uint8Array(this.spec.count * VERTEX_BYTES);
-    for (let i = 0; i < this.spec.count; i++) {
-      writePoint(out, i * VERTEX_BYTES, this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], SMOKE_POINT, rgba, half[0]);
-    }
-    return out;
+  // One camera-facing billboard per particle, half[0] wide and half[1] tall, so rain reads as streaks.
+  instances(): Uint8Array {
+    const { half, rgba, count } = this.spec;
+    this.sink.begin(count);
+    for (let i = 0; i < count; i++) this.sink.push(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], half[0], half[1], rgba);
+    return this.sink.view();
   }
 }
