@@ -4,8 +4,9 @@ import type { Game, Phase } from '../game/game';
 import { estimateCost } from '../game/economy';
 import { lineCols, type OrderSpec } from '../game/orders';
 import type { OrderColourKind } from '../render/overlay';
+import type { Caps } from './caps';
 
-type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'pump' | 'charge' | 'evacuate';
+type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'clear' | 'pump' | 'charge' | 'evacuate';
 // bore is a charge's drill depth (0 = surface charge); radius is the blast radius, capped by bore.
 type ParamName = 'depth' | 'height' | 'radius' | 'priority' | 'bore';
 export interface Column {
@@ -25,6 +26,7 @@ export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean }[]
   { id: 'berm', label: 'Berm', emergency: false },
   { id: 'dam', label: 'Dam', emergency: false },
   { id: 'road', label: 'Road', emergency: false },
+  { id: 'clear', label: 'Firebreak', emergency: false },
   { id: 'pump', label: 'Pump', emergency: false },
   { id: 'charge', label: 'Charge', emergency: true },
   { id: 'evacuate', label: 'Evacuate', emergency: true },
@@ -47,13 +49,18 @@ export const PARAM_LABEL: Record<ParamName, string> = {
 };
 
 // Steppers each tool shows, in order; priority applies to every order tool and is shown separately.
-export const TOOL_PARAMS: Partial<Record<ToolId, readonly ParamName[]>> = {
+const TOOL_PARAMS: Partial<Record<ToolId, readonly ParamName[]>> = {
   trench: ['depth'],
   berm: ['height'],
   charge: ['bore', 'radius'],
 };
-export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'pump', 'charge'];
+export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'clear', 'pump', 'charge'];
 const CONFIRM_MS = 3000;
+
+// Tools the loadout cannot use are hidden, not disabled: a pump tool needs a hired pump.
+function toolOwned(tool: ToolId, caps: Caps): boolean {
+  return tool !== 'pump' || caps.machines.includes('pump');
+}
 
 export function toolAllowed(tool: ToolId, phase: Phase): boolean {
   if (tool === 'pan') return true;
@@ -72,6 +79,8 @@ function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column, b: Col
       return { kind: 'dam', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'road':
       return { kind: 'road', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
+    case 'clear':
+      return { kind: 'clear', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'pump':
       return { kind: 'pump', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'charge':
@@ -85,6 +94,7 @@ function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column, b: Col
 
 interface ToolHost {
   game: Game;
+  caps: Caps;
   // Column under a client-pixel position, or null when the ray misses the world.
   pick(clientX: number, clientY: number): Column | null;
   submit(spec: OrderSpec): void;
@@ -103,12 +113,14 @@ export class Tools {
 
   constructor(host: ToolHost) {
     this.host = host;
+    // The defaults may sit above the loadout's caps (surface radius 2 by default): clamp them into range.
+    this.adjust('radius', 0);
   }
 
   // Evacuate is pressed, not selected: the first press arms it, a second within 3 s carries it out.
   press(tool: ToolId): void {
     const phase = this.host.game.phase;
-    if (!toolAllowed(tool, phase)) return;
+    if (!toolAllowed(tool, phase) || !this.visible(tool)) return;
     if (tool === 'evacuate') {
       if (this.evacuateArmed()) {
         this.armedAt = null;
@@ -125,9 +137,23 @@ export class Tools {
     return this.armedAt !== null && this.host.now() - this.armedAt < CONFIRM_MS;
   }
 
-  // Limits of a stepper. A surface charge (bore 0) is capped at radius 2; a drilled one reaches radius 5.
+  // Whether the loadout lets the player use this tool at all.
+  visible(tool: ToolId): boolean {
+    return toolOwned(tool, this.host.caps);
+  }
+
+  // The steppers a tool shows. Drill depth appears only with drilled charges in the loadout.
+  paramsFor(tool: ToolId): readonly ParamName[] {
+    const names = TOOL_PARAMS[tool] ?? [];
+    return this.host.caps.drilledCharges ? names : names.filter((n) => n !== 'bore');
+  }
+
+  // Limits of a stepper. A surface charge (bore 0) is capped by the loadout's surface radius; a drilled one reaches
+  // radius 5. Depth is 0 unless drilled charges are owned.
   range(name: ParamName): readonly [number, number] {
-    if (name === 'radius') return [1, this.params.bore === 0 ? 2 : 5];
+    const { caps } = this.host;
+    if (name === 'radius') return [1, this.params.bore === 0 ? caps.surfaceChargeRadius : 5];
+    if (name === 'bore') return [0, caps.drilledCharges ? 6 : 0];
     return PARAM_RANGE[name];
   }
 
@@ -206,15 +232,16 @@ export class Tools {
     this.submit(a, at);
   }
 
-  // Escape cancels a drag; digits 1-8 press the tools in rail order.
+  // Escape cancels a drag; digits press the visible tools in rail order (the rail numbers them the same way).
   key(e: KeyboardEvent): boolean {
     if (e.key === 'Escape' && this.drag) {
       this.drag = null;
       return true;
     }
     const n = Number(e.key);
-    if (Number.isInteger(n) && n >= 1 && n <= TOOLS.length) {
-      this.press(TOOLS[n - 1].id);
+    const shown = TOOLS.filter((t) => this.visible(t.id));
+    if (Number.isInteger(n) && n >= 1 && n <= shown.length) {
+      this.press(shown[n - 1].id);
       return true;
     }
     return false;

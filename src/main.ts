@@ -1,7 +1,11 @@
 import { Mat } from './sim/materials';
 import { generateLevel } from './game/procgen';
-import { Game, type Phase } from './game/game';
+import { Game, type GameOptions, type Phase } from './game/game';
 import { scoreOf } from './game/economy';
+import { LEVEL_COUNT, validatedLevel } from './game/levels';
+import { dailyIndex } from './game/meta';
+import { applyPlan, solve, type Plan } from './game/solver';
+import type { Level } from './game/level';
 import { Camera, project, type Vec3 } from './render/camera';
 import { meshChunks, WorldMesher } from './render/mesh';
 import {
@@ -24,12 +28,19 @@ import { Smoke } from './render/particles';
 import { createRenderer } from './render/renderer';
 import { Hud, SPEEDS, type Session, type Speed } from './ui/hud';
 import { Tools, type Column } from './ui/tools';
+import { Menu } from './ui/menu';
+import { ForecastView } from './ui/forecast-view';
+import { capsOf, gameOptionsOf, OPEN_CAPS, type Caps } from './ui/caps';
+import { browserStorage, ProfileStore, settle } from './ui/progress';
+import { localIsoDate, parseRoute, type GameRoute, type Route } from './ui/route';
 
 const TICK_MS = 1000 / 30;
 const MAX_STEPS_PER_FRAME = 8;
 // The island fills this share of the free area (the viewport minus HUD panels): a 6 % margin each side.
 const FIT_SPAN = 0.88;
 const NO_BYTES: Uint8Array = new Uint8Array(0);
+// Title-screen turn: one full revolution in about 100 s.
+const ATTRACT_RAD_PER_MS = (2 * Math.PI) / 100_000;
 
 interface Point {
   readonly x: number;
@@ -37,6 +48,12 @@ interface Point {
 }
 
 interface CalderaDebug {
+  readonly screen: 'menu' | 'campaign' | 'workshop' | 'game';
+  readonly bank: number;
+  readonly unlocked: readonly string[];
+  readonly level: number | null; // campaign or daily level index
+  readonly isDaily: boolean;
+  readonly forecastCount: number; // columns the Forecast overlay marks; 0 while off
   readonly tick: number;
   readonly frames: number;
   readonly hash: string;
@@ -73,20 +90,46 @@ function toSpeed(n: number): Speed {
   return SPEEDS.find((s) => s === n) ?? 1;
 }
 
+function levelFor(route: Route): Level {
+  switch (route.kind) {
+    case 'menu':
+      // The title screen's attract view: the first validated level, in survey.
+      return validatedLevel(0);
+    case 'campaign':
+    case 'daily':
+      return validatedLevel(route.index);
+    case 'practice':
+      return generateLevel(route.seed);
+  }
+}
+
 async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const rendererParam = params.get('renderer');
   const prefer = rendererParam === 'webgl2' || rendererParam === 'webgpu' ? rendererParam : undefined;
-  const seedParam = Number(params.get('seed') ?? '1');
-  const seed = Number.isFinite(seedParam) ? seedParam : 1;
   const fx = params.get('fx') !== '0';
   // ?stopAt=N freezes the sim at tick N while still rendering, so screenshots compare the same world.
   const stopAtParam = Number(params.get('stopAt') ?? 'Infinity');
   const stopAt = Number.isNaN(stopAtParam) ? Infinity : stopAtParam;
 
-  const level = generateLevel(seed);
-  const game = new Game(level);
-  if (params.get('phase') === 'eruption') {
+  const store = new ProfileStore(browserStorage());
+  // The one place the clock is read: today's local date, for the Daily button.
+  const today = localIsoDate(new Date());
+  const route = parseRoute(location.search, (date) => dailyIndex(date, LEVEL_COUNT));
+  const run: GameRoute | null = route.kind === 'menu' ? null : route;
+  // Campaign and daily runs are played with the profile's loadout; the raw seed path and the title view get everything.
+  const campaignLike = run !== null && (run.kind === 'campaign' || run.kind === 'daily');
+  const caps: Caps = campaignLike ? capsOf(store.current) : OPEN_CAPS;
+  const options: GameOptions | undefined = campaignLike ? gameOptionsOf(caps) : undefined;
+  const level = levelFor(route);
+  // The solver's plan is computed from the untouched level, before the live game takes that world.
+  const plan: Plan | null = run?.kind === 'campaign' && run.autoplan ? autoplanFor(level) : null;
+  const game = new Game(level, options);
+  if (plan) {
+    applyPlan(game, plan);
+    game.startPrepare();
+  }
+  if (run?.kind === 'practice' && params.get('phase') === 'eruption') {
     game.startPrepare();
     game.startEruption();
   }
@@ -98,6 +141,9 @@ async function main(): Promise<void> {
   };
   const { world, terrain } = game;
   const W = world.w;
+  const forecast = new ForecastView(game);
+  const playing = run !== null;
+  let settled = false;
 
   const canvasEl = document.getElementById('game');
   if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error('caldera: missing #game canvas element in index.html');
@@ -121,6 +167,7 @@ async function main(): Promise<void> {
 
   const tools = new Tools({
     game,
+    caps,
     pick,
     submit: (spec) => {
       const order = game.orders.add(spec);
@@ -132,7 +179,13 @@ async function main(): Promise<void> {
   });
   const uiRoot = document.getElementById('ui');
   if (!(uiRoot instanceof HTMLElement)) throw new Error('caldera: missing #ui element in index.html');
-  const hud = new Hud(uiRoot, game, tools, session);
+  uiRoot.hidden = !playing;
+  const mode = run?.kind === 'daily' ? 'DAILY' : run?.kind === 'campaign' ? `LEVEL ${run.index + 1}` : 'PRACTICE';
+  const hud = new Hud(uiRoot, { game, tools, session, caps, forecast, mode });
+  const screenRoot = document.getElementById('screen');
+  if (!(screenRoot instanceof HTMLElement)) throw new Error('caldera: missing #screen element in index.html');
+  screenRoot.hidden = playing;
+  const menu = playing ? null : new Menu(screenRoot, store, today);
 
   const village = {
     x: Math.round(game.buildings.reduce((s, b) => s + b.def.x + b.def.w / 2, 0) / game.buildings.length),
@@ -165,6 +218,20 @@ async function main(): Promise<void> {
   };
 
   window.__caldera = {
+    get screen() {
+      return menu ? menu.screen : 'game';
+    },
+    get bank() {
+      return store.current.bank;
+    },
+    get unlocked() {
+      return [...store.current.unlocked];
+    },
+    level: run && run.kind !== 'practice' ? run.index : null,
+    isDaily: run?.kind === 'daily',
+    get forecastCount() {
+      return forecast.count;
+    },
     get tick() {
       return world.tick;
     },
@@ -235,16 +302,17 @@ async function main(): Promise<void> {
   if (look.length === 3 && look.every(Number.isFinite)) camera.target = [look[0], look[1], look[2]];
   lastViewProj = camera.viewProj(aspect());
 
-  // Survey overlays depend only on the terrain, which does not change in survey: built once per toggle.
+  // Survey overlays depend only on the terrain and the forecast, which do not change in survey: built once per change.
   let overlayKey = '';
   let overlayBytes: Uint8Array = NO_BYTES;
   const surveyBytes = (): Uint8Array => {
-    const key = `${session.elevation}${session.flow}`;
+    const key = `${session.elevation}${session.flow}${forecast.revision}`;
     if (key !== overlayKey) {
       overlayKey = key;
       const cubes: Cube[] = [];
       if (session.elevation) cubes.push(...elevationCubes(terrain));
       if (session.flow) cubes.push(...flowCubes(level, terrain));
+      cubes.push(...forecast.cubes());
       overlayBytes = cubeBytes(cubes);
     }
     return overlayBytes;
@@ -253,17 +321,19 @@ async function main(): Promise<void> {
   let panFrom: { x: number; y: number } | null = null;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
+    if (!playing) return;
     if (tools.pointerDown(e)) return;
     panFrom = { x: e.clientX, y: e.clientY };
   });
   canvas.addEventListener('pointermove', (e) => {
+    if (!playing) return;
     tools.pointerMove(e);
     if (!panFrom) return;
     camera.pan((e.clientX - panFrom.x) / window.innerWidth, (e.clientY - panFrom.y) / window.innerHeight);
     panFrom = { x: e.clientX, y: e.clientY };
   });
   const endPointer = (e: PointerEvent): void => {
-    tools.pointerUp(e);
+    if (playing) tools.pointerUp(e);
     panFrom = null;
   };
   canvas.addEventListener('pointerup', endPointer);
@@ -272,11 +342,12 @@ async function main(): Promise<void> {
     'wheel',
     (e) => {
       e.preventDefault();
-      camera.zoomBy(Math.exp(e.deltaY * 0.001));
+      if (playing) camera.zoomBy(Math.exp(e.deltaY * 0.001));
     },
     { passive: false },
   );
   window.addEventListener('keydown', (e) => {
+    if (!playing) return;
     if (e.code === 'KeyQ') camera.rotate(-1);
     else if (e.code === 'KeyE') camera.rotate(1);
     else if (e.code === 'KeyF') fitCamera();
@@ -291,16 +362,23 @@ async function main(): Promise<void> {
   const frame = (now: number): void => {
     const dt = now - last;
     last = now;
+    if (!playing) camera.spin += dt * ATTRACT_RAD_PER_MS;
     if (game.phase === 'survey') acc = 0;
     else if (game.phase !== 'over' && !session.paused) {
       // Eruption is always 1x; the speed multiplier applies to preparation only.
       acc += dt * (game.phase === 'prepare' ? session.speed : 1);
       for (let n = 0; n < MAX_STEPS_PER_FRAME && acc >= TICK_MS && world.tick < stopAt; n++) {
+        // Autoplan places the solver's orders exactly as runPlan does: before the step of the tick they are due on.
+        if (plan) applyPlan(game, plan);
         game.step();
         smoke.update(world);
         acc -= TICK_MS;
       }
       acc = Math.min(acc, 2 * TICK_MS); // drop backlog beyond two ticks instead of spiralling
+    }
+    if (run && !settled && game.phase === 'over') {
+      settled = true;
+      hud.showEnd(settle(run, game, level, store));
     }
 
     for (const r of mesher.update()) renderer.uploadRegion(r, mesher.meshes[r]);
@@ -331,6 +409,13 @@ async function main(): Promise<void> {
   requestAnimationFrame(frame);
 }
 
+// The solver's wall plan for a campaign level, applied by ?autoplan=1 (a test and demo hook, not a player feature).
+function autoplanFor(level: Level): Plan {
+  const solution = solve(level);
+  if (!solution) throw new Error(`autoplan: the solver found no saving plan for seed ${level.seed}`);
+  return solution.plan;
+}
+
 // The part of the viewport no HUD panel covers, in CSS pixels. Elements without a layout box (hidden ones) do not
 // shrink it.
 function freeArea(): { left: number; top: number; right: number; bottom: number } {
@@ -349,6 +434,8 @@ function freeArea(): { left: number; top: number; right: number; bottom: number 
   if (phase) area.bottom = phase.top;
   const hint = box('#ui .hint');
   if (hint) area.bottom = Math.min(area.bottom, hint.top);
+  const title = box('#screen .title-panel');
+  if (title) area.left = title.right;
   return area;
 }
 

@@ -455,3 +455,223 @@ progress.bar::-moz-progress-bar {
   gap: 8px;
   margin-top: 14px;
 }
+
+/* Title, campaign and workshop screens: drawn over the rotating attract view. */
+#screen {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+#screen .panel-screen,
+#screen .menu-foot {
+  pointer-events: auto;
+}
+
+.panel-screen {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.title-panel {
+  left: 40px;
+  top: 50%;
+  width: 340px;
+  transform: translateY(-50%);
+}
+
+.campaign-panel,
+.workshop-panel {
+  left: 50%;
+  top: 50%;
+  width: 640px;
+  max-width: calc(100% - 40px);
+  max-height: calc(100% - 80px);
+  overflow-y: auto;
+  transform: translate(-50%, -50%);
+}
+
+.title {
+  margin: 0 0 10px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.premise {
+  margin: 0 0 18px;
+  line-height: 1.5;
+}
+
+.menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.menu-actions button {
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 13px;
+}
+
+.bank-line {
+  margin: 16px 0 0;
+}
+
+.save-note {
+  margin: 10px 0 0;
+  color: var(--amber);
+  font-size: 11px;
+}
+
+.menu-foot {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  margin: 0;
+  transform: translateX(-50%);
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.screen-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.screen-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.screen-head .bank-line {
+  margin: 0;
+}
+
+.levels {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.levels th,
+.levels td {
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 400;
+}
+
+.levels th {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.levels th.num,
+.levels td.num {
+  text-align: right;
+}
+
+.levels button {
+  min-width: 80px;
+  text-align: left;
+}
+
+.levels .locked {
+  color: var(--dim);
+}
+
+.levels .cleared {
+  color: var(--cyan);
+}
+
+.ws-group {
+  margin-top: 14px;
+}
+
+.ws-group h3 {
+  margin: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+}
+
+.ws-row {
+  display: grid;
+  grid-template-columns: 1fr 48px 124px 64px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-row .blurb {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.ws-row .ws-cost {
+  text-align: right;
+}
+
+.ws-row[data-state="owned"] .kind {
+  color: var(--cyan);
+}
+
+.ws-row[data-state="funds"] .ws-state,
+.ws-row[data-state="needs"] .ws-state {
+  color: var(--dim);
+}
+
+.ws-row .ws-state {
+  padding-left: 6px;
+  font-size: 11px;
+}
+
+.ws-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.ws-warn {
+  width: 100%;
+  margin: 0;
+  color: var(--amber);
+  font-size: 11px;
+}
+
+.ws-confirm {
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* End screen: the settlement lines */
+.end-line {
+  margin: 10px 0 0;
+}
+
+.end-line:empty {
+  display: none;
+}
+
+.plant .note {
+  margin: 0 0 8px;
+  color: var(--dim);
+  font-size: 11px;
+}

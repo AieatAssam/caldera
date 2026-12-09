@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 
 const SHOT = 'e2e/screenshots/m2-webgl2.png';
 
-const readDebug = (page: Page): Promise<Debug> =>
+const readDebug = (page: Page): Promise<Pick<Debug, 'tick' | 'frames' | 'hash' | 'renderer'>> =>
   page.evaluate(() => {
     const c = window.__caldera;
     return { tick: c.tick, frames: c.frames, hash: c.hash, renderer: c.renderer };

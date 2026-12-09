@@ -4,7 +4,10 @@ import type { Game } from '../game/game';
 import { COSTS, scoreOf } from '../game/economy';
 import { MACHINES, type MachineKind } from '../game/machines';
 import { isEarth, type Order, type OrderSpec } from '../game/orders';
-import { ORDER_TOOLS, PARAM_LABEL, TOOLS, TOOL_PARAMS, toolAllowed, type Readout, type Tools } from './tools';
+import { ORDER_TOOLS, PARAM_LABEL, TOOLS, toolAllowed, type Readout, type Tools } from './tools';
+import type { Caps } from './caps';
+import type { ForecastView } from './forecast-view';
+import type { Settlement } from './progress';
 
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -34,6 +37,7 @@ const KIND_NAME: Record<Order['kind'], string> = {
   road: 'Road',
   charge: 'Charge',
   pump: 'Pump',
+  clear: 'Firebreak',
   evacuate: 'Evacuate',
 };
 const MACHINE_NAME: Record<MachineKind, string> = {
@@ -42,7 +46,6 @@ const MACHINE_NAME: Record<MachineKind, string> = {
   drill: 'Drill rig',
   pump: 'Pump',
 };
-const MACHINE_KINDS: readonly MachineKind[] = ['excavator', 'bulldozer', 'drill', 'pump'];
 const LOW_BUDGET_SHARE = 0.2;
 const FLASH_MS = 1600;
 const NO_ROUTE = 'no drivable route: build a road';
@@ -88,21 +91,27 @@ function rejectionReason(orders: object): string | null {
 }
 
 const railButtons = TOOLS.map(
-  (t, i) =>
-    `<button type="button" data-tool="${t.id}" title="${t.label} (key ${i + 1})" aria-pressed="false">` +
-    `<span class="key" aria-hidden="true">${i + 1}</span><span class="label">${t.label}</span></button>`,
+  (t) =>
+    `<button type="button" data-tool="${t.id}" title="${t.label}" aria-pressed="false">` +
+    `<span class="key" aria-hidden="true"></span><span class="label">${t.label}</span></button>`,
 ).join('');
 
-const hireButtons = MACHINE_KINDS.map(
-  (k) =>
-    `<button type="button" data-hire="${k}" data-price="${MACHINES[k].hire}" aria-label="Hire ${MACHINE_NAME[k].toLowerCase()}">` +
-    `${MACHINE_NAME[k]} <span class="num">${MACHINES[k].hire}</span></button>`,
-).join('');
+// One hire button per machine the loadout owns; the rest are not offered at all.
+function hireButtons(kinds: readonly MachineKind[]): string {
+  return kinds
+    .map(
+      (k) =>
+        `<button type="button" data-hire="${k}" data-price="${MACHINES[k].hire}" aria-label="Hire ${MACHINE_NAME[k].toLowerCase()}">` +
+        `${MACHINE_NAME[k]} <span class="num">${MACHINES[k].hire}</span></button>`,
+    )
+    .join('');
+}
 
 const MARKUP = `
 <header class="top">
   <div class="brand">CALDERA</div>
   <div class="stat"><span class="lbl">Seed</span><span class="val num" id="seed"></span></div>
+  <div class="stat"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
   <div class="stat"><span class="lbl">Phase</span><span class="val" id="phase"></span><span class="val num" id="clock"></span></div>
   <div class="stat"><span class="lbl">Alive</span><span class="val num" id="alive"></span></div>
   <div class="stat"><span class="lbl">Evacuated</span><span class="val num" id="evacuated"></span></div>
@@ -130,7 +139,8 @@ const MARKUP = `
   </nav>
   <section class="plant" id="plant" aria-label="Plant">
     <h2 class="lbl">Plant</h2>
-    <div class="hire">${hireButtons}</div>
+    <div class="hire" id="hire"></div>
+    <p class="note" id="no-machines" hidden>Buy machines in the Workshop</p>
     <ul class="fleet" id="fleet"></ul>
   </section>
 </div>
@@ -145,6 +155,7 @@ const MARKUP = `
     <button type="button" id="begin">Begin preparation</button>
     <button type="button" id="tog-elev" aria-pressed="false">Elevation</button>
     <button type="button" id="tog-flow" aria-pressed="false">Flow</button>
+    <button type="button" id="tog-forecast" aria-pressed="false" hidden>Forecast</button>
   </div>
   <div class="group" data-phase="prepare">
     <button type="button" id="pause-prep">Pause</button>
@@ -166,9 +177,13 @@ const MARKUP = `
     <tr><th>Unspent budget</th><td class="num" id="sc-unspent"></td></tr>
     <tr><th>Total score</th><td class="num" id="sc-total"></td></tr>
   </table>
+  <p class="end-line num" id="end-earned"></p>
+  <p class="end-line" id="end-par"></p>
+  <p class="end-line" id="end-note"></p>
   <div class="end-actions">
-    <button type="button" id="retry">Retry seed</button>
-    <button type="button" id="next">Next seed</button>
+    <button type="button" id="retry"></button>
+    <button type="button" id="next"></button>
+    <button type="button" id="menu">Menu</button>
   </div>
 </section>`;
 
@@ -187,11 +202,30 @@ interface FleetRow {
   refuel: HTMLButtonElement;
 }
 
+export interface HudDeps {
+  game: Game;
+  tools: Tools;
+  session: Session;
+  caps: Caps;
+  forecast: ForecastView;
+  mode: string; // top-bar label of the run: DAILY, LEVEL n or PRACTICE
+}
+
+// Par comparison in words: the solver's cost is the par; spending less is under par.
+function parLine(spent: number, par: number): string {
+  if (spent === par) return 'at par';
+  return spent < par ? `under par by ${par - spent}` : `over par by ${spent - par}`;
+}
+
 export class Hud {
   private readonly game: Game;
   private readonly tools: Tools;
   private readonly session: Session;
+  private readonly caps: Caps;
+  private readonly forecast: ForecastView;
+  private readonly mode: string;
   private readonly root: HTMLElement;
+  private nextHref: string | null = null;
   private readonly toolButtons = new Map<string, HTMLButtonElement>();
   private readonly rows = new Map<number, OrderRow>();
   private readonly fleetRows = new Map<number, FleetRow>();
@@ -199,13 +233,30 @@ export class Hud {
   private listKey = '';
   private flashTimer = 0;
 
-  constructor(root: HTMLElement, game: Game, tools: Tools, session: Session) {
+  constructor(root: HTMLElement, deps: HudDeps) {
     this.root = root;
-    this.game = game;
-    this.tools = tools;
-    this.session = session;
+    this.game = deps.game;
+    this.tools = deps.tools;
+    this.session = deps.session;
+    this.caps = deps.caps;
+    this.forecast = deps.forecast;
+    this.mode = deps.mode;
     root.innerHTML = MARKUP;
-    for (const t of TOOLS) this.toolButtons.set(t.id, el(root, `button[data-tool="${t.id}"]`));
+    el(root, '#hire').innerHTML = hireButtons(this.caps.machines);
+    el(root, '#no-machines').hidden = this.caps.machines.length > 0;
+    // Hidden tools are removed from the rail and the rail numbers the rest in order, as the digit keys do.
+    let key = 0;
+    for (const t of TOOLS) {
+      const btn = el<HTMLButtonElement>(root, `button[data-tool="${t.id}"]`);
+      this.toolButtons.set(t.id, btn);
+      if (!deps.tools.visible(t.id)) {
+        btn.hidden = true;
+        continue;
+      }
+      key++;
+      el(btn, '.key').textContent = String(key);
+      btn.title = `${t.label} (key ${key})`;
+    }
     this.bind();
   }
 
@@ -237,7 +288,6 @@ export class Hud {
     const { phase } = this.game;
     el(this.root, '#hint').hidden = phase !== 'survey' || this.liveOrders().length > 0;
     el(this.root, '#end').hidden = phase !== 'over';
-    if (phase === 'over') this.updateEnd();
   }
 
   private bind(): void {
@@ -281,17 +331,17 @@ export class Hud {
     el(root, '#tog-flow').addEventListener('click', () => {
       session.flow = !session.flow;
     });
+    el(root, '#tog-forecast').addEventListener('click', () => this.forecast.toggle());
     el(root, '#retry').addEventListener('click', () => location.reload());
     el(root, '#next').addEventListener('click', () => {
-      const params = new URLSearchParams(location.search);
-      params.set('seed', String(game.level.seed + 1));
-      location.assign(`?${params.toString()}`);
+      if (this.nextHref) location.assign(this.nextHref);
     });
+    el(root, '#menu').addEventListener('click', () => location.assign(location.pathname));
   }
 
   // Steps the parameter in stepper slot `slot` of the active tool.
   private stepParam(slot: number, delta: number): void {
-    const name = TOOL_PARAMS[this.tools.active]?.[slot];
+    const name = this.tools.paramsFor(this.tools.active)[slot];
     if (name) this.tools.adjust(name, delta);
   }
 
@@ -304,6 +354,7 @@ export class Hud {
     const { phase } = game;
     const total = phase === 'prepare' ? game.level.prepTicks : phase === 'eruption' ? game.level.eruptionTicks : 0;
     el(root, '#seed').textContent = String(game.level.seed);
+    el(root, '#mode').textContent = this.mode;
     el(root, '#phase').textContent = PHASE_NAME[phase];
     el(root, '#clock').textContent =
       phase === 'survey' ? '--:--' : phase === 'over' ? '00:00' : clock(Math.max(0, total - game.phaseTick));
@@ -348,7 +399,7 @@ export class Hud {
     el(root, '#rail-note').textContent =
       phase === 'eruption' ? 'Emergency orders only' : phase === 'over' ? 'Orders closed' : '';
 
-    const names = TOOL_PARAMS[tools.active] ?? [];
+    const names = tools.paramsFor(tools.active);
     for (let slot = 0; slot < 2; slot++) {
       const box = el(root, `#step-${slot}`);
       const name = names[slot];
@@ -539,12 +590,18 @@ export class Hud {
       b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === session.speed));
     el(root, '#tog-elev').setAttribute('aria-pressed', String(session.elevation));
     el(root, '#tog-flow').setAttribute('aria-pressed', String(session.flow));
+    const forecastBtn = el<HTMLButtonElement>(root, '#tog-forecast');
+    forecastBtn.hidden = !this.caps.forecast;
+    forecastBtn.textContent = this.forecast.label;
+    forecastBtn.setAttribute('aria-pressed', String(this.forecast.pressed));
   }
 
-  private updateEnd(): void {
+  // Written once when the run settles. Practice runs bank nothing, so they show no earned line.
+  showEnd(result: Settlement): void {
     const { game, root } = this;
     const end = el(root, '#end');
     const score = scoreOf(game);
+    const practice = result.mode === 'practice';
     end.dataset.result = game.saved ? 'saved' : 'lost';
     el(root, '#end-title').textContent = game.saved ? 'VILLAGE SAVED' : 'VILLAGE LOST';
     el(root, '#sc-saved').textContent = String(score.villagersSaved);
@@ -552,5 +609,23 @@ export class Hud {
     el(root, '#sc-building').textContent = String(score.buildingValue);
     el(root, '#sc-unspent').textContent = String(score.unspent);
     el(root, '#sc-total').textContent = String(score.total);
+    el(root, '#end-earned').textContent = practice ? '' : `Earned ${result.earned} · bank ${result.bank}`;
+    el(root, '#end-par').textContent = result.par === null ? '' : parLine(game.spent, result.par);
+    const note = practice ? 'Practice run: nothing is banked.' : result.saveFailed ? 'Progress cannot be saved in this browser.' : '';
+    el(root, '#end-note').textContent = note;
+    const retry = el(root, '#retry');
+    const next = el(root, '#next');
+    if (practice) {
+      retry.textContent = 'Retry seed';
+      next.textContent = 'Next seed';
+      const params = new URLSearchParams(location.search);
+      params.set('seed', String(game.level.seed + 1));
+      this.nextHref = `?${params.toString()}`;
+    } else {
+      retry.textContent = 'Retry';
+      next.textContent = 'Next level';
+      this.nextHref = result.nextIndex === null ? null : `?level=${result.nextIndex}`;
+    }
+    next.hidden = this.nextHref === null;
   }
 }

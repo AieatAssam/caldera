@@ -5,6 +5,12 @@ export interface Debug {
   frames: number;
   hash: string;
   renderer: string;
+  screen: 'menu' | 'campaign' | 'workshop' | 'game';
+  bank: number;
+  unlocked: string[];
+  level: number | null; // campaign or daily level index
+  isDaily: boolean;
+  forecastCount: number; // columns the Forecast overlay marks; 0 while off
 }
 
 declare global {
