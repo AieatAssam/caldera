@@ -67,6 +67,14 @@ reveals it on the end screen.
 - **Daily** is one level chosen by the date; the same level for everyone that day.
 - **Practice** plays a raw generated seed with any options, and banks nothing.
 - **Tutorial** walks through one level with a coach panel. It banks nothing.
+- **Rescue run** is three islands in a row, drawn the same way for everyone on a given day. Each saved island moves on in
+  place; the chain ends at the first lost one and keeps its best length.
+- **Medals** are bronze for a saved village, silver for at least 90 % of villagers alive and 80 % of building value
+  standing, and gold for silver at or under par spend. A lost run banks nothing and does not unlock the next level.
+- **Bonus objective:** each level asks for one extra thing (keep a house standing, hire no machines, no deaths, or spend
+  under 75 % of the budget). Meeting it on a saved run adds 20 % to the score.
+- **Achievements** (12, in the title menu) are ways of playing that the tutorial does not teach.
+- **Debrief:** a lost or saved run lists what went wrong with the place and time, and each item has a Show me button.
 
 ## Controls
 
@@ -75,6 +83,9 @@ reveals it on the end screen.
 - **1-9:** select tools by the number shown in the rail. **Escape:** cancel a drag.
 - **Space:** pause or resume preparation and eruption.
 - **Evacuate:** press once, then again within 3 s to confirm.
+- **R:** retry. **Enter:** the debrief's primary action (Next, or Retry when there is no next level).
+- **Settings** (title and pause menus): volume sliders for Master, Music, Ambience and Effects, Mute, motion, render
+  scale, and Credits for every audio asset (title, author, licence and source link).
 
 ## URL parameters
 

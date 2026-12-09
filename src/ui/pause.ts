@@ -1,18 +1,16 @@
 // The pause menu (Esc or P over a run): resume, retry, retry with plan, settings and the menu. The run's seed lives
-// here, out of the top bar. Settings hold only what the game does today: the motion override and the render resolution.
-import { type MotionSetting, type ResolutionSetting, type Settings } from './settings';
+// here, out of the top bar. Settings are the shared panel (sound, mute, motion, render scale, credits).
+import type { Volumes } from '../audio/math';
+import { type Settings } from './settings';
+import { SettingsPanel } from './settings-panel';
 
 export interface PauseActions {
   resume(): void;
   retry(withPlan: boolean): void;
   menu(): void;
   settings(next: Settings): void;
+  volumes(next: Volumes): void;
 }
-
-const MOTION_ORDER: readonly MotionSetting[] = ['system', 'reduced', 'full'];
-const MOTION_LABEL: Record<MotionSetting, string> = { system: 'System', reduced: 'Reduced', full: 'Full' };
-const RESOLUTION_ORDER: readonly ResolutionSetting[] = ['auto', 'low'];
-const RESOLUTION_LABEL: Record<ResolutionSetting, string> = { auto: 'Auto', low: 'Low (1x)' };
 
 const MARKUP = `
 <section class="pause-panel" aria-labelledby="pause-h">
@@ -25,11 +23,7 @@ const MARKUP = `
     <button type="button" data-act="settings" aria-expanded="false">Settings</button>
     <button type="button" data-act="menu">Menu</button>
   </div>
-  <div class="pause-settings" hidden>
-    <button type="button" data-set="motion"></button>
-    <button type="button" data-set="resolution"></button>
-    <p class="note">Reduced motion shortens camera moves and skips the quake shake.</p>
-  </div>
+  <div class="pause-settings" hidden></div>
   <p class="note">Esc or P resumes.</p>
 </section>`;
 
@@ -41,35 +35,34 @@ function el<T extends HTMLElement>(root: ParentNode, selector: string): T {
 
 export class PauseMenu {
   private readonly root: HTMLElement;
-  private readonly actions: PauseActions;
-  private settings: Settings;
+  private readonly panel: SettingsPanel;
   private isShown = false;
 
-  constructor(root: HTMLElement, actions: PauseActions, settings: Settings) {
+  constructor(root: HTMLElement, actions: PauseActions, settings: Settings, volumes: Volumes) {
     this.root = root;
-    this.actions = actions;
-    this.settings = settings;
     root.innerHTML = MARKUP;
-    el(root, '[data-act="resume"]').addEventListener('click', () => this.actions.resume());
-    el(root, '[data-act="retry"]').addEventListener('click', () => this.actions.retry(false));
-    el(root, '[data-act="plan"]').addEventListener('click', () => this.actions.retry(true));
-    el(root, '[data-act="menu"]').addEventListener('click', () => this.actions.menu());
+    el(root, '[data-act="resume"]').addEventListener('click', () => actions.resume());
+    el(root, '[data-act="retry"]').addEventListener('click', () => actions.retry(false));
+    el(root, '[data-act="plan"]').addEventListener('click', () => actions.retry(true));
+    el(root, '[data-act="menu"]').addEventListener('click', () => actions.menu());
     el(root, '[data-act="settings"]').addEventListener('click', () => {
       const box = el(root, '.pause-settings');
       box.hidden = !box.hidden;
       el(root, '[data-act="settings"]').setAttribute('aria-expanded', String(!box.hidden));
     });
-    el(root, '[data-set="motion"]').addEventListener('click', () => {
-      this.update({ ...this.settings, motion: next(MOTION_ORDER, this.settings.motion) });
+    this.panel = new SettingsPanel(el(root, '.pause-settings'), settings, volumes, {
+      settings: (s) => actions.settings(s),
+      volumes: (v) => actions.volumes(v),
     });
-    el(root, '[data-set="resolution"]').addEventListener('click', () => {
-      this.update({ ...this.settings, resolution: next(RESOLUTION_ORDER, this.settings.resolution) });
-    });
-    this.paint();
   }
 
   get isOpen(): boolean {
     return this.isShown;
+  }
+
+  // Mirrors a setting changed elsewhere (the top-bar mute button).
+  setSettings(s: Settings): void {
+    this.panel.setSettings(s);
   }
 
   // The seed of the run on screen, shown in the panel.
@@ -91,21 +84,4 @@ export class PauseMenu {
     this.isShown = false;
     this.root.hidden = true;
   }
-
-  private update(s: Settings): void {
-    this.settings = s;
-    this.paint();
-    this.actions.settings(s);
-  }
-
-  private paint(): void {
-    el(this.root, '[data-set="motion"]').textContent = `Motion: ${MOTION_LABEL[this.settings.motion]}`;
-    el(this.root, '[data-set="resolution"]').textContent = `Render resolution: ${RESOLUTION_LABEL[this.settings.resolution]}`;
-  }
-}
-
-// The value after `current` in `order`, wrapping round.
-function next<T>(order: readonly T[], current: T): T {
-  const i = order.indexOf(current);
-  return order[(i + 1) % order.length];
 }

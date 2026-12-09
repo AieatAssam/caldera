@@ -5,7 +5,7 @@ export interface Debug {
   frames: number;
   hash: string;
   renderer: string;
-  screen: 'menu' | 'campaign' | 'workshop' | 'game';
+  screen: 'menu' | 'campaign' | 'workshop' | 'achievements' | 'settings' | 'game';
   bank: number;
   unlocked: string[];
   level: number | null; // campaign or daily level index
@@ -34,6 +34,8 @@ export interface Debug {
   ordersDone: number;
   machines: number;
   hash: string;
+  rendererLost: boolean; // the GPU context is gone; the game is paused until it is restored
+  audioState: 'locked' | 'running' | 'suspended';
 }
 
 declare global {

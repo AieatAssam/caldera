@@ -11,6 +11,8 @@ import type { ForecastView } from './forecast-view';
 import type { Settlement } from './progress';
 import type { RunConfig } from './route';
 import { etaText, readinessOf, remainingTasks, stopReason, WorkRate } from './readiness';
+import { MEDAL_NAMES, OBJECTIVE_BONUS } from '../game/records';
+import type { Finding, TimelineMark } from './debrief';
 
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -57,7 +59,7 @@ const HAZARD_NAME: Record<Hazard, string> = {
 };
 const HAZARD_HINT: Record<Hazard, string> = {
   lava: 'Lava: berm a wall 2 high about 3 columns out on the side facing the volcano.',
-  lahar: 'Lahar: the ice in the gully slumps to mud early in the eruption; build the wall one higher, or close it into a ring.',
+  lahar: 'Lahar: mud stalls at walls and bakes where lava meets it.',
   flood: 'Flood: the reservoir bursts and water wells up near the houses on its side; walls will not stop it, keep budget slack.',
   ashfall: 'Ashfall: ash piles on roofs and ground; keep slack.',
   wildfire: 'Wildfire: dry grass rings the village; clear a firebreak ring 1-2 columns out from the houses, inside your lava wall.',
@@ -77,8 +79,6 @@ const COUNTER_WORDS: Record<string, string> = {
   'early evacuation': 'leaving before the fumarole vents',
   'flank wall': 'a wall along the second vent flank',
   'double wall': 'a second wall a few columns further out',
-  'high wall': 'the wall raised one higher',
-  'ring wall': 'the wall closed into a ring',
 };
 
 // The end-screen line for a lost campaign level: what the level's counter does, in words.
@@ -169,6 +169,10 @@ const MARKUP = `
   <div class="stat" id="budget-stat"><span class="lbl">Budget</span><span class="val num" id="budget"></span></div>
   <div class="stat"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
   <div class="stat" id="briefing"><span class="val" id="chips"></span></div>
+  <div class="stat" id="objective-stat" hidden><span class="lbl">Bonus</span><span class="val" id="objective"></span></div>
+  <div class="stat" id="beat-stat" hidden><span class="lbl">Best</span><span class="val num" id="beat"></span></div>
+  <div class="stat" id="series-stat" hidden><span class="lbl">Rescue</span><span class="pips" id="pips" aria-hidden="true"></span><span class="val num" id="series-total"></span></div>
+  <button type="button" class="speaker" id="mute" aria-pressed="false"></button>
 </header>
 <div class="left">
   <nav class="rail" aria-label="Order tools">
@@ -232,8 +236,12 @@ const MARKUP = `
     <button type="button" data-focus="threat">Threat (T)</button>
   </div>
 </footer>
-<section class="end" id="end" hidden aria-live="polite">
-  <h1 id="end-title"></h1>
+<section class="end" id="end" hidden aria-live="polite" aria-labelledby="end-title">
+  <header class="end-head">
+    <h1 id="end-title"></h1>
+    <span class="medal" id="end-medal" hidden></span>
+  </header>
+  <p class="end-target" id="end-target"></p>
   <table>
     <tr><th>Villagers saved</th><td class="num" id="sc-saved"></td></tr>
     <tr><th>Casualties</th><td class="num" id="sc-casualties"></td></tr>
@@ -243,7 +251,16 @@ const MARKUP = `
   </table>
   <p class="end-line num" id="end-earned"></p>
   <p class="end-line" id="end-par"></p>
+  <p class="end-line" id="end-bonus" hidden></p>
+  <p class="end-line" id="end-pb"></p>
+  <ul class="end-achievements" id="end-achievements" hidden></ul>
+  <section class="end-wrong" id="end-wrong" hidden>
+    <h2 class="lbl">What went wrong</h2>
+    <ul id="end-causes"></ul>
+  </section>
+  <div class="timeline" id="end-timeline" aria-label="Eruption timeline"></div>
   <p class="end-line" id="end-counter" hidden></p>
+  <p class="end-line" id="end-series" hidden></p>
   <p class="end-line" id="end-note"></p>
   <div class="end-actions">
     <button type="button" id="retry"></button>
@@ -272,9 +289,24 @@ interface FleetRow {
 // What the HUD asks of the app: navigation and camera moves. The app owns runs; the HUD only names what was pressed.
 export interface HudActions {
   focus(target: FocusTarget): void;
+  look(x: number, z: number): void; // moves the camera to a column (the debrief's Show me)
   retry(withPlan: boolean): void;
   start(config: RunConfig): void;
   menu(): void;
+  mute(): void;
+}
+
+export type RescuePip = 'done' | 'current' | 'todo' | 'lost';
+
+// Everything the debrief shows, built by the app from the settlement and the run's events.
+export interface DebriefView {
+  settlement: Settlement;
+  findings: Finding[];
+  marks: TimelineMark[];
+  next: { label: string; config: RunConfig } | null;
+  planCount: number;
+  retryLabel: string;
+  seriesLine: string | null; // the rescue chain's summary, when this run is a rescue island or the chain just ended
 }
 
 export interface HudDeps {
@@ -284,8 +316,12 @@ export interface HudDeps {
   caps: Caps;
   forecast: ForecastView;
   actions: HudActions;
-  mode: string; // top-bar label of the run: DAILY, LEVEL n, PRACTICE or TUTORIAL
+  mode: string; // top-bar label of the run: DAILY, LEVEL n, PRACTICE, TUTORIAL or RESCUE n of 3
   counter: string | null; // the campaign level's counter ('' for a plain wall); null on other routes
+  objective: string | null; // the bonus objective in words; null where there is none
+  beat: number | null; // the Daily best score the run is measured against; null otherwise
+  rescue: { pips: RescuePip[]; runningTotal: number } | null; // the rescue chain's progress, null outside a rescue run
+  muted: boolean;
 }
 
 // Par comparison in words: the solver's cost is the par; spending less is under par.
@@ -315,6 +351,8 @@ export class Hud {
   private flashTimer = 0;
   private readyOpen = false;
   private nextConfig: RunConfig | null = null;
+  private readonly muteButton: HTMLButtonElement;
+  private readonly beatBest: number | null;
 
   constructor(root: HTMLElement, deps: HudDeps) {
     this.root = root;
@@ -339,6 +377,24 @@ export class Hud {
       ),
     );
     el(root, '#hire').innerHTML = hireButtons(this.caps.machines);
+    this.muteButton = el<HTMLButtonElement>(root, '#mute');
+    this.setMuted(deps.muted);
+    if (deps.objective !== null) {
+      el(root, '#objective-stat').hidden = false;
+      el(root, '#objective').textContent = deps.objective;
+    }
+    this.beatBest = deps.beat;
+    if (deps.beat !== null) el(root, '#beat-stat').hidden = false;
+    if (deps.rescue !== null) {
+      const pips = el(root, '#pips');
+      pips.replaceChildren(...deps.rescue.pips.map((p) => {
+        const pip = document.createElement('i');
+        pip.className = `pip pip-${p}`;
+        return pip;
+      }));
+      el(root, '#series-stat').hidden = false;
+      el(root, '#series-total').textContent = String(deps.rescue.runningTotal);
+    }
     el(root, '#no-machines').hidden = this.caps.machines.length > 0;
     // Hidden tools are removed from the rail and the rail numbers the rest in order, as the digit keys do.
     let key = 0;
@@ -459,6 +515,24 @@ export class Hud {
       if (this.nextConfig) actions.start(this.nextConfig);
     });
     el(root, '#menu').addEventListener('click', () => actions.menu());
+    this.muteButton.addEventListener('click', () => actions.mute());
+  }
+
+  // Shows the mute state on the top-bar speaker button.
+  setMuted(muted: boolean): void {
+    this.muteButton.textContent = muted ? 'Muted' : 'Sound';
+    this.muteButton.setAttribute('aria-pressed', String(muted));
+    this.muteButton.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+  }
+
+  // Enter on the debrief: presses the primary action (Next when there is one, else Retry). False when none is shown.
+  activatePrimary(): boolean {
+    const next = el<HTMLButtonElement>(this.root, '#next');
+    const retry = el<HTMLButtonElement>(this.root, '#retry');
+    const target = !next.hidden ? next : retry;
+    if (target.disabled) return false;
+    target.click();
+    return true;
   }
 
   // Steps the parameter in stepper slot `slot` of the active tool.
@@ -485,6 +559,14 @@ export class Hud {
     const standing = game.buildings.filter((b) => !b.destroyed).length;
     el(root, '#buildings').textContent = `${standing} / ${game.buildings.length}`;
     this.updateBudget();
+    this.updateBeat();
+  }
+
+  // The Daily best and this run's score against it: how far ahead or behind the player is.
+  private updateBeat(): void {
+    if (this.beatBest === null) return;
+    const delta = scoreOf(this.game).total - this.beatBest;
+    el(this.root, '#beat').textContent = `${this.beatBest} (${delta >= 0 ? '+' : ''}${delta})`;
   }
 
   private updateBudget(): void {
@@ -654,9 +736,10 @@ export class Hud {
 
   // The line under an order: its stop reason when it is stalled, else its ETA while work is moving.
   private noteText(o: Order, done: number, perTick: number, crew: number, tick: number): string {
-    if (o.status !== 'open' || o.kind === 'charge' || o.kind === 'pump') return '';
+    if (o.status !== 'open' || o.kind === 'charge' || o.kind === 'pump') return o.blocked ?? '';
     const seen = this.progressSeen.get(o.id);
     if (!seen || seen.done !== done) this.progressSeen.set(o.id, { done, tick });
+    if (o.blocked) return o.blocked;
     const reason = stopReason(o, crew);
     if (reason) return reason;
     const stalledFor = tick - (this.progressSeen.get(o.id)?.tick ?? tick);
@@ -747,28 +830,86 @@ export class Hud {
     if (open) el(this.root, '#ready-text').textContent = readinessOf(this.game).summary;
   }
 
-  // Written once when the run settles. Practice runs bank nothing, so they show no earned line. next is the run that
-  // follows (null hides the button); planCount is how many orders the retry-with-plan action would restore.
-  showEnd(result: Settlement, next: { label: string; config: RunConfig } | null, planCount: number): void {
+  // Focuses the primary action once the debrief is open, so Enter confirms it.
+  focusPrimary(): void {
+    const next = el<HTMLButtonElement>(this.root, '#next');
+    (next.hidden ? el<HTMLButtonElement>(this.root, '#retry') : next).focus();
+  }
+
+  // Written once when the run settles. Practice runs bank nothing, so they show no earned line.
+  showEnd(view: DebriefView): void {
     const { game, root } = this;
+    const { settlement: result } = view;
     const end = el(root, '#end');
     end.hidden = false; // the camera refits to the free area, which must already count this panel
     const score = scoreOf(game);
-    const practice = result.mode === 'practice';
-    const tutorial = result.mode === 'tutorial';
+    const mode = result.mode;
+    const scored = mode === 'campaign' || mode === 'daily' || mode === 'series';
+    const practice = mode === 'practice';
+    const tutorial = mode === 'tutorial';
     end.dataset.result = game.saved ? 'saved' : 'lost';
     el(root, '#end-title').textContent = game.saved ? 'VILLAGE SAVED' : 'VILLAGE LOST';
+    const medal = el(root, '#end-medal');
+    medal.hidden = !(scored && game.saved && result.medal > 0);
+    medal.textContent = MEDAL_NAMES[result.medal].toUpperCase();
+    medal.dataset.medal = MEDAL_NAMES[result.medal];
+    el(root, '#end-target').textContent = scored ? result.nextTarget : '';
     el(root, '#sc-saved').textContent = String(score.villagersSaved);
     el(root, '#sc-casualties').textContent = String(score.casualties);
     el(root, '#sc-building').textContent = String(score.buildingValue);
     el(root, '#sc-unspent').textContent = String(score.unspent);
-    el(root, '#sc-total').textContent = String(score.total);
+    el(root, '#sc-total').textContent = String(result.score);
     el(root, '#end-earned').textContent = practice || tutorial ? '' : `Earned ${result.earned} · bank ${result.bank}`;
     el(root, '#end-par').textContent = result.par === null ? '' : parLine(game.spent, result.par);
-    const lost = !game.saved && result.mode === 'campaign' ? this.counter : null;
+    const bonus = el(root, '#end-bonus');
+    bonus.hidden = result.objective === null;
+    if (result.objective) {
+      const { text, met } = result.objective;
+      bonus.textContent = met
+        ? `Bonus objective met (${text}): +${Math.round(OBJECTIVE_BONUS * 100)} % score`
+        : `Bonus objective missed: ${text}`;
+    }
+    el(root, '#end-pb').textContent = pbLine(result, scored);
+    const achievements = el(root, '#end-achievements');
+    achievements.hidden = result.newAchievements.length === 0;
+    achievements.replaceChildren(
+      ...result.newAchievements.map((a) => {
+        const li = document.createElement('li');
+        li.textContent = `New achievement: ${a.title}`;
+        return li;
+      }),
+    );
+    const wrong = el(root, '#end-wrong');
+    wrong.hidden = view.findings.length === 0;
+    el(root, '#end-causes').replaceChildren(
+      ...view.findings.map((f) => {
+        const li = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = f.text;
+        const show = button('Show me', { 'aria-label': `Show me: ${f.text}` });
+        show.className = 'show-me';
+        show.addEventListener('click', () => this.actions.look(f.x, f.z));
+        li.append(text, show);
+        return li;
+      }),
+    );
+    const timeline = el(root, '#end-timeline');
+    timeline.hidden = view.marks.length === 0;
+    timeline.replaceChildren(
+      ...view.marks.map((m) => {
+        const tick = document.createElement('i');
+        tick.className = `mark mark-${m.kind}`;
+        tick.style.left = `${(m.at * 100).toFixed(1)}%`;
+        return tick;
+      }),
+    );
     const counterEl = el(root, '#end-counter');
+    const lost = !game.saved && mode === 'campaign' ? this.counter : null;
     counterEl.hidden = lost === null;
     counterEl.textContent = lost === null ? '' : counterLine(lost);
+    const seriesEl = el(root, '#end-series');
+    seriesEl.hidden = view.seriesLine === null;
+    seriesEl.textContent = view.seriesLine ?? '';
     const note = practice
       ? 'Practice run: nothing is banked.'
       : tutorial
@@ -777,13 +918,24 @@ export class Hud {
           ? 'Progress cannot be saved in this browser.'
           : '';
     el(root, '#end-note').textContent = note;
-    el(root, '#retry').textContent = practice ? 'Retry seed' : 'Retry';
+    const retryBtn = el(root, '#retry');
+    retryBtn.textContent = view.retryLabel;
+    retryBtn.title = 'Shortcut: R';
     const planBtn = el<HTMLButtonElement>(root, '#retry-plan');
-    planBtn.disabled = planCount === 0;
-    planBtn.title = planCount === 0 ? 'No Survey or Prepare orders to restore' : `Restores ${planCount} orders`;
+    planBtn.disabled = view.planCount === 0;
+    planBtn.title = view.planCount === 0 ? 'No Survey or Prepare orders to restore' : `Restores ${view.planCount} orders`;
     const nextBtn = el<HTMLButtonElement>(root, '#next');
-    this.nextConfig = next?.config ?? null;
-    nextBtn.hidden = next === null;
-    nextBtn.textContent = next?.label ?? '';
+    this.nextConfig = view.next?.config ?? null;
+    nextBtn.hidden = view.next === null;
+    nextBtn.textContent = view.next?.label ?? '';
+    this.focusPrimary();
   }
+}
+
+// The personal-best line: a new best by how much, the best it beats, or nothing for a first result on a lost run.
+function pbLine(result: Settlement, scored: boolean): string {
+  if (!scored) return '';
+  if (result.previousBest === 0) return result.score > 0 && result.medal > 0 ? 'First saved score here' : '';
+  if (result.score > result.previousBest) return `New personal best: +${result.score - result.previousBest}`;
+  return `Personal best ${result.previousBest}`;
 }

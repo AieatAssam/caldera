@@ -279,6 +279,8 @@ const SHOT_HAZE = 'e2e/screenshots/m2-haze.png';
 
 // Two frames of the frozen world ~400 ms apart, zoomed on the vent, with fx on or off.
 async function hazeFrames(page: Page, fx: boolean, vent: { x: number; y: number; z: number }): Promise<[Buffer, Buffer]> {
+  // A pinned viewport: the camera fit and zoom limits depend on the aspect, so the framing must not follow the project default.
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     `/?renderer=webgl2&seed=1&phase=eruption&stopAt=${HAZE_TICK}&fx=${fx ? 1 : 0}&zoom=${HAZE_ZOOM}&look=${vent.x},${vent.y},${vent.z}`,
   );
@@ -290,6 +292,8 @@ async function hazeFrames(page: Page, fx: boolean, vent: { x: number; y: number;
     HAZE_TICK,
     { timeout: 90_000 },
   );
+  // Two animation frames after the tick, so the last camera update has been drawn before the first capture.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const first = await page.screenshot();
   await page.waitForTimeout(400);
   const second = await page.screenshot();

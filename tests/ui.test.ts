@@ -2,10 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { DragGesture } from '../src/ui/gesture';
 import { FrameClock } from '../src/ui/clock';
 import { mergeProfiles, ProfileStore } from '../src/ui/progress';
-import { DEFAULT_SETTINGS, parseSettings, renderRatio, reducedMotion } from '../src/ui/settings';
+import { DEFAULT_SETTINGS, VOLUMES_KEY, loadVolumes, parseSettings, renderRatio, reducedMotion, saveVolumes } from '../src/ui/settings';
+import { defaultVolumes } from '../src/audio/math';
 import { WorkRate, etaText, stopReason } from '../src/ui/readiness';
 import { isCalendarDate, parseRoute, routeSearch } from '../src/ui/route';
 import { freshProfile, serialize, type Profile } from '../src/game/meta';
+import type { DailyRecord, LevelRecord } from '../src/game/records';
+import type { GameEvent, GameEventKind } from '../src/game/events';
+import { compassOf, findingsOf, timeText, timelineOf } from '../src/ui/debrief';
+import { nextUnbeaten } from '../src/ui/menu';
 import type { Order } from '../src/game/orders';
 
 describe('DragGesture', () => {
@@ -196,15 +201,24 @@ describe('settings', () => {
   it('rejects unknown values and keeps the defaults', () => {
     expect(parseSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(parseSettings('not json')).toEqual(DEFAULT_SETTINGS);
-    expect(parseSettings('{"motion":"loud","resolution":"8k"}')).toEqual(DEFAULT_SETTINGS);
-    expect(parseSettings('{"motion":"reduced","resolution":"low"}')).toEqual({ motion: 'reduced', resolution: 'low' });
+    expect(parseSettings('{"motion":"loud","renderScale":0.3,"mute":"yes"}')).toEqual(DEFAULT_SETTINGS);
+    expect(parseSettings('{"motion":"reduced","renderScale":0.5,"mute":true}')).toEqual({ motion: 'reduced', renderScale: 0.5, mute: true });
   });
 
-  it('reduced motion follows the system unless overridden; low resolution draws at 1x', () => {
-    expect(reducedMotion({ motion: 'system', resolution: 'auto' }, true)).toBe(true);
-    expect(reducedMotion({ motion: 'full', resolution: 'auto' }, true)).toBe(false);
-    expect(renderRatio({ motion: 'system', resolution: 'low' }, 2)).toBe(1);
-    expect(renderRatio({ motion: 'system', resolution: 'auto' }, 3)).toBe(2);
+  it('reduced motion follows the system unless overridden; the device ratio is capped at 2', () => {
+    expect(reducedMotion({ motion: 'system', renderScale: 1, mute: false }, true)).toBe(true);
+    expect(reducedMotion({ motion: 'full', renderScale: 1, mute: false }, true)).toBe(false);
+    expect(renderRatio(3)).toBe(2);
+    expect(renderRatio(0)).toBe(1);
+  });
+
+  it('volumes round-trip through their own key and fall back per field', () => {
+    const store = new Map<string, string>();
+    const fake = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    expect(saveVolumes(fake, { master: 0.5, music: 2, ambience: 0.25, effects: 0 })).toBe(true);
+    expect(loadVolumes(fake)).toEqual({ master: 0.5, music: 1, ambience: 0.25, effects: 0 });
+    store.set(VOLUMES_KEY, '{"master":"loud"}');
+    expect(loadVolumes(fake)).toEqual(defaultVolumes);
   });
 });
 
@@ -246,5 +260,104 @@ describe('routes', () => {
     );
     expect(routeSearch('?renderer=webgl2&level=2', null)).toBe('?renderer=webgl2');
     expect(routeSearch('', { kind: 'daily', date: '2026-12-09' })).toBe('?daily=2026-12-09');
+  });
+});
+
+describe('mergeProfiles records', () => {
+  const rec = (over: Partial<LevelRecord>): LevelRecord => ({ cleared: false, bestScore: 0, bestMedal: 0, bestSpend: null, attempts: 0, ...over });
+
+  it('keeps the better of each level record and unions achievements', () => {
+    const base = freshProfile();
+    const stored: Profile = {
+      ...base,
+      levels: { 'jungle:1': rec({ cleared: true, bestScore: 300, bestMedal: 1, bestSpend: 200, attempts: 2 }) },
+      achievements: ['clean-save'],
+      seriesBest: 1,
+    };
+    const mine: Profile = {
+      ...base,
+      levels: { 'jungle:1': rec({ bestScore: 250, bestMedal: 3, bestSpend: 150, attempts: 5 }), 'jungle:2': rec({ cleared: true, bestScore: 90 }) },
+      achievements: ['tutorial'],
+      seriesBest: 2,
+    };
+    const out = mergeProfiles(stored, base, mine);
+    expect(out.levels['jungle:1']).toEqual({ cleared: true, bestScore: 300, bestMedal: 3, bestSpend: 150, attempts: 5 });
+    expect(out.levels['jungle:2']).toEqual(rec({ cleared: true, bestScore: 90 }));
+    expect([...out.achievements].sort()).toEqual(['clean-save', 'tutorial']);
+    expect(out.seriesBest).toBe(2);
+  });
+
+  it('keeps the higher daily score and attempt count per date', () => {
+    const base = freshProfile();
+    const day = (bestScore: number, attempts: number): DailyRecord => ({ date: '2026-12-08', challengeId: 4, bestScore, attempts });
+    const out = mergeProfiles(
+      { ...base, dailies: { '2026-12-08': day(500, 1) } },
+      base,
+      { ...base, dailies: { '2026-12-08': day(420, 3) } },
+    );
+    expect(out.dailies['2026-12-08']).toEqual(day(500, 3));
+  });
+});
+
+describe('debrief reading', () => {
+  const village = { x: 10, z: 10 };
+  const ev = (tick: number, kind: GameEventKind, x: number, z: number, cause?: string): GameEvent =>
+    cause === undefined ? { tick, kind, x, z } : { tick, kind, x, z, cause };
+  const START = 300;
+
+  it('names the compass side of a place from the village (north is -z)', () => {
+    expect(compassOf(10, 2, village)).toBe('north');
+    expect(compassOf(10, 18, village)).toBe('south');
+    expect(compassOf(2, 10, village)).toBe('west');
+    expect(compassOf(14, 4, village)).toBe('north-east');
+  });
+
+  it('times from the eruption start as m:ss, never below zero', () => {
+    expect(timeText(START + 134 * 30, START)).toBe('2:14');
+    expect(timeText(START - 100, START)).toBe('0:00');
+  });
+
+  it('lists the first breach, the first house lost and the deaths by cause, in time order', () => {
+    const events: GameEvent[] = [
+      ev(START, 'phase', 0, 0, 'eruption'),
+      ev(START + 134 * 30, 'wall-breached', 10, 2),
+      ev(START + 200 * 30, 'building-lost', 12, 12, 'lava'),
+      ev(START + 50 * 30, 'villager-dead', 11, 11, 'fumes'),
+      ev(START + 60 * 30, 'villager-dead', 11, 11, 'fumes'),
+      ev(START + 70 * 30, 'villager-dead', 12, 11, 'fumes'),
+    ];
+    const found = findingsOf(events, village);
+    expect(found.map((f) => f.text)).toEqual([
+      '3 villagers died to fumes (first at 0:50): evacuate earlier',
+      'Wall breached on the north side at 2:14',
+      'A house was lost to lava on the south-east side at 3:20',
+    ]);
+    expect(found[1]).toMatchObject({ x: 10, z: 2 });
+  });
+
+  it('reports nothing for a run without losses', () => {
+    expect(findingsOf([ev(START, 'phase', 0, 0, 'eruption')], village)).toEqual([]);
+  });
+
+  it('places timeline marks as fractions of the eruption', () => {
+    const events: GameEvent[] = [
+      ev(START, 'phase', 0, 0, 'eruption'),
+      ev(START + 100, 'wall-breached', 10, 2),
+      ev(START + 200, 'building-lost', 12, 12, 'lava'),
+      ev(START + 400, 'over', 0, 0),
+    ];
+    expect(timelineOf(events)).toEqual([
+      { at: 0.25, kind: 'breach' },
+      { at: 0.5, kind: 'loss' },
+    ]);
+  });
+});
+
+describe('menu and objectives', () => {
+  it('finds the first unlocked level that is not beaten', () => {
+    const beaten = new Set([0, 1]);
+    expect(nextUnbeaten((i) => beaten.has(i))).toBe(2);
+    expect(nextUnbeaten(() => false)).toBe(0);
+    expect(nextUnbeaten(() => true)).toBeNull();
   });
 });

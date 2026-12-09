@@ -1,9 +1,41 @@
 // Profile storage and the end-of-run settlement: what a finished game earns and where the player goes next.
 import { scoreOf } from '../game/economy';
+import type { GameEvent } from '../game/events';
 import type { Game } from '../game/game';
 import { LEVELS, LEVEL_COUNT } from '../game/levels';
-import { award, awardDaily, freshProfile, levelKey, load, save, serialize, type Profile } from '../game/meta';
+import {
+  awardDailyRun,
+  awardRun,
+  dailyIndex,
+  freshProfile,
+  levelKey,
+  load,
+  recordSeries,
+  save,
+  serialize,
+  unlockAchievements,
+  type Profile,
+} from '../game/meta';
 import type { Level } from '../game/level';
+import {
+  OBJECTIVE_BONUS,
+  advance,
+  describeObjective,
+  objectiveFor,
+  objectiveMet,
+  dailyStreak,
+  medalFor,
+  nextTarget,
+  runSummary,
+  seriesDone,
+  type Achievement,
+  type Career,
+  type LevelRecord,
+  type Medal,
+  type RunResult,
+  type RunSummary,
+  type SeriesRun,
+} from '../game/records';
 import type { RunConfig } from './route';
 
 const LOCK_NAME = 'caldera.profile';
@@ -19,13 +51,36 @@ export function browserStorage(): Storage | null {
 
 // Three-way merge for a write made from a profile that may be stale. `base` is what storage held when this tab last
 // read or wrote it, `mine` is this tab's profile, `stored` is what storage holds now. Banked money and purchases are
-// the deltas this tab made since base; bests and daily scores keep the higher value; unlocks are a union.
+// the deltas this tab made since base; records keep the better value; unlocks and achievements are unions.
 export function mergeProfiles(stored: Profile, base: Profile, mine: Profile): Profile {
   const keepMax = (a: Record<string, number>, b: Record<string, number>): Record<string, number> => {
     const out = { ...a };
     for (const [k, v] of Object.entries(b)) out[k] = Math.max(out[k] ?? 0, v);
     return out;
   };
+  const levels = { ...stored.levels };
+  for (const [k, mineRec] of Object.entries(mine.levels)) {
+    const s = levels[k];
+    if (!s) {
+      levels[k] = mineRec;
+      continue;
+    }
+    const spends = [s.bestSpend, mineRec.bestSpend].filter((v): v is number => v !== null);
+    levels[k] = {
+      cleared: s.cleared || mineRec.cleared,
+      bestScore: Math.max(s.bestScore, mineRec.bestScore),
+      bestMedal: Math.max(s.bestMedal, mineRec.bestMedal) as LevelRecord['bestMedal'],
+      bestSpend: spends.length === 0 ? null : Math.min(...spends),
+      attempts: Math.max(s.attempts, mineRec.attempts),
+    };
+  }
+  const dailies = { ...stored.dailies };
+  for (const [k, mineRec] of Object.entries(mine.dailies)) {
+    const s = dailies[k];
+    dailies[k] = s
+      ? { ...s, bestScore: Math.max(s.bestScore, mineRec.bestScore), attempts: Math.max(s.attempts, mineRec.attempts) }
+      : mineRec;
+  }
   // Fields this merge does not know about keep the stored value: the other tab's newer records are never dropped.
   return {
     ...stored,
@@ -34,6 +89,10 @@ export function mergeProfiles(stored: Profile, base: Profile, mine: Profile): Pr
     unlocked: [...new Set([...stored.unlocked, ...mine.unlocked])].sort(),
     best: keepMax(stored.best, mine.best),
     daily: keepMax(stored.daily, mine.daily),
+    levels,
+    dailies,
+    achievements: [...new Set([...stored.achievements, ...mine.achievements])],
+    seriesBest: Math.max(stored.seriesBest, mine.seriesBest),
   };
 }
 
@@ -142,47 +201,110 @@ export function campaignKey(index: number): string {
   return levelKey(entry.biome, entry.seed);
 }
 
+// The campaign level a run is on: campaign and rescue runs name one; a Daily run draws its level from the date.
+export function levelIndexOf(config: RunConfig): number | null {
+  if (config.kind === 'campaign') return config.level ?? 0;
+  if (config.kind === 'daily') return dailyIndex(config.date ?? '', LEVEL_COUNT);
+  if (config.kind === 'series' && config.series) return config.series.challengeIds[config.series.index] ?? null;
+  return null;
+}
+
 export interface Settlement {
-  mode: 'campaign' | 'daily' | 'practice' | 'tutorial';
+  mode: RunConfig['kind'];
   earned: number; // only the improvement over the previous best (plus the daily bonus) is banked
   bank: number;
   spent: number;
   par: number | null; // the level's par cost, when the village was saved
-  nextLevel: number | null; // the next campaign level, when it is unlocked
+  nextLevel: number | null; // the next campaign level, when this run saved it
   saveFailed: boolean;
+  score: number; // the banked score, with the bonus objective's share when it was met
+  medal: Medal;
+  nextTarget: string; // the criterion the next medal up needs, in words
+  previousBest: number; // the best score on this level or date before this run
+  objective: { text: string; met: boolean } | null; // the bonus objective, for campaign, daily and rescue runs
+  newAchievements: Achievement[];
+  series: SeriesRun | null; // the rescue chain after this island (null outside a rescue run)
+  summary: RunSummary;
 }
 
-// Awards a finished run once and saves at once. Campaign pays by level key, daily by date, practice pays nothing.
-export function settle(config: RunConfig, game: Game, level: Level, store: ProfileStore): Settlement {
-  // The tutorial banks nothing and has no next level.
-  if (config.kind === 'tutorial')
-    return { mode: 'tutorial', earned: 0, bank: store.current.bank, spent: game.spent, par: null, nextLevel: null, saveFailed: store.saveFailed };
-  const score = scoreOf(game).total;
+// What the profile says about the player's career, for the achievements that read it.
+function careerOf(p: Profile, today: string, tutorialDone: boolean): Career {
+  const biomes = new Set(Object.entries(p.levels).filter(([, r]) => r.cleared).map(([k]) => k.slice(0, k.lastIndexOf(':'))));
+  return {
+    goldLevels: Object.values(p.levels).filter((r) => r.bestMedal === 3).length,
+    streak: dailyStreak(p.dailies, today),
+    biomesCleared: biomes.size,
+    tutorialDone,
+  };
+}
+
+// Awards a finished run once and saves at once: the record, the medal, the bonus objective and any achievements the
+// run earned. Practice and tutorial runs bank nothing; the tutorial can still earn its achievement.
+export function settle(
+  config: RunConfig,
+  game: Game,
+  level: Level,
+  store: ProfileStore,
+  events: readonly GameEvent[],
+  today: string,
+): Settlement {
+  const outcome = game.outcome;
+  const index = levelIndexOf(config);
+  const par = index !== null ? LEVELS[index].par : null;
+  const medal = medalFor(outcome, par);
+  const objectiveDef = index !== null && config.kind !== 'tutorial' ? objectiveFor(index, level) : null;
+  // The bonus objective adds its share to the score when the saved run met it.
+  const objectiveHit = objectiveDef !== null && objectiveMet(objectiveDef, runSummary(events, outcome, level, { par }), outcome, game);
+  const base = scoreOf(game).total;
+  const score = objectiveHit ? Math.round(base * (1 + OBJECTIVE_BONUS)) : base;
+  const run: RunResult = { saved: outcome.saved, score, medal, spent: game.spent };
+  const key = config.kind === 'campaign' || config.kind === 'series' ? levelKeyOf(level) : null;
+  const previousBest =
+    config.kind === 'daily'
+      ? (store.current.dailies[config.date ?? '']?.bestScore ?? 0)
+      : key !== null
+        ? (store.current.levels[key]?.bestScore ?? store.current.best[key] ?? 0)
+        : 0;
+  const series = config.kind === 'series' && config.series ? advance(config.series, outcome.saved) : null;
+
   let earned = 0;
-  if (config.kind === 'campaign') {
-    const key = levelKeyOf(level);
-    store.update((p) => {
-      const r = award(p, key, score);
+  let newAchievements: Achievement[] = [];
+  let summary: RunSummary = runSummary(events, outcome, level, { par, career: careerOf(store.current, today, false) });
+  const tutorialDone = config.kind === 'tutorial' && outcome.saved;
+  store.update((p) => {
+    let next = p;
+    if (config.kind === 'campaign' || config.kind === 'series') {
+      const r = awardRun(next, levelKeyOf(level), run);
       earned = r.earned;
-      return r.profile;
-    });
-  } else if (config.kind === 'daily') {
-    const date = config.date ?? '';
-    store.update((p) => {
-      const r = awardDaily(p, date, score);
+      next = r.profile;
+    } else if (config.kind === 'daily') {
+      const r = awardDailyRun(next, config.date ?? '', index ?? 0, run);
       earned = r.earned;
-      return r.profile;
-    });
-  }
-  const index = config.kind === 'campaign' ? (config.level ?? 0) : null;
-  const unlockedNext = index !== null && index + 1 < LEVEL_COUNT && (store.current.best[levelKeyOf(level)] ?? 0) > 0;
+      next = r.profile;
+    }
+    if (series && seriesDone(series)) next = recordSeries(next, series.savedCount);
+    summary = runSummary(events, outcome, level, { par, career: careerOf(next, today, tutorialDone || next.achievements.includes('tutorial')) });
+    // Practice seeds bank nothing and earn no achievements.
+    if (config.kind === 'practice') return next;
+    const unlocked = unlockAchievements(next, summary);
+    newAchievements = unlocked.earned;
+    return unlocked.profile;
+  });
   return {
     mode: config.kind,
     earned,
     bank: store.current.bank,
     spent: game.spent,
-    par: index !== null && game.saved ? LEVELS[index].par : null,
-    nextLevel: unlockedNext && index !== null ? index + 1 : null,
+    par: outcome.saved ? par : null,
+    nextLevel: outcome.saved && index !== null && config.kind === 'campaign' && index + 1 < LEVEL_COUNT ? index + 1 : null,
     saveFailed: store.saveFailed,
+    score,
+    medal,
+    nextTarget: nextTarget(outcome, par),
+    previousBest,
+    objective: objectiveDef === null ? null : { text: describeObjective(objectiveDef), met: objectiveHit },
+    newAchievements,
+    series,
+    summary,
   };
 }

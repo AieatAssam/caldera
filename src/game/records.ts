@@ -320,6 +320,21 @@ export type BonusObjective =
   | { kind: 'no-deaths' }
   | { kind: 'under-budget'; fraction: number };
 
+// The objective's kind in words, from the index and seed alone: the campaign list shows it before a level is built.
+// It names the same kind objectiveFor picks (only the house number needs the building count).
+export function objectiveLabel(levelIndex: number, seed: number): string {
+  switch (fnv1a(`objective:${levelIndex}:${seed}`) % 4) {
+    case 0:
+      return 'keep a house standing';
+    case 1:
+      return 'hire no machines';
+    case 2:
+      return 'no one dead';
+    default:
+      return 'spend at most 75 % of the budget';
+  }
+}
+
 // The objective a level asks for, chosen from its index and seed (the same for every player).
 export function objectiveFor(levelIndex: number, level: Pick<Level, 'seed' | 'buildings'>): BonusObjective {
   const h = fnv1a(`objective:${levelIndex}:${level.seed}`);
@@ -332,6 +347,20 @@ export function objectiveFor(levelIndex: number, level: Pick<Level, 'seed' | 'bu
       return { kind: 'no-deaths' };
     default:
       return { kind: 'under-budget', fraction: 0.75 };
+  }
+}
+
+// The objective in words, for the briefing, the HUD and the debrief.
+export function describeObjective(obj: BonusObjective): string {
+  switch (obj.kind) {
+    case 'save-building':
+      return `keep house ${obj.building + 1} standing`;
+    case 'no-machines':
+      return 'hire no machines';
+    case 'no-deaths':
+      return 'no one dead';
+    case 'under-budget':
+      return `spend at most ${Math.round(obj.fraction * 100)} % of the budget`;
   }
 }
 

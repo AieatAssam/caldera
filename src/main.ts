@@ -1,6 +1,7 @@
 import { Mat } from './sim/materials';
 import { generateLevel } from './game/procgen';
 import { Game, type GameOptions, type Phase } from './game/game';
+import type { GameEvent } from './game/events';
 import { scoreOf } from './game/economy';
 import { LEVELS, LEVEL_COUNT, validatedLevel } from './game/levels';
 import { ASH_RADIUS, RAIN_RADIUS } from './game/hazards';
@@ -8,6 +9,7 @@ import { dailyIndex, STORAGE_KEY } from './game/meta';
 import { applyPlan, solve, type Plan } from './game/solver';
 import type { Level } from './game/level';
 import type { OrderSpec } from './game/orders';
+import { describeObjective, newSeries, objectiveFor, SERIES_LENGTH, seriesDone } from './game/records';
 import { Camera, project, type Vec3 } from './render/camera';
 import { meshChunks, WorldMesher } from './render/mesh';
 import {
@@ -27,19 +29,32 @@ import {
   type Cube,
 } from './render/overlay';
 import { villagerBytes } from './render/people';
-import { Fall, Smoke } from './render/particles';
-import { createRenderer, type Renderer } from './render/renderer';
-import { Hud, SPEEDS, type FocusTarget, type Session, type Speed } from './ui/hud';
+import { Fall, pointInstances, Smoke } from './render/particles';
+import { createRenderer, FreshCanvasRequired, type Renderer, type RendererOptions } from './render/renderer';
+import { createAudio, type Audio, type Listener } from './audio/engine';
+import { dangerOf } from './audio/danger';
+import { Hud, SPEEDS, type DebriefView, type FocusTarget, type RescuePip, type Session, type Speed } from './ui/hud';
 import { Tools, type Column } from './ui/tools';
 import { Menu } from './ui/menu';
 import { ForecastView } from './ui/forecast-view';
 import { capsOf, gameOptionsOf, OPEN_CAPS, type Caps } from './ui/caps';
-import { browserStorage, ProfileStore, settle, type Settlement } from './ui/progress';
+import { browserStorage, levelIndexOf, ProfileStore, settle, type Settlement } from './ui/progress';
 import { localIsoDate, parseRoute, routeSearch, type RunConfig } from './ui/route';
 import { Coach } from './ui/coach';
 import { FrameClock } from './ui/clock';
 import { PauseMenu } from './ui/pause';
-import { loadSettings, reducedMotion, renderRatio, saveSettings, type Settings } from './ui/settings';
+import { findingsOf, timelineOf } from './ui/debrief';
+import { bindSound } from './ui/sound';
+import {
+  loadSettings,
+  loadVolumes,
+  reducedMotion,
+  renderRatio,
+  saveSettings,
+  saveVolumes,
+  type Settings,
+} from './ui/settings';
+import type { Volumes } from './audio/math';
 
 const TICK_MS = 1000 / 30;
 const MAX_TICKS_PER_FRAME = 8;
@@ -62,6 +77,8 @@ const ATTRACT_RAD_PER_MS = (2 * Math.PI) / 100_000;
 const TUTORIAL_LEVEL = 0;
 // The title screen's attract view: the first validated level.
 const BACKDROP_LEVEL = 0;
+// Achievement and rescue toasts stay this long.
+const TOAST_MS = 4000;
 
 interface Point {
   readonly x: number;
@@ -101,16 +118,18 @@ interface Run {
   readonly night: boolean;
   readonly committed: { id: number; spec: OrderSpec }[]; // orders placed in Survey or Preparation, for retry with plan
   readonly mapLabels: MapLabel[];
+  readonly events: GameEvent[]; // every event of the run, drained once a frame, for the debrief
   hud: Hud | null;
   tools: Tools | null;
   coach: Coach | null;
   shakeUntil: number;
   shaken: boolean;
   settled: boolean;
+  chainOver: boolean; // a rescue run whose chain ended with this island
 }
 
 interface CalderaDebug {
-  readonly screen: 'menu' | 'campaign' | 'workshop' | 'game';
+  readonly screen: 'menu' | 'campaign' | 'workshop' | 'achievements' | 'settings' | 'game';
   readonly bank: number;
   readonly unlocked: readonly string[];
   readonly level: number | null; // campaign or daily level index
@@ -120,6 +139,8 @@ interface CalderaDebug {
   readonly frames: number;
   readonly hash: string;
   readonly renderer: 'webgl2' | 'webgpu';
+  readonly rendererLost: boolean; // the GPU context is gone and the game is paused until it is restored
+  readonly audioState: 'locked' | 'running' | 'suspended';
   readonly fx: boolean;
   readonly phase: Phase;
   readonly alive: number;
@@ -171,13 +192,9 @@ function levelFor(config: RunConfig): Level {
       return validatedLevel(TUTORIAL_LEVEL);
     case 'practice':
       return generateLevel(config.seed ?? 1, config.options ?? {});
+    case 'series':
+      return validatedLevel(levelIndexOf(config) ?? 0);
   }
-}
-
-function indexOf(config: RunConfig): number | null {
-  if (config.kind === 'campaign') return config.level ?? 0;
-  if (config.kind === 'daily') return dailyIndex(config.date ?? '', LEVEL_COUNT);
-  return null;
 }
 
 function modeOf(config: RunConfig, index: number | null): string {
@@ -190,7 +207,20 @@ function modeOf(config: RunConfig, index: number | null): string {
       return 'TUTORIAL';
     case 'practice':
       return 'PRACTICE';
+    case 'series':
+      return `RESCUE ${(config.series?.index ?? 0) + 1} OF ${SERIES_LENGTH}`;
   }
+}
+
+// A fresh rescue chain for a key (a date or a seed): the same key always gives the same three islands.
+function seriesConfig(key: string, autoplan: boolean): RunConfig {
+  return { kind: 'series', seriesKey: key, series: newSeries(key, LEVEL_COUNT), seriesTotal: 0, autoplan };
+}
+
+// The bonus objective a run asks for, in words, for the HUD. Null on routes without a campaign level.
+function objectiveText(config: RunConfig, index: number | null, level: Level): string | null {
+  if (index === null || config.kind === 'tutorial' || config.kind === 'practice') return null;
+  return describeObjective(objectiveFor(index, level));
 }
 
 async function main(): Promise<void> {
@@ -206,7 +236,7 @@ async function main(): Promise<void> {
 
   const canvasEl = document.getElementById('game');
   if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error('caldera: missing #game canvas element in index.html');
-  const canvas = canvasEl;
+  let canvas: HTMLCanvasElement = canvasEl;
   const uiRoot = document.getElementById('ui');
   if (!(uiRoot instanceof HTMLElement)) throw new Error('caldera: missing #ui element in index.html');
   const screenRoot = document.getElementById('screen');
@@ -215,13 +245,24 @@ async function main(): Promise<void> {
   if (!(pauseRoot instanceof HTMLElement)) throw new Error('caldera: missing #pause element in index.html');
   const saveNotice = document.getElementById('save-notice');
   if (!(saveNotice instanceof HTMLElement)) throw new Error('caldera: missing #save-notice element in index.html');
+  const gpuNotice = document.getElementById('gpu-notice');
+  if (!(gpuNotice instanceof HTMLElement)) throw new Error('caldera: missing #gpu-notice element in index.html');
+  const toastEl = document.getElementById('toast');
+  if (!(toastEl instanceof HTMLElement)) throw new Error('caldera: missing #toast element in index.html');
 
   const storage = browserStorage();
   const store = new ProfileStore(storage, globalThis.navigator?.locks ?? null);
   let settings = loadSettings(storage);
+  let volumes = loadVolumes(storage);
   // The one place the clock is read: today's local date, for the Daily button.
   const today = localIsoDate(new Date());
-  const renderer: Renderer = await createRenderer(canvas, prefer);
+  const audio: Audio = createAudio({ basePath: './audio/' });
+  audio.setVolumes(volumes);
+  audio.setMuted(settings.mute);
+  bindSound(audio);
+
+  let renderer: Renderer;
+  let rendererLost = false;
   const camera = new Camera();
   const motionReduced = (): boolean => reducedMotion(settings, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const session: Session = {
@@ -238,6 +279,7 @@ async function main(): Promise<void> {
   let last = performance.now();
   let lastViewProj = camera.viewProj(1);
   let run: Run;
+  let toastTimer = 0;
 
   const aspect = (): number => canvas.width / canvas.height;
   const clientToNdc = (clientX: number, clientY: number): [number, number] => {
@@ -255,10 +297,131 @@ async function main(): Promise<void> {
     return [((nx + 1) / 2) * canvas.clientWidth, ((1 - ny) / 2) * canvas.clientHeight];
   };
 
+  // Every pointer and wheel handler of the game canvas. A replaced canvas gets them again.
+  const bindCanvas = (c: HTMLCanvasElement): void => {
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('pointerdown', (e) => {
+      if (!run.config || pause.isOpen) return;
+      if (run.tools?.pointerDown(e)) {
+        c.setPointerCapture(e.pointerId);
+        return;
+      }
+      panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      c.setPointerCapture(e.pointerId);
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!run.config) return;
+      run.tools?.pointerMove(e);
+      if (!panFrom || panFrom.id !== e.pointerId) return;
+      camera.pan((e.clientX - panFrom.x) / window.innerWidth, (e.clientY - panFrom.y) / window.innerHeight);
+      panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    });
+    c.addEventListener('pointerup', (e) => {
+      if (!run.config) return;
+      run.tools?.pointerUp(e);
+      if (panFrom?.id === e.pointerId) panFrom = null;
+    });
+    // pointercancel and lost capture abort the gesture: nothing is ordered.
+    const abortPointer = (e: PointerEvent): void => {
+      run.tools?.pointerCancel(e);
+      if (panFrom?.id === e.pointerId) panFrom = null;
+    };
+    c.addEventListener('pointercancel', abortPointer);
+    c.addEventListener('lostpointercapture', abortPointer);
+    c.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        if (!run.config) return;
+        const [nx, ny] = clientToNdc(e.clientX, e.clientY);
+        camera.zoomAt(Math.exp(e.deltaY * 0.001), nx, ny);
+        tween = null;
+      },
+      { passive: false },
+    );
+  };
+
+  // Puts a fresh canvas in the page's place: a canvas that holds a WebGPU context cannot be reused for WebGL2.
+  const replaceCanvas = (): void => {
+    const fresh = document.createElement('canvas');
+    fresh.id = 'game';
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    bindCanvas(fresh);
+  };
+
+  const rendererOptions = (): RendererOptions => ({ renderScale: settings.renderScale });
+  // Creates the renderer. A canvas that cannot take WebGL2 is replaced once, and WebGL2 is asked for on the new one.
+  const buildRenderer = async (): Promise<Renderer> => {
+    try {
+      return await createRenderer(canvas, prefer, rendererOptions());
+    } catch (err) {
+      if (!(err instanceof FreshCanvasRequired)) throw err;
+      replaceCanvas();
+      return createRenderer(canvas, 'webgl2', rendererOptions());
+    }
+  };
+
+  const showGpuNotice = (text: string | null): void => {
+    gpuNotice.hidden = text === null;
+    gpuNotice.textContent = text ?? '';
+  };
+  const reuploadMeshes = (): void => {
+    if (!run) return;
+    run.mesher.meshes.forEach((mesh, i) => renderer.uploadRegion(i, mesh));
+  };
+  // Builds a renderer on a fresh canvas and gives it the current world again.
+  const rebuildRenderer = async (): Promise<void> => {
+    replaceCanvas();
+    renderer = await buildRenderer();
+    bindRenderer(renderer);
+    reuploadMeshes();
+    rendererLost = false;
+    showGpuNotice(null);
+    resize();
+  };
+  // The renderer is lost: the game pauses, the GPU is rebuilt once in place, and a fresh canvas is the fallback.
+  const onRendererLost = (reason: string): void => {
+    if (rendererLost) return;
+    rendererLost = true;
+    showGpuNotice(`Graphics were lost (${reason}). Restoring; the game is paused.`);
+    void restoreRenderer();
+  };
+  const restoreRenderer = async (): Promise<void> => {
+    let ok = false;
+    try {
+      ok = await renderer.recreate();
+    } catch (err) {
+      console.error('caldera: renderer recreate failed', err);
+    }
+    if (ok) {
+      rendererLost = false;
+      showGpuNotice(null);
+      resize();
+      return;
+    }
+    try {
+      await rebuildRenderer();
+    } catch (err) {
+      console.error('caldera: renderer rebuild failed', err);
+      showGpuNotice('Graphics could not be restored. Reload the page to continue.');
+    }
+  };
+  const bindRenderer = (r: Renderer): void => r.onLost(onRendererLost);
+
+  bindCanvas(canvas);
+  renderer = await buildRenderer();
+  bindRenderer(renderer);
+
   // Records an order the game accepted, so retry with plan can restore it. Only Survey and Preparation count.
   const placeOrder = (r: Run, spec: OrderSpec): boolean => {
     const order = r.game.orders.add(spec);
-    if (!order) return false;
+    if (!order) {
+      audio.ui('reject');
+      r.hud?.flash(r.game.orders.lastRejection ?? 'Order rejected');
+      return false;
+    }
+    audio.ui('confirm');
     r.hud?.record(order.id, spec);
     if (spec.kind !== 'evacuate' && (r.game.phase === 'survey' || r.game.phase === 'prepare')) r.committed.push({ id: order.id, spec });
     return true;
@@ -324,25 +487,35 @@ async function main(): Promise<void> {
   };
 
   // The retry rebuilds the same config; the fresh run keeps the orders the previous attempt committed when asked.
+  // A rescue chain that has ended starts again from its first island.
   const retry = (withPlan: boolean): void => {
     const r = run;
     if (!r.config) return;
+    if (r.chainOver && r.config.kind === 'series') {
+      startRun(seriesConfig(r.config.seriesKey ?? '', r.config.autoplan ?? false));
+      return;
+    }
     const blueprint = withPlan ? liveCommitted(r).map((c) => c.spec) : undefined;
     startRun({ ...r.config, blueprint });
   };
 
   const hudActions = {
     focus,
+    look: (x: number, z: number): void => {
+      if (run.config) moveTo(fitView(columnPoints(run.game, x, z), FOCUS_SPAN, false), true);
+    },
     retry,
     start: (config: RunConfig): void => startRun(config),
     menu: (): void => endRun(),
+    mute: (): void => applySettings({ ...settings, mute: !settings.mute }),
   };
 
   // Builds one run. The HUD and labels are made only for an interactive run; the backdrop only draws the world.
   const createRun = (config: RunConfig | null, dev: boolean): Run => {
     const level = config ? levelFor(config) : validatedLevel(BACKDROP_LEVEL);
-    const plan = config && (config.kind === 'campaign' || config.kind === 'tutorial') && config.autoplan ? autoplanFor(level) : null;
-    // Campaign and daily runs are played with the profile's loadout; the raw seed path and the title view get everything.
+    const autoplan = config !== null && (config.kind === 'campaign' || config.kind === 'tutorial' || config.kind === 'series') && config.autoplan === true;
+    const plan = autoplan ? autoplanFor(level) : null;
+    // Campaign, daily and rescue runs are played with the profile's loadout; the raw seed path and the title view get everything.
     const campaignLike = config !== null && config.kind !== 'practice';
     const caps: Caps = campaignLike ? capsOf(store.current) : OPEN_CAPS;
     const options: GameOptions | undefined = campaignLike ? gameOptionsOf(caps) : undefined;
@@ -359,7 +532,7 @@ async function main(): Promise<void> {
     const village = villageOf(game);
     const r: Run = {
       config,
-      index: config ? indexOf(config) : null,
+      index: config ? levelIndexOf(config) : null,
       level,
       game,
       mesher: new WorldMesher(game.world, game.buildings),
@@ -372,12 +545,14 @@ async function main(): Promise<void> {
       night: level.modifiers?.includes('night') ?? false,
       committed: [],
       mapLabels: [],
+      events: [],
       hud: null,
       tools: null,
       coach: null,
       shakeUntil: 0,
       shaken: false,
       settled: false,
+      chainOver: false,
     };
     if (!config) return r;
     r.tools = new Tools({
@@ -385,13 +560,24 @@ async function main(): Promise<void> {
       caps,
       pick,
       submit: (spec) => {
-        // The order book reports no reason for a refusal yet, so the text is generic.
-        if (!placeOrder(r, spec)) r.hud?.flash('Order rejected');
+        placeOrder(r, spec);
       },
-      reject: (message) => r.hud?.flash(message),
+      reject: (message) => {
+        audio.ui('reject');
+        r.hud?.flash(message);
+      },
       now: () => performance.now(),
     });
     const counter = config.kind === 'campaign' && r.index !== null ? LEVELS[r.index].counter : null;
+    const bestDaily = config.kind === 'daily' ? (store.current.dailies[config.date ?? '']?.bestScore ?? 0) : 0;
+    const chain = config.kind === 'series' ? config.series : undefined;
+    const rescue =
+      chain !== undefined
+        ? {
+            pips: Array.from({ length: SERIES_LENGTH }, (_, i): RescuePip => (i < chain.index ? 'done' : i === chain.index ? 'current' : 'todo')),
+            runningTotal: config.seriesTotal ?? 0,
+          }
+        : null;
     r.hud = new Hud(uiRoot, {
       game,
       tools: r.tools,
@@ -401,6 +587,10 @@ async function main(): Promise<void> {
       actions: hudActions,
       mode: modeOf(config, r.index),
       counter,
+      objective: objectiveText(config, r.index, level),
+      beat: bestDaily > 0 ? bestDaily : null,
+      rescue,
+      muted: settings.mute,
     });
     // The tutorial's coach panel is added after the HUD, which rebuilds the root's markup.
     if (config.kind === 'tutorial') r.coach = new Coach(appendElement(uiRoot, 'coach'), game, () => endRun());
@@ -480,10 +670,22 @@ async function main(): Promise<void> {
     retry(false);
   };
 
+  // Settings change in place: the sound, the top-bar mute, both menus and, for a new render scale, the renderer.
   const applySettings = (next: Settings): void => {
+    const scaleChanged = next.renderScale !== settings.renderScale;
     settings = next;
     saveSettings(storage, next);
-    resize();
+    audio.setMuted(next.mute);
+    run.hud?.setMuted(next.mute);
+    pause.setSettings(next);
+    menu.setSettings(next);
+    if (scaleChanged) rebuildRenderer().catch((err: unknown) => console.error('caldera: render scale change failed', err));
+    else resize();
+  };
+  const applyVolumes = (next: Volumes): void => {
+    volumes = next;
+    saveVolumes(storage, next);
+    audio.setVolumes(next);
   };
 
   const pause = new PauseMenu(
@@ -498,11 +700,20 @@ async function main(): Promise<void> {
       },
       menu: () => endRun(),
       settings: applySettings,
+      volumes: applyVolumes,
     },
     settings,
+    volumes,
   );
 
-  const menu = new Menu(screenRoot, store, today, { start: (config) => startRun(config) });
+  const menu = new Menu(
+    screenRoot,
+    store,
+    today,
+    { start: (config) => startRun(config), settings: { settings: applySettings, volumes: applyVolumes } },
+    settings,
+    volumes,
+  );
   store.subscribe(() => {
     menu.refresh();
     saveNotice.hidden = !store.saveFailed;
@@ -524,7 +735,7 @@ async function main(): Promise<void> {
 
   // Survey labels and the quake's shake use the live view; the tween and labels update every frame.
   const resize = (): void => {
-    const dpr = renderRatio(settings, window.devicePixelRatio);
+    const dpr = renderRatio(window.devicePixelRatio);
     renderer.resize(Math.round(window.innerWidth * dpr), Math.round(window.innerHeight * dpr));
   };
   window.addEventListener('resize', resize);
@@ -556,47 +767,10 @@ async function main(): Promise<void> {
     return overlayBytes;
   };
 
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!run.config || pause.isOpen) return;
-    if (run.tools?.pointerDown(e)) {
-      canvas.setPointerCapture(e.pointerId);
-      return;
-    }
-    panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    canvas.setPointerCapture(e.pointerId);
+  document.addEventListener('visibilitychange', () => {
+    clock.reset();
+    audio.setHidden(document.hidden);
   });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!run.config) return;
-    run.tools?.pointerMove(e);
-    if (!panFrom || panFrom.id !== e.pointerId) return;
-    camera.pan((e.clientX - panFrom.x) / window.innerWidth, (e.clientY - panFrom.y) / window.innerHeight);
-    panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
-  });
-  canvas.addEventListener('pointerup', (e) => {
-    if (!run.config) return;
-    run.tools?.pointerUp(e);
-    if (panFrom?.id === e.pointerId) panFrom = null;
-  });
-  // pointercancel and lost capture abort the gesture: nothing is ordered.
-  const abortPointer = (e: PointerEvent): void => {
-    run.tools?.pointerCancel(e);
-    if (panFrom?.id === e.pointerId) panFrom = null;
-  };
-  canvas.addEventListener('pointercancel', abortPointer);
-  canvas.addEventListener('lostpointercapture', abortPointer);
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      if (!run.config) return;
-      const [nx, ny] = clientToNdc(e.clientX, e.clientY);
-      camera.zoomAt(Math.exp(e.deltaY * 0.001), nx, ny);
-      tween = null;
-    },
-    { passive: false },
-  );
-  document.addEventListener('visibilitychange', () => clock.reset());
   window.addEventListener('keydown', (e) => {
     // A held Enter or Space would click a focused button again and again: the first press still works.
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
@@ -604,6 +778,11 @@ async function main(): Promise<void> {
     if (!run.config) return;
     if (pause.isOpen) {
       if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) pause.close();
+      return;
+    }
+    // The debrief's Enter: the primary action, unless a focused button already takes the key.
+    if (run.settled && e.key === 'Enter' && !e.repeat && !(document.activeElement instanceof HTMLButtonElement)) {
+      if (run.hud?.activatePrimary()) e.preventDefault();
       return;
     }
     if (e.code === 'Escape') {
@@ -629,6 +808,23 @@ async function main(): Promise<void> {
     } else run.tools?.key(e);
   });
 
+  // The audio listener is the camera: its target on the ground, its zoom and its yaw.
+  const listener = (): Listener => ({
+    x: camera.target[0],
+    z: camera.target[2],
+    zoom: camera.zoom,
+    yaw: Math.PI / 4 + camera.quarter * (Math.PI / 2) + camera.spin,
+  });
+
+  const showToast = (text: string): void => {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.hidden = true;
+    }, TOAST_MS);
+  };
+
   const frame = (now: number): void => {
     const dt = now - last;
     last = now;
@@ -637,7 +833,7 @@ async function main(): Promise<void> {
     if (!r.config) camera.spin += dt * ATTRACT_RAD_PER_MS;
     const paused = session.paused || pause.isOpen;
     const rate = (): number => {
-      if (!r.config || paused || g.world.tick >= stopAt) return 0;
+      if (!r.config || paused || rendererLost || g.world.tick >= stopAt) return 0;
       if (g.phase === 'prepare') return session.speed;
       // Eruption is always 1x; the speed multiplier applies to preparation only.
       return g.phase === 'eruption' ? 1 : 0;
@@ -650,6 +846,12 @@ async function main(): Promise<void> {
       return true;
     });
     droppedTicks += stepped.dropped;
+    // The events since the last frame: drained once, kept for the debrief, and played.
+    const events = g.drainEvents();
+    if (events.length > 0) {
+      for (const e of events) r.events.push(e);
+      if (r.config) audio.events(events, listener());
+    }
     const level = r.level;
     if (level.quakeTick !== undefined && !r.shaken && g.phase === 'eruption' && g.phaseTick >= level.quakeTick) {
       r.shaken = true;
@@ -657,8 +859,12 @@ async function main(): Promise<void> {
     }
     if (r.config && !r.settled && g.phase === 'over') {
       r.settled = true;
-      const result = settle(r.config, g, level, store);
-      r.hud?.showEnd(result, nextRun(r, result), liveCommitted(r).length);
+      const result = settle(r.config, g, level, store, r.events, today);
+      r.chainOver = result.series !== null && seriesDone(result.series);
+      audio.outcome(g.saved);
+      if (g.saved && result.medal > 0) audio.ui('medal');
+      if (result.newAchievements.length > 0) showToast(`Achievement: ${result.newAchievements.map((a) => a.title).join(', ')}`);
+      r.hud?.showEnd(debriefOf(r, result));
       fitCameraToIsland();
     }
     if (tween) {
@@ -672,6 +878,14 @@ async function main(): Promise<void> {
 
     const weatherOn = g.phase === 'prepare' || g.phase === 'eruption';
     const frameSec = Math.min(dt, 100) / 1000;
+    audio.frame({
+      phase: r.config ? g.phase : 'survey',
+      danger: r.config ? dangerOf(g) : 0,
+      paused,
+      rain: r.rain !== null && weatherOn,
+      night: r.night,
+      biome: level.biome ?? 'jungle',
+    });
     if (r.rain && weatherOn) r.rain.update(frameSec);
     if (r.ash && g.phase === 'eruption') r.ash.update(frameSec);
     for (const m of r.mapLabels) {
@@ -696,10 +910,13 @@ async function main(): Promise<void> {
       if (r.tools.hover) translucent.push(...cursorCubes(g.terrain, r.tools.hover.x + r.tools.hover.z * g.world.w));
     }
     const overlays = r.config && g.phase === 'survey' ? surveyBytes(r) : NO_BYTES;
+    // Smoke, rain and ash go out as camera-facing billboards (one instance per point). Overlays and the translucent
+    // cubes stay cube meshes.
     const falling: Uint8Array[] = [];
     if (r.rain && weatherOn) falling.push(r.rain.vertices());
     if (r.ash && g.phase === 'eruption') falling.push(r.ash.vertices());
-    renderer.uploadParticles(concatBytes([r.smoke.vertices(), overlays, cubeBytes(translucent), ...falling]));
+    renderer.uploadParticles(concatBytes([overlays, cubeBytes(translucent)]));
+    renderer.uploadBillboards(pointInstances(concatBytes([r.smoke.vertices(), ...falling])));
 
     // The quake's shake offsets the target for this draw only, so panning and the labels keep the true view.
     const rest = camera.target;
@@ -709,20 +926,58 @@ async function main(): Promise<void> {
     }
     lastViewProj = camera.viewProj(aspect());
     camera.target = rest;
-    renderer.draw(lastViewProj, now / 1000);
+    if (!rendererLost) renderer.draw(lastViewProj, now / 1000);
     r.hud?.update();
     frames++;
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 
-  // What follows a finished run: the next campaign level once unlocked, or the next practice seed.
+  // What the debrief shows for a settled run: the findings, the timeline, the buttons and the rescue line.
+  function debriefOf(r: Run, result: Settlement): DebriefView {
+    const c = r.config;
+    const series = result.series;
+    const runningTotal = (c?.seriesTotal ?? 0) + (r.game.saved ? result.score : 0);
+    let seriesLine: string | null = null;
+    if (c?.kind === 'series' && series) {
+      const best = store.current.seriesBest;
+      seriesLine = seriesDone(series)
+        ? `Rescue over: ${series.savedCount} of ${SERIES_LENGTH} islands saved, best chain ${best}, total ${runningTotal}`
+        : `Rescue: ${series.savedCount} of ${SERIES_LENGTH} islands saved, running total ${runningTotal}`;
+    }
+    return {
+      settlement: result,
+      findings: findingsOf(r.events, r.village),
+      marks: timelineOf(r.events),
+      next: nextRun(r, result),
+      planCount: liveCommitted(r).length,
+      retryLabel: retryLabelOf(r, result),
+      seriesLine,
+    };
+  }
+
+  // The button that replays the run: the seed for practice, the chain for a finished rescue, the island otherwise.
+  function retryLabelOf(r: Run, result: Settlement): string {
+    if (result.mode === 'practice') return 'Retry seed';
+    if (r.chainOver) return 'Rescue again';
+    if (result.mode === 'series') return 'Retry island';
+    return 'Retry';
+  }
+
+  // What follows a finished run: the next campaign level, the next rescue island, or the next practice seed. Only a
+  // saved village moves on.
   function nextRun(r: Run, result: Settlement): { label: string; config: RunConfig } | null {
     const c = r.config;
     if (!c) return null;
     if (c.kind === 'campaign' && result.nextLevel !== null)
-      return { label: 'Next level', config: { kind: 'campaign', level: result.nextLevel, autoplan: false } };
-    if (c.kind === 'practice') return { label: 'Next seed', config: { kind: 'practice', seed: (c.seed ?? 1) + 1, options: c.options } };
+      return { label: 'Next level', config: { kind: 'campaign', level: result.nextLevel, autoplan: c.autoplan ?? false } };
+    if (c.kind === 'series' && result.series !== null && !seriesDone(result.series))
+      return {
+        label: 'Next island',
+        config: { ...c, series: result.series, seriesTotal: (c.seriesTotal ?? 0) + result.score, blueprint: undefined },
+      };
+    if (c.kind === 'practice')
+      return { label: 'Next seed', config: { kind: 'practice', seed: (c.seed ?? 1) + 1, options: c.options } };
     return null;
   }
 
@@ -761,7 +1016,15 @@ async function main(): Promise<void> {
     get hash() {
       return run.game.hash();
     },
-    renderer: renderer.kind,
+    get renderer() {
+      return renderer.kind;
+    },
+    get rendererLost() {
+      return rendererLost;
+    },
+    get audioState() {
+      return audio.state;
+    },
     fx,
     get phase() {
       return run.game.phase;
@@ -996,10 +1259,10 @@ function ashOf(level: Level, world: Game['world']): Fall {
     x1: Math.min(world.w - 1, level.vents[0].x + ASH_RADIUS),
     z1: Math.min(world.d - 1, level.vents[0].z + ASH_RADIUS),
     top: 18,
-    speed: 1.6,
+    speed: 1.2,
     drift: 0.8,
     half: [0.05, 0.05, 0.05],
-    rgba: [190, 190, 186, 230],
+    rgba: [64, 62, 60, 230],
     seed: 0xa511,
   });
 }

@@ -3,11 +3,15 @@
 import { LEVEL_COUNT } from '../game/levels';
 import type { Biome, Hazard, LevelOptions, Modifier } from '../game/level';
 import type { OrderSpec } from '../game/orders';
+import { newSeries, type SeriesRun } from '../game/records';
 
 export interface RunConfig {
-  kind: 'campaign' | 'daily' | 'practice' | 'tutorial';
+  kind: 'campaign' | 'daily' | 'practice' | 'tutorial' | 'series';
   level?: number; // campaign: index into LEVELS
   date?: string; // daily: local ISO date
+  seriesKey?: string; // series: the key the chain is drawn from (a date or a seed); the same key gives the same islands
+  series?: SeriesRun; // series: the chain as far as it has been played
+  seriesTotal?: number; // series: the score of the islands already saved in this chain
   seed?: number; // practice: generated level seed
   options?: LevelOptions; // practice: biome, hazards and modifiers
   autoplan?: boolean; // campaign and tutorial: play the solver's plan (test and demo hook)
@@ -20,7 +24,7 @@ const HAZARDS: readonly Hazard[] = ['lava', 'lahar', 'flood', 'ashfall', 'wildfi
 const MODIFIERS: readonly Modifier[] = ['secondVent', 'quake', 'rain', 'night'];
 const MAX_SEED = 0x7fffffff;
 // Keys that name a run; every other query parameter is a dev or display hook and survives navigation.
-const ROUTE_KEYS = ['level', 'daily', 'tutorial', 'seed', 'autoplan', 'biome', 'hazards', 'modifiers', 'phase'] as const;
+const ROUTE_KEYS = ['level', 'daily', 'series', 'tutorial', 'seed', 'autoplan', 'biome', 'hazards', 'modifiers', 'phase'] as const;
 
 function oneOf<T extends string>(value: string, allowed: readonly T[]): value is T {
   return (allowed as readonly string[]).includes(value);
@@ -54,6 +58,9 @@ export function parseRoute(search: string): RunConfig | null {
   const autoplan = params.get('autoplan') === '1';
   const daily = params.get('daily');
   if (daily !== null && isCalendarDate(daily)) return { kind: 'daily', date: daily };
+  const series = params.get('series');
+  if (series !== null && (ISO_DATE.test(series) || /^\d{1,10}$/.test(series)))
+    return { kind: 'series', seriesKey: series, series: newSeries(series, LEVEL_COUNT), autoplan };
   if (params.get('tutorial') === '1') return { kind: 'tutorial', autoplan };
   const level = params.get('level');
   if (level !== null && /^\d+$/.test(level) && Number(level) < LEVEL_COUNT)
@@ -75,6 +82,10 @@ export function routeSearch(current: string, config: RunConfig | null): string {
     params.set('level', String(config.level ?? 0));
     if (config.autoplan) params.set('autoplan', '1');
   } else if (config?.kind === 'daily') params.set('daily', config.date ?? '');
+  else if (config?.kind === 'series') {
+    params.set('series', config.seriesKey ?? '');
+    if (config.autoplan) params.set('autoplan', '1');
+  }
   else if (config?.kind === 'tutorial') {
     params.set('tutorial', '1');
     if (config.autoplan) params.set('autoplan', '1');

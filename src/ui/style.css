@@ -878,8 +878,9 @@ progress.bar::-moz-progress-bar {
   .top {
     height: auto;
     flex-wrap: wrap;
-    gap: 2px 12px;
-    padding: 6px 8px;
+    gap: 0 10px;
+    padding: 4px 8px;
+    font-size: 11px;
   }
 
   .orders {
@@ -973,5 +974,303 @@ progress.bar::-moz-progress-bar {
     right: 8px;
     bottom: 8px;
     flex-wrap: wrap;
+  }
+}
+
+/* Debrief: medal, next target, what went wrong, timeline, achievements. */
+.end-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.end-head h1 {
+  margin: 0;
+}
+
+.medal {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.medal[data-medal="bronze"] {
+  color: #d08a52;
+}
+
+.medal[data-medal="silver"] {
+  color: #d5dde6;
+}
+
+.medal[data-medal="gold"] {
+  color: var(--amber);
+}
+
+.end-target {
+  margin: 0 0 10px;
+  color: var(--cyan);
+  font-size: 13px;
+}
+
+.end-target:empty {
+  display: none;
+}
+
+.end-achievements {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--amber);
+  font-size: 12px;
+}
+
+.end-wrong {
+  margin-top: 12px;
+}
+
+.end-wrong ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.end-wrong li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.show-me {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.timeline {
+  position: relative;
+  height: 14px;
+  margin: 14px 0 4px;
+  background: var(--track);
+  border-radius: 2px;
+}
+
+.timeline .mark {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  margin-left: -1px;
+  background: var(--dim);
+}
+
+.timeline .mark-breach {
+  background: var(--amber);
+}
+
+.timeline .mark-loss {
+  background: var(--red);
+}
+
+.timeline .mark-death {
+  background: var(--red);
+  width: 2px;
+}
+
+.timeline .mark-blast {
+  background: var(--cyan);
+}
+
+.end-series {
+  color: var(--cyan);
+}
+
+/* Top bar: bonus, personal best, rescue pips and the speaker button. */
+.pips {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+
+.pip {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--dim);
+  border-radius: 50%;
+}
+
+.pip-done {
+  background: var(--cyan);
+  border-color: var(--cyan);
+}
+
+.pip-current {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+
+.pip-lost {
+  border-color: var(--red);
+  background: var(--red);
+}
+
+.speaker {
+  font-size: 11px;
+  padding: 2px 8px;
+  align-self: center;
+}
+
+.speaker[aria-pressed="true"] {
+  color: var(--dim);
+}
+
+/* Notices: graphics restore and the achievement toast. */
+#gpu-notice,
+#toast {
+  position: fixed;
+  left: 50%;
+  top: 60px;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(520px, calc(100vw - 24px));
+  padding: 10px 16px;
+  background: var(--panel);
+  border: 1px solid var(--amber);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: center;
+}
+
+#toast {
+  top: auto;
+  bottom: 84px;
+  border-color: var(--cyan);
+}
+
+/* Campaign list: medals, the next level and the totals. */
+.levels .medal-0 {
+  color: var(--dim);
+}
+
+.levels .medal-1 {
+  color: #d08a52;
+}
+
+.levels .medal-2 {
+  color: #d5dde6;
+}
+
+.levels .medal-3 {
+  color: var(--amber);
+}
+
+.levels tr.next td {
+  color: var(--ink);
+  background: var(--track);
+}
+
+.medal-total {
+  font-size: 13px;
+  color: var(--amber);
+}
+
+.daily-line {
+  margin: 8px 0 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.menu-actions button.primary {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+/* Achievements. */
+.achievement-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.achievement-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+}
+
+.achievement-list p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.achievement-list li.unlocked strong {
+  color: var(--amber);
+}
+
+.achievement-list .ach-state {
+  color: var(--dim);
+  font-size: 11px;
+}
+
+/* Settings and Credits (title and pause). */
+.settings-panel {
+  display: grid;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.settings-panel .slider-row {
+  display: grid;
+  grid-template-columns: 90px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.credits {
+  max-height: 40vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.credit-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.credit-list li {
+  margin-bottom: 6px;
+}
+
+@media (max-width: 719px) {
+  .end-actions {
+    flex-wrap: wrap;
+  }
+
+  .end-actions button {
+    flex: 1 1 45%;
+  }
+
+  #toast {
+    bottom: 120px;
   }
 }

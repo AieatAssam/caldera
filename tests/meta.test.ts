@@ -1,14 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { LEVELS } from '../src/game/levels';
-import type { RunSummary } from '../src/game/records';
+import type { RunResult, RunSummary } from '../src/game/records';
+
+const WIN = (score: number): RunResult => ({ saved: true, score, medal: 1, spent: 0 });
 import {
   UNLOCKS,
   DAILY_BONUS,
   STORAGE_KEY,
   freshProfile,
   levelKey,
-  award,
-  awardDaily,
   awardRun,
   awardDailyRun,
   unlockAchievements,
@@ -20,7 +20,6 @@ import {
   loadoutOf,
   dailySeed,
   dailyIndex,
-  dailyBiome,
   serialize,
   parse,
   load,
@@ -56,32 +55,28 @@ describe('unlock table', () => {
   });
 });
 
-describe('award', () => {
+describe('awardRun improvements', () => {
   const key = levelKey('jungle', 7);
+  const saved = (score: number): RunResult => ({ saved: true, score, medal: 1, spent: 0 });
 
-  it('pays the full score on first play', () => {
-    const { profile, earned } = award(freshProfile(), key, 420);
-    expect(earned).toBe(420);
-    expect(profile.bank).toBe(420);
-    expect(profile.lifetime).toBe(420);
-    expect(profile.best[key]).toBe(420);
-  });
-
-  it('pays only the improvement on replay, and nothing for a lower score', () => {
-    const first = award(freshProfile(), key, 420).profile;
-    const better = award(first, key, 500);
+  it('pays the full score on first win, then only the improvement on replay', () => {
+    const first = awardRun(freshProfile(), key, saved(420));
+    expect(first.earned).toBe(420);
+    expect(first.profile.bank).toBe(420);
+    expect(first.profile.best[key]).toBe(420);
+    const better = awardRun(first.profile, key, saved(500));
     expect(better.earned).toBe(80);
     expect(better.profile.bank).toBe(500);
-    const worse = award(better.profile, key, 100);
+    const worse = awardRun(better.profile, key, saved(100));
     expect(worse.earned).toBe(0);
     expect(worse.profile.best[key]).toBe(500);
     expect(worse.profile.bank).toBe(500);
   });
 
   it('never pays negative or non-finite scores and never lowers best', () => {
-    const base = award(freshProfile(), key, 300).profile;
+    const base = awardRun(freshProfile(), key, saved(300)).profile;
     for (const s of [-50, NaN, Infinity, -Infinity, 0]) {
-      const r = award(base, key, s);
+      const r = awardRun(base, key, saved(s));
       expect(r.earned).toBe(0);
       expect(r.profile.best[key]).toBe(300);
       expect(r.profile.bank).toBe(300);
@@ -89,35 +84,10 @@ describe('award', () => {
   });
 
   it('keeps separate bests per level key', () => {
-    const a = award(freshProfile(), levelKey('jungle', 1), 100).profile;
-    const b = award(a, levelKey('jungle', 2), 100);
+    const a = awardRun(freshProfile(), levelKey('jungle', 1), saved(100)).profile;
+    const b = awardRun(a, levelKey('jungle', 2), saved(100));
     expect(b.earned).toBe(100);
     expect(b.profile.bank).toBe(200);
-  });
-});
-
-describe('awardDaily', () => {
-  it('pays the bonus once per date, on the first positive completion', () => {
-    const first = awardDaily(freshProfile(), '2026-12-08', 200);
-    expect(first.earned).toBe(200 + DAILY_BONUS);
-    expect(first.profile.daily['2026-12-08']).toBe(200);
-    const replay = awardDaily(first.profile, '2026-12-08', 200);
-    expect(replay.earned).toBe(0);
-    const improved = awardDaily(first.profile, '2026-12-08', 260);
-    expect(improved.earned).toBe(60);
-    expect(improved.profile.bank).toBe(200 + DAILY_BONUS + 60);
-  });
-
-  it('gives the bonus again on a different date', () => {
-    const d1 = awardDaily(freshProfile(), '2026-12-08', 100).profile;
-    expect(awardDaily(d1, '2026-12-09', 100).earned).toBe(100 + DAILY_BONUS);
-  });
-
-  it('gives no bonus for a zero or negative first score', () => {
-    expect(awardDaily(freshProfile(), '2026-12-08', 0).earned).toBe(0);
-    const neg = awardDaily(freshProfile(), '2026-12-08', -10);
-    expect(neg.earned).toBe(0);
-    expect(awardDaily(neg.profile, '2026-12-08', 40).earned).toBe(40 + DAILY_BONUS);
   });
 });
 
@@ -174,7 +144,6 @@ describe('loadoutOf', () => {
       forecast: false,
       surfaceChargeRadius: 1,
       drilledCharges: false,
-      biomes: ['jungle'],
     });
   });
 
@@ -186,7 +155,6 @@ describe('loadoutOf', () => {
     expect(l.exposureMul).toBe(1);
     expect(l.surfaceChargeRadius).toBe(2);
     expect(l.drilledCharges).toBe(false);
-    expect(l.biomes).toEqual(['jungle', 'farmland']);
   });
 
   it('full profile applies every unlock', () => {
@@ -198,16 +166,15 @@ describe('loadoutOf', () => {
     expect(l.forecast).toBe(true);
     expect(l.surfaceChargeRadius).toBe(2);
     expect(l.drilledCharges).toBe(true);
-    expect(l.biomes).toEqual(['jungle']); // biome unlocks were removed: the free biome is all there is
   });
 });
 
 describe('purity', () => {
   it('does not mutate deep-frozen inputs', () => {
     const p = deepFreeze(withBank(2000, ['drill', 'crew-muscle']));
-    const a = deepFreeze(award(p, levelKey('jungle', 3), 100).profile);
-    expect(() => award(p, levelKey('jungle', 3), 250)).not.toThrow();
-    expect(() => awardDaily(p, '2026-12-08', 90)).not.toThrow();
+    const a = deepFreeze(awardRun(p, levelKey('jungle', 3), WIN(100)).profile);
+    expect(() => awardRun(p, levelKey('jungle', 3), WIN(250))).not.toThrow();
+    expect(() => awardDailyRun(p, '2026-12-08', 3, WIN(90))).not.toThrow();
     expect(() => buy(p, 'crew-muscle-2')).not.toThrow();
     expect(() => loadoutOf(p)).not.toThrow();
     expect(() => serialize(p)).not.toThrow();
@@ -244,20 +211,13 @@ describe('daily seeds', () => {
     expect(() => dailyIndex('2026-12-08', 0)).toThrow(RangeError);
     expect(() => dailyIndex('2026-12-08', -3)).toThrow(RangeError);
   });
-
-  it('dailyBiome ignores ownership', () => {
-    const none = dailyBiome('2026-12-08', []);
-    const all = dailyBiome('2026-12-08', UNLOCKS.map((u) => u.id));
-    expect(all).toBe(none);
-    expect(['jungle', 'farmland', 'desert', 'glacier']).toContain(none);
-  });
 });
 
 describe('serialization', () => {
   it('round-trips a populated profile', () => {
     let p = freshProfile();
-    p = award(p, levelKey('jungle', 5), 333).profile;
-    p = awardDaily(p, '2026-12-08', 120).profile;
+    p = awardRun(p, levelKey('jungle', 5), WIN(333)).profile;
+    p = awardDailyRun(p, '2026-12-08', 3, WIN(120)).profile;
     const bought = buy(p, 'drill');
     if (!bought) throw new Error('drill purchase failed');
     p = bought;
@@ -318,7 +278,7 @@ function memoryStorage(initial: string | null = null): Storage {
 describe('load and save', () => {
   it('saves then loads the same profile', () => {
     const storage = memoryStorage();
-    const p = award(freshProfile(), levelKey('jungle', 9), 210).profile;
+    const p = awardRun(freshProfile(), levelKey('jungle', 9), WIN(210)).profile;
     expect(save(storage, p)).toBe(true);
     expect(load(storage)).toEqual(p);
   });

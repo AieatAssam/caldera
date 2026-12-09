@@ -3,6 +3,8 @@ import {
   ACHIEVEMENTS,
   type Achievement,
   advance,
+  describeObjective,
+  objectiveLabel,
   addDays,
   dailyStreak,
   isIsoDate,
@@ -325,5 +327,32 @@ describe('bonus objectives', () => {
     expect(met.objective).toBe(true);
     expect(met.bonus).toBe(Math.round(plain.base * OBJECTIVE_BONUS));
     expect(met.total).toBe(plain.base + met.bonus);
+  });
+});
+
+describe('objective wording', () => {
+  it('describes each bonus objective in words for the briefing and the debrief', () => {
+    expect(describeObjective({ kind: 'save-building', building: 3 })).toBe('keep house 4 standing');
+    expect(describeObjective({ kind: 'no-machines' })).toBe('hire no machines');
+    expect(describeObjective({ kind: 'no-deaths' })).toBe('no one dead');
+    expect(describeObjective({ kind: 'under-budget', fraction: 0.75 })).toBe('spend at most 75 % of the budget');
+  });
+});
+
+describe('objective labels', () => {
+  it('name the same kind of objective the level is played with, for every index', () => {
+    const words = new Map([
+      ['save-building', 'keep a house standing'],
+      ['no-machines', 'hire no machines'],
+      ['no-deaths', 'no one dead'],
+      ['under-budget', 'spend at most 75 % of the budget'],
+    ]);
+    for (let i = 0; i < 60; i++) {
+      const seed = 1000 + i * 7;
+      // Only the kind is compared: the house index depends on the building count, which the label never uses.
+      const none: Level['buildings'] = [];
+      const obj = objectiveFor(i, { seed, buildings: none });
+      expect(objectiveLabel(i, seed)).toBe(words.get(obj.kind));
+    }
   });
 });

@@ -45,7 +45,6 @@ export const UNLOCKS: readonly Unlock[] = [
 // The biome unlocks that version 1 saves could buy. They had no effect, so parse refunds them at this price.
 const LEGACY_BIOME_COST: Readonly<Record<string, number>> = { farmland: 400, desert: 800, glacier: 1200 };
 export const DAILY_BONUS = 150;
-const DAILY_BIOME_FREE = 'jungle';
 
 // version 2 adds the per-level and per-day records, the achievements and the best rescue chain. best and daily are
 // kept (the menus read them): best is the best saved score per level key, daily the best saved score per date.
@@ -98,25 +97,10 @@ function awardKey(
   return { table: { ...table, [key]: score }, earned: score - prev };
 }
 
-// The old payout, kept for the menus until they switch to awardRun. It pays a lost run too (REVIEW 1.2).
-export function award(p: Profile, key: string, score: number): { profile: Profile; earned: number } {
-  const r = awardKey(p.best, key, score);
-  const earned = r.earned;
-  return {
-    profile: { ...p, bank: p.bank + earned, lifetime: p.lifetime + earned, best: r.table },
-    earned,
-  };
-}
-
-// The old daily payout (see award). Pays a lost run too.
-export function awardDaily(p: Profile, isoDate: string, score: number): { profile: Profile; earned: number } {
-  const firstCompletion = p.daily[isoDate] === undefined && creditable(score);
-  const r = awardKey(p.daily, isoDate, score);
-  const earned = r.earned + (firstCompletion ? DAILY_BONUS : 0);
-  return {
-    profile: { ...p, bank: p.bank + earned, lifetime: p.lifetime + earned, daily: r.table },
-    earned,
-  };
+// Whether a campaign level counts as beaten: a saved run on it (its record is cleared), or a banked best from a
+// version 1 save, which migrates without the record. Unlocks the next level.
+export function isCleared(p: Profile, key: string): boolean {
+  return p.levels[key]?.cleared === true || (p.best[key] ?? 0) > 0;
 }
 
 // Pays for a finished campaign run. Only a saved village banks anything: the score's improvement over the level's best,
@@ -190,7 +174,6 @@ interface Loadout {
   forecast: boolean;
   surfaceChargeRadius: 1 | 2;
   drilledCharges: boolean;
-  biomes: string[];
 }
 
 export function loadoutOf(p: Profile): Loadout {
@@ -204,7 +187,6 @@ export function loadoutOf(p: Profile): Loadout {
     forecast: has('forecast'),
     surfaceChargeRadius: has('charge-2') ? 2 : 1,
     drilledCharges: has('deep-charge'),
-    biomes: [DAILY_BIOME_FREE, ...BIOMES.filter((b) => b !== DAILY_BIOME_FREE && has(b))],
   };
 }
 
@@ -221,11 +203,6 @@ export function dailySeed(isoDate: string): number {
 export function dailyIndex(isoDate: string, levelCount: number): number {
   if (!Number.isInteger(levelCount) || levelCount <= 0) throw new RangeError(`levelCount must be a positive integer, got ${levelCount}`);
   return dailySeed(isoDate) % levelCount;
-}
-
-// The daily biome is the same for everyone, so ownership is deliberately ignored.
-export function dailyBiome(isoDate: string, _owned: readonly string[]): string {
-  return BIOMES[dailySeed(isoDate) % BIOMES.length];
 }
 
 export const STORAGE_KEY = 'caldera.profile.v1';

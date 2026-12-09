@@ -140,12 +140,13 @@ describe('billboard instances', () => {
 
 describe('Fall', () => {
   const spec = { count: 40, x0: 0, z0: 0, x1: 9, z1: 9, top: 20, speed: 10, drift: 0.5, half: [0.1, 0.4, 0.1] as const, rgba: [1, 2, 3, 4], seed: 7 };
-  const BYTES = spec.count * 36 * VERTEX_BYTES;
+  const BYTES = spec.count * VERTEX_BYTES; // one billboard point per particle, no cube faces
 
-  it('draws one box per particle and moves with frame time, not with sim ticks', () => {
+  it('draws one billboard point per particle and moves with frame time, not with sim ticks', () => {
     const f = new Fall(spec);
     const before = f.vertices();
     expect(before.length).toBe(BYTES);
+    for (let v = 0; v < spec.count; v++) expect(before[v * VERTEX_BYTES + 3]).toBe(SMOKE_POINT);
     f.update(0.5);
     expect(f.vertices()).not.toEqual(before);
   });

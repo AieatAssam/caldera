@@ -2,7 +2,7 @@ import { Mat } from '../sim/materials';
 import { Rng } from '../sim/rng';
 import type { World } from '../sim/world';
 import { VERTEX_BYTES } from './mesh';
-import { box, FLAME_POINT, Geometry, IDENTITY, SMOKE_POINT } from './geometry';
+import { FLAME_POINT, SMOKE_POINT } from './geometry';
 
 // Cosmetic voxel smoke and flames. Reads the world only and draws from its own RNG, so the sim's stream and hash are
 // untouched. Both are sent as point vertices (see geometry.ts) that the renderer draws as camera-facing squares.
@@ -236,7 +236,6 @@ export class Fall {
   private readonly spec: FallSpec;
   private readonly rng: Rng;
   private readonly pos: Float64Array; // x, y, z per particle
-  private readonly geo = new Geometry();
 
   constructor(spec: FallSpec) {
     this.spec = spec;
@@ -267,15 +266,13 @@ export class Fall {
   }
 
 
+  // One point per particle, drawn as a billboard of its half width (no cube faces).
   vertices(): Uint8Array {
     const { half, rgba } = this.spec;
-    this.geo.n = 0;
+    const out = new Uint8Array(this.spec.count * VERTEX_BYTES);
     for (let i = 0; i < this.spec.count; i++) {
-      const x = this.pos[i * 3];
-      const y = this.pos[i * 3 + 1];
-      const z = this.pos[i * 3 + 2];
-      box(this.geo, [x - half[0], y - half[1], z - half[2]], [x + half[0], y + half[1], z + half[2]], IDENTITY, rgba);
+      writePoint(out, i * VERTEX_BYTES, this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], SMOKE_POINT, rgba, half[0]);
     }
-    return this.geo.bytes();
+    return out;
   }
 }
