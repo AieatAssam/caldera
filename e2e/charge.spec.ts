@@ -27,7 +27,7 @@ test('a villager carrying a surface charge does not freeze the game', async ({ p
     if (msg.type() === 'error' && !msg.location().url.endsWith('/favicon.ico')) errors.push(msg.text());
   });
 
-  await page.goto('/?seed=1&phase=eruption');
+  await page.goto('/?seed=1&phase=eruption&speed=4');
   await page.waitForFunction(() => (window as unknown as Win).__caldera !== undefined && (window as unknown as Win).__caldera.frames > 10, undefined, { timeout: 30_000 });
 
   // Emergency orders are allowed in eruption: a surface charge a few columns beside the village.
