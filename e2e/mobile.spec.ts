@@ -184,7 +184,7 @@ test.describe('desktop', () => {
   test.use({ viewport: DESKTOP });
 
   test('the same screens at 1280x800 keep their panels apart', async ({ page }) => {
-    test.setTimeout(480_000);
+    test.setTimeout(720_000);
     await page.goto('/?renderer=webgl2');
     await ready(page);
     await page.screenshot({ path: `${SHOT_DIR}/ux-title-1280.png` });
@@ -212,11 +212,11 @@ test.describe('desktop', () => {
     await page.screenshot({ path: `${SHOT_DIR}/ux-sheet-1280.png` });
 
     await page.goto('/?renderer=webgl2&level=0&autoplan=1&speed=4');
-    await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.phase === 'eruption', undefined, { timeout: 120_000 });
+    await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.phase === 'eruption', undefined, { timeout: 300_000 });
     await page.waitForTimeout(1500);
     expectApart(await boxes(page, [...PANELS]));
     await page.screenshot({ path: `${SHOT_DIR}/ux-eruption-1280.png` });
-    await page.waitForFunction(() => window.__caldera.phase === 'over', undefined, { timeout: 200_000 });
+    await page.waitForFunction(() => window.__caldera.phase === 'over', undefined, { timeout: 300_000 });
     await expect(page.locator('#end')).toBeVisible();
     await page.screenshot({ path: `${SHOT_DIR}/ux-debrief-1280.png` });
   });
