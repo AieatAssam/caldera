@@ -37,5 +37,6 @@ GitHub repo + Pages via Actions: done early, https://aieatassam.github.io/calder
 | Sound | WebAudio mixer, ~40 synthesised event cues, CC0 ambience beds and three CC0 music tracks (CREDITS.md), settings and credits panel |
 | Fun / replay | medals with next target, bonus objectives, debrief with causes and Show me, timeline, retry / retry with plan, daily streak, rescue run, 12 achievements, ready check, focus cameras |
 | Pyroclastic (PX1) | PDC dense flow + surge + lateral blast parcel model (src/game/pdc.ts), PDC/SURGE materials, shelter order and alarm, ballistics; 5 campaign levels at 21-25 |
+| Phone UX (UX1, IMG) | Action-driven 6-step tutorial, phone-first HUD (strip, dock, sheet), one-finger draw + undo, two-finger camera, Shelter tool, advisor barks, 40 Codex icons + 18 portraits (688 KB), e2e/mobile.spec.ts at 375x812 and 1280x800 |
 | Design | runny hot lava with crust; 6 diversion levels; lahar demoted to pressure; par floor rejects free wins |
 Open: shoreline foam, fog, steam; eruption music loop seam; level 4 (hard diversion) precedes the cheap ones.
