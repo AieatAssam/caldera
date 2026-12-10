@@ -20,7 +20,7 @@ export interface RunConfig {
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const BIOMES: readonly Biome[] = ['jungle', 'glacier', 'desert', 'farmland'];
-const HAZARDS: readonly Hazard[] = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas'];
+const HAZARDS: readonly Hazard[] = ['lava', 'lahar', 'flood', 'ashfall', 'wildfire', 'gas', 'pdc', 'blast'];
 const MODIFIERS: readonly Modifier[] = ['secondVent', 'quake', 'rain', 'night'];
 const MAX_SEED = 0x7fffffff;
 // Keys that name a run; every other query parameter is a dev or display hook and survives navigation.

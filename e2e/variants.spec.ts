@@ -119,8 +119,8 @@ test.describe('m7 variants and m8 tutorial', () => {
     await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 30, undefined, {
       timeout: 60_000,
     });
-    await expect(page.locator('.coach-count')).toHaveText('STEP 1 OF 5');
-    await expect(page.locator('.coach-text')).toContainText('Look over the island');
+    await expect(page.locator('.coach-count')).toHaveText('STEP 1 OF 6');
+    await expect(page.locator('.coach-text')).toContainText('Drag to look around');
     await page.screenshot({ path: `${SHOT_DIR}/m8-tutorial.png` });
   });
 

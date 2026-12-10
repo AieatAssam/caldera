@@ -47,6 +47,9 @@ body {
 #ui .plant,
 #ui .orders,
 #ui .phase-bar,
+#ui .chips,
+#ui .coach,
+#ui .advisor,
 #ui .end {
   pointer-events: auto;
 }
@@ -313,9 +316,9 @@ button:focus-visible {
 .orders {
   position: absolute;
   right: 12px;
-  top: 50px;
-  width: 264px;
-  max-height: calc(100% - 140px);
+  top: 96px;
+  width: 280px;
+  max-height: calc(100% - 170px);
   overflow-y: auto;
   padding: 8px 10px;
   box-sizing: border-box;
@@ -397,24 +400,6 @@ progress.bar::-moz-progress-bar {
 }
 
 /* Hint and phase control */
-/* Survey hint: a strip under the top bar, between the left and orders columns, so it never covers the terrain. */
-.hint {
-  position: absolute;
-  top: 44px;
-  left: 50%;
-  transform: translateX(-50%);
-  margin: 0;
-  padding: 8px 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  max-width: 560px;
-}
-
-.hint p {
-  margin: 0;
-}
-
 .phase-bar {
   position: absolute;
   bottom: 12px;
@@ -697,12 +682,6 @@ progress.bar::-moz-progress-bar {
   display: none;
 }
 
-.plant .note {
-  margin: 0 0 8px;
-  color: var(--dim);
-  font-size: 11px;
-}
-
 /* Survey briefing: biome, hazard and modifier chips in the top bar, one hint line each in the survey hint. */
 #briefing .val {
   color: var(--amber);
@@ -716,7 +695,6 @@ progress.bar::-moz-progress-bar {
   font-size: 12px;
 }
 
-/* Tutorial coach: the current step, bottom right; the control it asks for is outlined. */
 .map-labels {
   position: absolute;
   inset: 0;
@@ -730,55 +708,6 @@ progress.bar::-moz-progress-bar {
   background: var(--panel);
   font-size: 12px;
   white-space: nowrap;
-}
-
-.coach {
-  position: absolute;
-  right: 12px;
-  bottom: 60px;
-  width: 280px;
-  padding: 10px 12px;
-  background: var(--panel);
-  border: 1px solid var(--cyan);
-  color: var(--ink);
-  font-size: 13px;
-}
-
-.coach p {
-  margin: 0 0 6px;
-}
-
-.coach-count {
-  color: var(--cyan);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-}
-
-.coach-skip {
-  font-size: 12px;
-}
-
-.coach-focus {
-  outline: 2px solid var(--cyan);
-  outline-offset: 2px;
-}
-
-
-/* The orders drawer folded to its header. */
-.orders.collapsed {
-  max-height: none;
-  overflow: hidden;
-}
-
-.orders.collapsed ol,
-.orders.collapsed .flash {
-  display: none;
-}
-
-/* Focus buttons: always visible, set apart from the phase groups. */
-.phase-bar .group.focus {
-  border-left: 1px solid var(--line);
-  padding-left: 10px;
 }
 
 /* Ready check: the one-line summary and its two choices, above the phase bar. */
@@ -885,111 +814,6 @@ progress.bar::-moz-progress-bar {
 
 #save-notice span {
   max-width: 340px;
-}
-
-/* Narrow layout (phones): the tool rail becomes a strip above the phase bar, the orders list a drawer under the top
-   bar, and the hint and ready check sit above the strip. */
-@media (max-width: 719px) {
-  .top {
-    height: auto;
-    flex-wrap: wrap;
-    gap: 0 10px;
-    padding: 4px 8px;
-    font-size: 11px;
-  }
-
-  .orders {
-    top: 62px;
-    left: 8px;
-    right: 8px;
-    width: auto;
-    max-height: 40vh;
-  }
-
-  .left {
-    left: 0;
-    right: 0;
-    top: auto;
-    bottom: 96px;
-    width: auto;
-    max-height: none;
-    flex-direction: row;
-    align-items: flex-start;
-    overflow-x: auto;
-    padding: 0 8px;
-  }
-
-  .rail-tools {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  .rail-tools button {
-    flex: 0 0 auto;
-  }
-
-  .plant {
-    flex: 0 0 auto;
-    width: 190px;
-  }
-
-  .phase-bar {
-    left: 8px;
-    right: 8px;
-    bottom: 8px;
-    transform: none;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 4px;
-    white-space: normal;
-  }
-
-  .phase-bar .group {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-
-  .phase-bar .group.focus {
-    border-left: 0;
-    padding-left: 0;
-  }
-
-  /* Hint and ready sit under the folded orders header, on the free canvas, clear of the tool strip. */
-  .hint {
-    top: 112px;
-    bottom: auto;
-    left: 8px;
-    right: 8px;
-    transform: none;
-    max-width: none;
-    font-size: 11px;
-  }
-
-  .ready {
-    left: 8px;
-    right: 8px;
-    top: 112px;
-    bottom: auto;
-    transform: none;
-    white-space: normal;
-    flex-wrap: wrap;
-  }
-
-  .end {
-    top: 62px;
-    left: 8px;
-    right: 8px;
-    width: auto;
-    max-height: 60vh;
-    overflow-y: auto;
-  }
-
-  #save-notice {
-    left: 8px;
-    right: 8px;
-    bottom: 8px;
-    flex-wrap: wrap;
-  }
 }
 
 /* Debrief: medal, next target, what went wrong, timeline, achievements. */
@@ -1203,11 +1027,6 @@ progress.bar::-moz-progress-bar {
   font-size: 12px;
 }
 
-.menu-actions button.primary {
-  border-color: var(--amber);
-  color: var(--amber);
-}
-
 /* Achievements. */
 .achievement-list {
   list-style: none;
@@ -1286,6 +1105,667 @@ progress.bar::-moz-progress-bar {
   }
 
   #toast {
-    bottom: 120px;
+    top: 42px;
+    bottom: auto;
+    width: max-content;
+  }
+}
+
+/* Icons. Painted art (tools, stats) and line glyphs (camera chips, sheet, undo, sound) sit beside their labels. */
+.art {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  image-rendering: auto;
+  pointer-events: none;
+}
+
+.ico {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.top .stat .lbl {
+  display: inline-flex;
+  align-self: center;
+}
+
+.top .art {
+  width: 18px;
+  height: 18px;
+}
+
+.lbl-text,
+.stat-mode .lbl {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.stat-phase #phase {
+  color: var(--amber);
+  letter-spacing: 0.08em;
+}
+
+#open-menu {
+  display: none;
+}
+
+#mute {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Primary phase actions: the one amber-filled control on screen. */
+.phase-bar .primary {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #17110a;
+  font-weight: 700;
+}
+
+.phase-bar .primary:hover:not(:disabled) {
+  border-color: #ffd08a;
+}
+
+/* Camera chips and the sheet toggle: a small row top right, above the orders panel. */
+.chips {
+  position: absolute;
+  top: 46px;
+  right: 12px;
+  display: flex;
+  gap: 6px;
+}
+
+.chips button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  background: var(--panel);
+}
+
+#orders-toggle[aria-expanded="true"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.badge {
+  min-width: 16px;
+  padding: 0 4px;
+  background: var(--amber);
+  color: #17110a;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.orders.collapsed {
+  display: none;
+}
+
+.orders > .lbl {
+  margin: 10px 0 4px;
+  font-weight: 400;
+}
+
+.hint p {
+  margin: 0;
+}
+
+.layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.layers button[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.orders .plant {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+}
+
+#more-tools {
+  display: none;
+}
+
+#undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+/* The cost of the line being dragged, floating above the finger or cursor. */
+.drag-cost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  margin: 0;
+  padding: 3px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.drag-cost[data-tone="warn"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.drag-cost[data-tone="bad"] {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+/* Tutorial coach and advisor barks: the advisor's portrait and one line. The coach card sits in the half of the screen
+   away from the control it rings (.at-bottom when that control is high up). */
+.coach,
+.advisor {
+  position: absolute;
+  left: 50%;
+  top: 92px;
+  transform: translateX(-50%);
+  width: min(420px, calc(100% - 16px));
+  box-sizing: border-box;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--cyan);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  z-index: 3;
+}
+
+.coach.at-bottom {
+  top: auto;
+  bottom: 140px;
+}
+
+.advisor {
+  border-color: var(--line);
+  cursor: pointer;
+}
+
+.advisor[data-mood="worried"] {
+  border-color: var(--amber);
+}
+
+.portrait {
+  width: 52px;
+  height: 52px;
+  flex-shrink: 0;
+  background: #121922;
+}
+
+.coach-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.coach-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coach-count {
+  color: var(--cyan);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.coach-skip {
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.coach-text,
+.advisor-line {
+  margin: 4px 0 0;
+  line-height: 1.35;
+}
+
+.advisor-line {
+  margin: 0;
+}
+
+/* The control the coach asks for: a ring that breathes. */
+.coach-focus {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+  animation: ring 1.4s ease-in-out infinite;
+}
+
+@keyframes ring {
+  50% {
+    outline-offset: 5px;
+    outline-color: rgba(95, 214, 228, 0.45);
+  }
+}
+
+/* Juice: a press sinks, a changed budget pops, a new card slides in, a medal stamps. All under 400 ms. */
+#ui button:active:not(:disabled),
+#screen button:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.pop {
+  display: inline-block;
+  animation: pop 260ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+
+@keyframes pop {
+  from {
+    transform: scale(1.35);
+    color: var(--amber);
+  }
+}
+
+.coach.enter,
+.advisor.enter {
+  animation: card-in 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+
+.end:not([hidden]) .medal:not([hidden]) {
+  animation: stamp 360ms cubic-bezier(0.2, 0.9, 0.3, 1.3) 200ms backwards;
+}
+
+@keyframes stamp {
+  from {
+    opacity: 0;
+    transform: scale(2.2) rotate(-12deg);
+  }
+}
+
+/* Reduced motion, from the OS or the in-app Motion setting (main.ts sets the attribute for both). */
+[data-reduced-motion] .coach-focus,
+[data-reduced-motion] .pop,
+[data-reduced-motion] .coach.enter,
+[data-reduced-motion] .advisor.enter,
+[data-reduced-motion] .end:not([hidden]) .medal:not([hidden]) {
+  animation: none;
+}
+
+[data-reduced-motion] #ui button:active:not(:disabled),
+[data-reduced-motion] #screen button:active:not(:disabled) {
+  transform: none;
+}
+
+/* Phone layout (<= 720 px): the island fills the screen. One thin stat strip on top, camera chips under it, and a
+   thumb dock at the bottom: the tool bar (a few tools, the rest behind More) over the phase actions. The orders,
+   briefing and plant live in a bottom sheet, closed by default. Targets are 48 px with 8 px gaps. */
+@media (max-width: 719px) {
+  .top {
+    height: 36px;
+    gap: 10px;
+    padding: 0 8px;
+    padding-top: env(safe-area-inset-top);
+    font-size: 12px;
+    overflow: hidden;
+  }
+
+  .brand,
+  .stat-mode,
+  #briefing,
+  #objective-stat,
+  #beat-stat,
+  #series-stat {
+    display: none;
+  }
+
+  .stat {
+    gap: 3px;
+  }
+
+  .top {
+    font-size: 11px;
+    gap: 7px;
+    padding: 0 0 0 6px;
+  }
+
+  .top .art {
+    width: 16px;
+    height: 16px;
+  }
+
+  #mute {
+    display: none;
+  }
+
+  #phase {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #open-menu {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 32px;
+    margin-left: auto;
+    padding: 0;
+    flex-shrink: 0;
+  }
+
+  .chips .chip-text {
+    display: none;
+  }
+
+  .chips {
+    top: 42px;
+    right: 8px;
+    gap: 8px;
+  }
+
+  .chips button {
+    width: 44px;
+    height: 44px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .chips .badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+  }
+
+  .left {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: none;
+    overflow: visible;
+    padding: 0 8px;
+  }
+
+  .rail {
+    padding: 6px;
+  }
+
+  .rail-tools {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rail-tools button {
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-width: 48px;
+    height: 52px;
+    padding: 2px;
+    font-size: 10px;
+    border-color: var(--line);
+    background: #121922;
+  }
+
+  .rail-tools .art {
+    width: 28px;
+    height: 28px;
+  }
+
+  .rail-tools .key {
+    display: none;
+  }
+
+  .rail:not(.more) .rail-tools button[data-primary="false"] {
+    display: none;
+  }
+
+  .rail.more .rail-tools button {
+    flex: 0 0 calc(25% - 6px);
+  }
+
+  #more-tools {
+    display: flex;
+  }
+
+  .rail .note:empty,
+  .rail .stepper[hidden] {
+    display: none;
+  }
+
+  .note {
+    margin: 6px 0 0;
+    min-height: 0;
+  }
+
+  .stepper {
+    margin-top: 6px;
+  }
+
+  /* New-order priority stays a desktop control; on the phone each order's row in the sheet sets it. */
+  #step-priority {
+    display: none;
+  }
+
+  .step-ctl button {
+    min-width: 44px;
+    min-height: 36px;
+  }
+
+  .cost {
+    margin: 6px 0 0;
+    padding-top: 6px;
+  }
+
+  .phase-bar {
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    transform: none;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  .phase-bar .group {
+    flex: 1;
+    gap: 8px;
+  }
+
+  .phase-bar button {
+    flex: 1;
+    min-height: 48px;
+    font-size: 13px;
+  }
+
+  .phase-bar .speed {
+    flex: 0 0 48px;
+  }
+
+  .orders {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--dock-h, 0px) + 8px);
+    width: auto;
+    max-height: calc(100% - var(--dock-h, 0px) - 190px);
+    z-index: 4;
+    padding: 12px;
+    border-width: 1px 0;
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.5);
+    font-size: 12px;
+  }
+
+  .coach,
+  .advisor {
+    top: 94px;
+    width: calc(100% - 16px);
+    font-size: 12px;
+  }
+
+  .coach.at-bottom {
+    bottom: 200px;
+  }
+
+  .portrait {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ready {
+    left: 8px;
+    right: 8px;
+    top: 94px;
+    bottom: auto;
+    transform: none;
+    white-space: normal;
+    flex-wrap: wrap;
+    z-index: 3;
+  }
+
+  .ready button {
+    min-height: 44px;
+    flex: 1;
+  }
+
+  .end {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 72vh;
+    z-index: 4;
+    border-width: 1px 0 0;
+  }
+
+  .end-actions button {
+    min-height: 48px;
+  }
+
+  #save-notice {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    flex-wrap: wrap;
+  }
+
+  .map-label {
+    font-size: 10px;
+  }
+}
+
+/* Title: an emblem beside the name, the advisor introducing the premise, one amber primary action and the rest in a
+   two-column grid. On phones the panel docks to the bottom so the island turns above it. */
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.title-row .title {
+  margin: 0;
+  font-size: 34px;
+  color: var(--amber);
+}
+
+.emblem {
+  width: 56px;
+  height: 56px;
+}
+
+.cast {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 16px;
+}
+
+.cast .premise {
+  margin: 0;
+}
+
+.menu-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.menu-actions button {
+  min-height: 44px;
+}
+
+.menu-actions button.primary {
+  grid-column: 1 / -1;
+  min-height: 52px;
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #17110a;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+}
+
+@media (max-width: 719px) {
+  .title-panel {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    transform: none;
+    padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+  }
+
+  .title-row .title {
+    font-size: 28px;
+  }
+
+  .cast {
+    margin-bottom: 12px;
+  }
+
+  .menu-foot {
+    display: none;
+  }
+
+  .campaign-panel,
+  .workshop-panel {
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
   }
 }

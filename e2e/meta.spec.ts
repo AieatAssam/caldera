@@ -138,7 +138,9 @@ test('the Charge steppers follow the loadout caps', async ({ page }) => {
 test('loadout: a fresh profile gets no hire buttons, an excavator profile gets exactly one', async ({ page }) => {
   await fresh(page, '/?level=0');
   await expect(page.getByRole('button', { name: /^Hire /, exact: false })).toHaveCount(0);
-  await expect(page.getByText('Buy machines in the Workshop', { exact: true })).toBeVisible();
+  // Nothing to hire: the plant panel is not shown at all, and nothing tells the player to buy where they cannot.
+  await expect(page.locator('#plant')).toBeHidden();
+  await expect(page.locator('#ui').getByText(/Workshop/)).toHaveCount(0);
 
   await seeded(page, { ...freshProfile(), bank: 0, unlocked: ['excavator'] }, '/?level=0');
   await expect(page.getByRole('button', { name: /^Hire /, exact: false })).toHaveCount(1);

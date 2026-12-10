@@ -125,7 +125,7 @@ function hazeDistance(page: Page, path: string): Promise<number> {
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('no 2d context');
       ctx.drawImage(img, 0, 0);
-      const d = ctx.getImageData(1050, 150, 200, 110).data;
+      const d = ctx.getImageData(1150, 438, 120, 50).data;
       let sum = 0;
       let n = 0;
       for (let i = 0; i < d.length; i += 4) {

@@ -5,7 +5,7 @@ import type { Biome, Hazard, Modifier } from '../game/level';
 import { COSTS, scoreOf } from '../game/economy';
 import { MACHINES, type MachineKind } from '../game/machines';
 import { isEarth, type Order, type OrderSpec } from '../game/orders';
-import { ORDER_TOOLS, PARAM_LABEL, TOOLS, toolAllowed, type Readout, type Tools } from './tools';
+import { ORDER_TOOLS, PARAM_LABEL, TOOLS, toolAllowed, type Readout, type ToolId, type Tools } from './tools';
 import type { Caps } from './caps';
 import type { ForecastView } from './forecast-view';
 import type { Settlement } from './progress';
@@ -13,6 +13,8 @@ import type { RunConfig } from './route';
 import { etaText, readinessOf, remainingTasks, stopReason, WorkRate } from './readiness';
 import { MEDAL_NAMES, OBJECTIVE_BONUS } from '../game/records';
 import type { Finding, TimelineMark } from './debrief';
+import { glyph } from './icons';
+import { ICONS_SMALL, type IconName } from './assets';
 
 export const SPEEDS = [1, 2, 4] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -36,6 +38,7 @@ export interface Session {
 
 const TICKS_PER_SECOND = 30;
 const STALL_TICKS = 3 * TICKS_PER_SECOND; // an open order with no task finished for this long shows its reason
+const PHASE_ICON = { survey: 'survey', prepare: 'preparation', eruption: 'eruption', over: 'eruption' } as const;
 const PHASE_NAME = { survey: 'SURVEY', prepare: 'PREPARATION', eruption: 'ERUPTION', over: 'OVER' } as const;
 const KIND_NAME: Record<Order['kind'], string> = {
   trench: 'Trench',
@@ -46,6 +49,7 @@ const KIND_NAME: Record<Order['kind'], string> = {
   pump: 'Pump',
   clear: 'Firebreak',
   evacuate: 'Evacuate',
+  shelter: 'Shelter',
 };
 // Briefing text: the chips shown in the top bar and the one-line survey hint each hazard and modifier earns.
 const BIOME_NAME: Record<Biome, string> = { jungle: 'JUNGLE', glacier: 'GLACIER', desert: 'DESERT', farmland: 'FARMLAND' };
@@ -56,6 +60,8 @@ const HAZARD_NAME: Record<Hazard, string> = {
   ashfall: 'ASHFALL',
   wildfire: 'WILDFIRE',
   gas: 'GAS',
+  pdc: 'PYROCLASTIC FLOW',
+  blast: 'LATERAL BLAST',
 };
 const HAZARD_HINT: Record<Hazard, string> = {
   lava: 'Lava: berm a wall 2 high about 3 columns out on the side facing the volcano.',
@@ -64,6 +70,8 @@ const HAZARD_HINT: Record<Hazard, string> = {
   ashfall: 'Ashfall: ash piles on roofs and ground; keep slack.',
   wildfire: 'Wildfire: dry grass rings the village; clear a firebreak ring 1-2 columns out from the houses, inside your lava wall.',
   gas: 'Gas: a fumarole in the street opens before the eruption; evacuate early, before it vents.',
+  pdc: 'Pyroclastic flow: a dome grows in the crater during preparation and collapses; its ash surge rides over walls. Dig a shelter by the houses: at the alarm the crew takes cover, then goes back to work.',
+  blast: 'Lateral blast: the flank bulges during preparation, then blows out toward the village; only ridges and a dug shelter protect the crew.',
 };
 const MODIFIER_NAME: Record<Modifier, string> = { secondVent: 'SECOND VENT', quake: 'QUAKE', rain: 'RAIN', night: 'NIGHT' };
 const MODIFIER_HINT: Record<Modifier, string> = {
@@ -79,6 +87,7 @@ const COUNTER_WORDS: Record<string, string> = {
   'early evacuation': 'leaving before the fumarole vents',
   'flank wall': 'a wall along the second vent flank',
   'double wall': 'a second wall a few columns further out',
+  shelter: 'a dug shelter on the lee side of the houses for the crew to take cover in at the alarm',
   diversion: 'cutting through the old levee beside the gully so the lava runs down the side channel to the sea',
 };
 
@@ -106,6 +115,8 @@ const MACHINE_NAME: Record<MachineKind, string> = {
 };
 const LOW_BUDGET_SHARE = 0.2;
 const FLASH_MS = 1600;
+const UNDO_MS = 4000;
+const BADGE_LIFT = 40; // px the drag badge floats above the finger
 const NO_ROUTE = 'no drivable route: build a road';
 const WORK_WINDOW_TICKS = 10 * TICKS_PER_SECOND;
 
@@ -143,10 +154,27 @@ function keyParam(spec: OrderSpec | undefined): string {
   }
 }
 
+// A painted icon beside a text label, so it is decoration for assistive tech.
+function art(name: IconName): string {
+  return `<img class="art" src="${ICONS_SMALL[name]}" alt="" width="32" height="32" draggable="false">`;
+}
+const TOOL_ICON: Record<ToolId, IconName> = {
+  pan: 'pan',
+  trench: 'trench',
+  berm: 'berm',
+  dam: 'dam',
+  road: 'road',
+  clear: 'firebreak',
+  pump: 'pump',
+  charge: 'charge',
+  evacuate: 'evacuate',
+  shelter: 'shelter',
+};
+
 const railButtons = TOOLS.map(
   (t) =>
     `<button type="button" data-tool="${t.id}" title="${t.label}" aria-pressed="false">` +
-    `<span class="key" aria-hidden="true"></span><span class="label">${t.label}</span></button>`,
+    `${art(TOOL_ICON[t.id])}<span class="key" aria-hidden="true"></span><span class="label">${t.label}</span></button>`,
 ).join('');
 
 // One hire button per machine the loadout owns; the rest are not offered at all.
@@ -163,22 +191,23 @@ function hireButtons(kinds: readonly MachineKind[]): string {
 const MARKUP = `
 <header class="top">
   <div class="brand">CALDERA</div>
-  <div class="stat"><span class="lbl">Phase</span><span class="val" id="phase"></span><span class="val num" id="clock"></span></div>
-  <div class="stat"><span class="lbl">Alive</span><span class="val num" id="alive"></span></div>
-  <div class="stat"><span class="lbl">Evacuated</span><span class="val num" id="evacuated"></span></div>
-  <div class="stat"><span class="lbl">Dead</span><span class="val num" id="dead"></span></div>
-  <div class="stat"><span class="lbl">Buildings</span><span class="val num" id="buildings"></span></div>
-  <div class="stat" id="budget-stat"><span class="lbl">Budget</span><span class="val num" id="budget"></span></div>
-  <div class="stat"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
+  <div class="stat stat-phase"><img class="art" id="phase-art" alt="" width="32" height="32"><span class="val" id="phase"></span><span class="val num" id="clock"></span></div>
+  <div class="stat" title="Alive"><span class="lbl">${art('villagers')}<span class="lbl-text">Alive</span></span><span class="val num" id="alive"></span></div>
+  <div class="stat" title="Evacuated"><span class="lbl">${art('evacuated')}<span class="lbl-text">Evacuated</span></span><span class="val num" id="evacuated"></span></div>
+  <div class="stat" title="Dead"><span class="lbl">${art('dead')}<span class="lbl-text">Dead</span></span><span class="val num" id="dead"></span></div>
+  <div class="stat" title="Buildings standing"><span class="lbl">${art('buildings')}<span class="lbl-text">Buildings</span></span><span class="val num" id="buildings"></span></div>
+  <div class="stat" id="budget-stat" title="Budget"><span class="lbl">${art('budget')}<span class="lbl-text">Budget</span></span><span class="val num" id="budget"></span></div>
+  <div class="stat stat-mode"><span class="lbl">Mode</span><span class="val" id="mode"></span></div>
   <div class="stat" id="briefing"><span class="val" id="chips"></span></div>
   <div class="stat" id="objective-stat" hidden><span class="lbl">Bonus</span><span class="val" id="objective"></span></div>
   <div class="stat" id="beat-stat" hidden><span class="lbl">Best</span><span class="val num" id="beat"></span></div>
   <div class="stat" id="series-stat" hidden><span class="lbl">Rescue</span><span class="pips" id="pips" aria-hidden="true"></span><span class="val num" id="series-total"></span></div>
   <button type="button" class="speaker" id="mute" aria-pressed="false"></button>
+  <button type="button" id="open-menu" aria-label="Pause menu">${glyph('menu')}</button>
 </header>
 <div class="left">
   <nav class="rail" aria-label="Order tools">
-    <div class="rail-tools">${railButtons}</div>
+    <div class="rail-tools">${railButtons}<button type="button" id="more-tools" aria-expanded="false" aria-label="More tools">${glyph('more')}<span class="label">More</span></button></div>
     <p class="note" id="rail-note"></p>
     <div class="stepper" id="step-0" hidden>
       <span class="lbl"></span>
@@ -193,23 +222,35 @@ const MARKUP = `
       <span class="step-ctl"><button type="button" id="prio-dec" aria-label="Decrease new order priority">-</button><span class="num" id="prio-val"></span><button type="button" id="prio-inc" aria-label="Increase new order priority">+</button></span>
     </div>
     <p class="cost" id="cost" hidden></p>
+    <button type="button" id="undo" hidden>${glyph('undo')}<span>Undo</span></button>
   </nav>
+</div>
+<p class="drag-cost num" id="drag-cost" aria-hidden="true" hidden></p>
+<div class="chips" aria-label="Camera and orders">
+  <button type="button" data-focus="island" aria-label="Focus island (F)" title="Island (F)">${glyph('island')}<span class="chip-text">Island</span></button>
+  <button type="button" data-focus="village" aria-label="Focus village (V)" title="Village (V)">${glyph('village')}<span class="chip-text">Village</span></button>
+  <button type="button" data-focus="threat" aria-label="Focus threat (T)" title="Threat (T)">${glyph('threat')}<span class="chip-text">Threat</span></button>
+  <button type="button" id="orders-toggle" aria-expanded="true" aria-controls="sheet" aria-label="Orders and briefing">${glyph('orders')}<span class="chip-text">Orders</span><span class="badge num" id="orders-badge" hidden></span></button>
+</div>
+<aside class="orders" id="sheet" aria-label="Orders and briefing">
+  <div class="hint" id="hint">
+    <p>Survey the island. Place orders, then begin preparation.</p>
+    <ul class="survey-hints" id="survey-hints"></ul>
+  </div>
+  <div class="layers" data-phase="survey">
+    <button type="button" id="tog-elev" aria-pressed="false">Elevation</button>
+    <button type="button" id="tog-flow" aria-pressed="false">Downhill route</button>
+    <button type="button" id="tog-forecast" aria-pressed="false" hidden>Forecast</button>
+  </div>
   <section class="plant" id="plant" aria-label="Plant">
     <h2 class="lbl">Plant</h2>
     <div class="hire" id="hire"></div>
-    <p class="note" id="no-machines" hidden>Buy machines in the Workshop</p>
     <ul class="fleet" id="fleet"></ul>
   </section>
-</div>
-<aside class="orders" aria-label="Orders">
-  <h2 class="lbl"><button type="button" id="orders-toggle" aria-expanded="true" aria-controls="order-list">Orders</button></h2>
+  <h2 class="lbl">Orders</h2>
   <ol id="order-list"></ol>
   <p class="flash" id="flash" role="status"></p>
 </aside>
-<div class="hint" id="hint">
-  <p>Survey the island. Place orders, then begin preparation.</p>
-  <ul class="survey-hints" id="survey-hints"></ul>
-</div>
 <section class="ready" id="ready" hidden aria-live="polite">
   <p id="ready-text"></p>
   <button type="button" id="ready-go">Start anyway</button>
@@ -217,25 +258,17 @@ const MARKUP = `
 </section>
 <footer class="phase-bar">
   <div class="group" data-phase="survey">
-    <button type="button" id="begin">Begin preparation</button>
-    <button type="button" id="tog-elev" aria-pressed="false">Elevation</button>
-    <button type="button" id="tog-flow" aria-pressed="false">Downhill route</button>
-    <button type="button" id="tog-forecast" aria-pressed="false" hidden>Forecast</button>
+    <button type="button" id="begin" class="primary">Begin preparation</button>
   </div>
   <div class="group" data-phase="prepare">
     <button type="button" id="pause-prep">Pause</button>
     <button type="button" class="speed" data-speed="1" aria-pressed="false">1x</button>
     <button type="button" class="speed" data-speed="2" aria-pressed="false">2x</button>
     <button type="button" class="speed" data-speed="4" aria-pressed="false">4x</button>
-    <button type="button" id="trigger">Ready</button>
+    <button type="button" id="trigger" class="primary">Ready</button>
   </div>
   <div class="group" data-phase="eruption">
     <button type="button" id="pause-erupt">Pause</button>
-  </div>
-  <div class="group focus" aria-label="Camera focus">
-    <button type="button" data-focus="island">Island (F)</button>
-    <button type="button" data-focus="village">Village (V)</button>
-    <button type="button" data-focus="threat">Threat (T)</button>
   </div>
 </footer>
 <section class="end" id="end" hidden aria-live="polite" aria-labelledby="end-title">
@@ -296,6 +329,7 @@ export interface HudActions {
   start(config: RunConfig): void;
   menu(): void;
   mute(): void;
+  pause(): void; // opens the pause menu (settings, restart, quit)
 }
 
 export type RescuePip = 'done' | 'current' | 'todo' | 'lost';
@@ -351,6 +385,10 @@ export class Hud {
   private readonly progressSeen = new Map<number, { done: number; tick: number }>();
   private listKey = '';
   private flashTimer = 0;
+  private undoTimer = 0;
+  private undoId: number | null = null;
+  private toolsKey = '';
+  private shownBudget = '';
   private readyOpen = false;
   private nextConfig: RunConfig | null = null;
   private readonly muteButton: HTMLButtonElement;
@@ -399,28 +437,25 @@ export class Hud {
       el(root, '#series-stat').hidden = false;
       el(root, '#series-total').textContent = String(deps.rescue.runningTotal);
     }
-    el(root, '#no-machines').hidden = this.caps.machines.length > 0;
-    // Hidden tools are removed from the rail and the rail numbers the rest in order, as the digit keys do.
-    let key = 0;
-    for (const t of TOOLS) {
-      const btn = el<HTMLButtonElement>(root, `button[data-tool="${t.id}"]`);
-      this.toolButtons.set(t.id, btn);
-      if (!deps.tools.visible(t.id)) {
-        btn.hidden = true;
-        continue;
-      }
-      key++;
-      el(btn, '.key').textContent = String(key);
-      btn.title = `${t.label} (key ${key})`;
-    }
+    for (const t of TOOLS) this.toolButtons.set(t.id, el<HTMLButtonElement>(root, `button[data-tool="${t.id}"]`));
     this.bind();
     this.setDrawer(!window.matchMedia('(max-width: 719px)').matches);
   }
 
-  // The orders list: open or folded to its header. Phones start folded so the island keeps the screen.
+  // The orders and briefing sheet: open, or folded away behind its chip. Phones start folded so the island keeps
+  // the screen.
   setDrawer(open: boolean): void {
     el(this.root, '#orders-toggle').setAttribute('aria-expanded', String(open));
     el(this.root, '.orders').classList.toggle('collapsed', !open);
+  }
+
+  // After an order is placed: an Undo chip for a few seconds, which cancels it while it is still open.
+  offerUndo(id: number): void {
+    this.undoId = id;
+    window.clearTimeout(this.undoTimer);
+    this.undoTimer = window.setTimeout(() => {
+      this.undoId = null;
+    }, UNDO_MS);
   }
 
   flash(message: string): void {
@@ -452,6 +487,10 @@ export class Hud {
     const { phase } = this.game;
     el(this.root, '#hint').hidden = phase !== 'survey' || this.liveOrders().length > 0;
     el(this.root, '#end').hidden = phase !== 'over';
+    // The phone sheet opens just above the dock, whose height changes with the active tool, so it never covers a
+    // control the player or the coach needs.
+    const dock = el(this.root, '.left').getBoundingClientRect();
+    this.root.style.setProperty('--dock-h', `${Math.max(0, Math.round(window.innerHeight - dock.top))}px`);
     el(this.root, '.orders').hidden = phase === 'over';
     this.updateReady();
   }
@@ -459,7 +498,11 @@ export class Hud {
   private bind(): void {
     const { root, game, tools, session, actions } = this;
     for (const t of TOOLS) {
-      this.toolButtons.get(t.id)?.addEventListener('click', () => tools.press(t.id));
+      this.toolButtons.get(t.id)?.addEventListener('click', () => {
+        tools.press(t.id);
+        el(root, '.rail').classList.remove('more');
+        el(root, '#more-tools').setAttribute('aria-expanded', 'false');
+      });
     }
     for (const slot of [0, 1]) {
       const box = el(root, `#step-${slot}`);
@@ -474,6 +517,16 @@ export class Hud {
         if (!isMachineKind(kind)) return;
         if (!game.fleet.hire(kind)) this.flash('No drivable route from the depot');
       });
+    el(root, '#more-tools').addEventListener('click', () => {
+      const rail = el(root, '.rail');
+      const open = !rail.classList.contains('more');
+      rail.classList.toggle('more', open);
+      el(root, '#more-tools').setAttribute('aria-expanded', String(open));
+    });
+    el(root, '#undo').addEventListener('click', () => {
+      if (this.undoId !== null) this.game.orders.cancel(this.undoId);
+      this.undoId = null;
+    });
     el(root, '#orders-toggle').addEventListener('click', () => {
       this.setDrawer(el(root, '#orders-toggle').getAttribute('aria-expanded') !== 'true');
     });
@@ -520,11 +573,12 @@ export class Hud {
     });
     el(root, '#menu').addEventListener('click', () => actions.menu());
     this.muteButton.addEventListener('click', () => actions.mute());
+    el(root, '#open-menu').addEventListener('click', () => actions.pause());
   }
 
   // Shows the mute state on the top-bar speaker button.
   setMuted(muted: boolean): void {
-    this.muteButton.textContent = muted ? 'Muted' : 'Sound';
+    this.muteButton.innerHTML = `${glyph(muted ? 'muted' : 'sound')}<span class="chip-text">${muted ? 'Muted' : 'Sound'}</span>`;
     this.muteButton.setAttribute('aria-pressed', String(muted));
     this.muteButton.setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
   }
@@ -555,6 +609,9 @@ export class Hud {
     const total = phase === 'prepare' ? game.level.prepTicks : phase === 'eruption' ? game.level.eruptionTicks : 0;
     el(root, '#mode').textContent = this.mode;
     el(root, '#phase').textContent = PHASE_NAME[phase];
+    const art = el<HTMLImageElement>(root, '#phase-art');
+    const src = ICONS_SMALL[PHASE_ICON[phase]];
+    if (art.getAttribute('src') !== src) art.src = src;
     el(root, '#clock').textContent =
       phase === 'survey' ? '--:--' : phase === 'over' ? '00:00' : clock(Math.max(0, total - game.phaseTick));
     el(root, '#alive').textContent = String(game.alive);
@@ -592,24 +649,61 @@ export class Hud {
       stat.dataset.state = game.remaining < LOW_BUDGET_SHARE * game.budget ? 'low' : 'ok';
       out.textContent = `${game.remaining} / ${game.budget}`;
     }
+    // A changed figure pops once: the class is removed and re-added after a reflow so the animation restarts.
+    if (out.textContent !== this.shownBudget) {
+      if (this.shownBudget !== '') {
+        out.classList.remove('pop');
+        void out.offsetWidth;
+        out.classList.add('pop');
+      }
+      this.shownBudget = out.textContent ?? '';
+    }
   }
 
   private updateRail(): void {
     const { game, tools, root } = this;
     const { phase } = game;
+    // Hidden tools leave the rail and the rail numbers the rest in order, as the digit keys do. A tutorial step can
+    // show more tools, so this is redone whenever the visible set or the phone dock's primary set changes.
+    const key = TOOLS.map((t) => `${tools.visible(t.id) ? 1 : 0}${tools.primary(t.id) ? 1 : 0}`).join('');
+    if (key !== this.toolsKey) {
+      this.toolsKey = key;
+      let n = 0;
+      let extra = 0;
+      for (const t of TOOLS) {
+        const btn = this.toolButtons.get(t.id);
+        if (!btn) continue;
+        btn.hidden = !tools.visible(t.id);
+        if (btn.hidden) continue;
+        n++;
+        const digit = n === 10 ? '0' : n < 10 ? String(n) : '';
+        el(btn, '.key').textContent = digit;
+        btn.title = digit ? `${t.label} (key ${digit})` : t.label;
+        btn.dataset.primary = String(tools.primary(t.id));
+        if (!tools.primary(t.id)) extra++;
+      }
+      el(root, '#more-tools').hidden = extra === 0;
+    }
     for (const t of TOOLS) {
       const btn = this.toolButtons.get(t.id);
       if (!btn) continue;
       btn.disabled = !toolAllowed(t.id, phase);
       btn.setAttribute('aria-pressed', String(tools.active === t.id));
     }
+    el(root, '#undo').hidden = this.undoId === null || this.game.orders.orders[this.undoId]?.status !== 'open';
     const evac = this.toolButtons.get('evacuate');
     if (evac) {
       const label = evac.querySelector('.label');
       if (label) label.textContent = tools.evacuateArmed() ? 'Confirm evacuate' : 'Evacuate';
     }
     el(root, '#rail-note').textContent =
-      phase === 'eruption' ? 'Emergency orders only' : phase === 'over' ? 'Orders closed' : '';
+      phase === 'over'
+        ? 'Orders closed'
+        : tools.active !== 'pan'
+          ? (TOOLS.find((t) => t.id === tools.active)?.hint ?? '')
+          : phase === 'eruption'
+            ? 'Emergency orders only'
+            : '';
 
     const names = tools.paramsFor(tools.active);
     for (let slot = 0; slot < 2; slot++) {
@@ -636,18 +730,29 @@ export class Hud {
     this.updateCost(tools.readout());
   }
 
+  // The readout under the rail, and a copy that floats above the finger while a drag is live so the hand never hides
+  // it. A refused placement leads with a cross, so the reason does not rest on colour alone.
   private updateCost(readout: Readout | null): void {
     const cost = el(this.root, '#cost');
+    const badge = el(this.root, '#drag-cost');
     cost.hidden = readout === null;
+    const at = this.tools.pointer;
+    badge.hidden = readout === null || at === null;
     if (!readout) return;
-    cost.textContent = readout.text;
+    const text = readout.tone === 'bad' ? `\u2715 ${readout.text}` : readout.text;
+    cost.textContent = text;
     cost.dataset.tone = readout.tone;
+    if (!at) return;
+    badge.textContent = text;
+    badge.dataset.tone = readout.tone;
+    badge.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y - BADGE_LIFT)}px) translate(-50%, -100%)`;
   }
 
   private updatePlant(): void {
     const { game, root } = this;
     const plant = el(root, '#plant');
-    const setup = game.phase === 'survey' || game.phase === 'prepare';
+    // Without machines in the loadout there is nothing to hire or watch: the panel is not shown at all.
+    const setup = (game.phase === 'survey' || game.phase === 'prepare') && this.caps.machines.length > 0;
     plant.hidden = !setup;
     if (!setup) return;
     for (const b of root.querySelectorAll<HTMLButtonElement>('[data-hire]')) {
@@ -717,6 +822,10 @@ export class Hud {
       this.listKey = key;
       this.rows.clear();
       list.replaceChildren(...shown.map((o) => this.row(o)));
+      const open = shown.filter((o) => o.status === 'open').length;
+      const badge = el(this.root, '#orders-badge');
+      badge.hidden = open === 0;
+      badge.textContent = String(open);
       if (shown.length === 0) {
         const empty = document.createElement('li');
         empty.className = 'empty';
@@ -816,7 +925,7 @@ export class Hud {
 
   private updatePhaseBar(): void {
     const { game, session, root } = this;
-    for (const g of root.querySelectorAll<HTMLElement>('.phase-bar .group[data-phase]'))
+    for (const g of root.querySelectorAll<HTMLElement>('.phase-bar .group[data-phase], .layers[data-phase]'))
       g.hidden = g.dataset.phase !== game.phase;
     const pause = session.paused ? 'Resume' : 'Pause';
     el(root, '#pause-prep').textContent = pause;

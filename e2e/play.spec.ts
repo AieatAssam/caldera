@@ -236,7 +236,12 @@ test('plays a level from survey to eruption', async ({ page }) => {
   await page.screenshot({ path: `${SHOT_DIR}/m3-prepare.png` });
 
   // Eruption, triggered now.
+  // With an order still open, Ready first shows the readiness summary; Start anyway triggers it.
   await page.getByRole('button', { name: 'Ready', exact: true }).click();
+  if ((await read(page)).phase !== 'eruption') {
+    await expect(page.locator('#ready-text')).toContainText('unfinished');
+    await page.getByRole('button', { name: 'Start anyway', exact: true }).click();
+  }
   await expect.poll(async () => (await read(page)).phase).toBe('eruption');
   await expect(page.getByRole('button', { name: 'Trench', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Charge', exact: true })).toBeEnabled();

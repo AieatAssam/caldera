@@ -52,6 +52,8 @@ reveals it on the end screen.
 | Lahar | Ice in the gully slumps to mud early in the eruption | One wall higher, or the wall closed into a ring |
 | Flood | The reservoir bursts and water wells up by the houses | Walls will not stop it; keep budget slack |
 | Ashfall | Ash piles on roofs and ground | Keep budget slack |
+| Pyroclastic flow | In preparation a dome grows in the crater, then collapses: a glowing block-and-ash flow runs down the gully (it stops on its energy line) and an ash surge races out over walls, killing anyone in the open | Dig a Shelter (order kind `shelter`) on the lee side of the houses: at the alarm the crew takes cover, then goes back to work. A dense flow buries a shelter in its path |
+| Lateral blast | In preparation the flank bulges, then blows out in a half-circle toward the village: trees are laid flat, people in the open die, houses are damaged by pressure, blocks rain down; ridges shade what is behind them | The same shelter |
 
 | Modifier | What it does | What works |
 |---|---|---|
@@ -79,8 +81,14 @@ reveals it on the end screen.
 ## Controls
 
 - **Mouse:** click or drag on the island with the active order tool. With Pan selected, drag to move the camera.
-- **Wheel:** zoom. **Q / E:** rotate the view. **F:** fit the whole island to the free area.
-- **1-9:** select tools by the number shown in the rail. **Escape:** cancel a drag.
+- **Touch (phones):** tap a tool in the bottom dock (More shows the rest), then drag one finger across the island; the
+  cost floats above your finger and the order is placed when you lift it. **Undo** stays for 4 s after. Two fingers
+  pan and pinch to zoom at any time; with Pan selected one finger pans too. The list button top right opens the
+  orders and briefing sheet; the menu button opens the pause menu.
+- **Wheel:** zoom. **Q / E:** rotate the view. **F / V / T:** focus the island, village or threat.
+- **1-9, 0:** select tools by the number shown in the rail. **Escape:** cancel a drag.
+- **Shelter:** drag a 2-4 column square on high ground away from the gully; villagers take cover in it at the
+  pyroclastic alarm.
 - **Space:** pause or resume preparation and eruption.
 - **Evacuate:** press once, then again within 3 s to confirm.
 - **R:** retry. **Enter:** the debrief's primary action (Next, or Retry when there is no next level).
@@ -97,7 +105,7 @@ Parameters are read from the query string. Game screens are chosen by URL; no pa
 | `daily=YYYY-MM-DD` | The daily level for that date. |
 | `seed=N` | Practice level from a raw seed. Combines with `biome=`, `hazards=a,b` and `modifiers=a,b`. |
 | `biome=` | With `seed`: jungle, glacier, desert or farmland. |
-| `hazards=` | With `seed`: comma list of lava, lahar, flood, ashfall, wildfire, gas. |
+| `hazards=` | With `seed`: comma list of lava, lahar, flood, ashfall, wildfire, gas, pdc, blast. |
 | `modifiers=` | With `seed`: comma list of secondVent, quake, rain, night. |
 | `tutorial=1` | The tutorial. |
 | `renderer=` | `webgl2` or `webgpu`; default is WebGPU where available, else WebGL2. |

@@ -4,6 +4,7 @@ import type { Volumes } from '../audio/math';
 import { LEVELS, LEVEL_COUNT } from '../game/levels';
 import { isCleared, campaignKeys } from '../game/meta';
 import { ACHIEVEMENTS, MEDAL_NAMES, dailyStreak, newSeries, objectiveLabel, type Medal } from '../game/records';
+import { ICONS, PORTRAITS } from './assets';
 import { Workshop } from './shop';
 import { campaignKey, type ProfileStore } from './progress';
 import type { RunConfig } from './route';
@@ -19,8 +20,14 @@ export interface MenuActions {
 
 const MARKUP = `
 <section class="panel-screen title-panel" data-view="menu" aria-labelledby="title-h">
-  <h1 id="title-h" class="title">CALDERA</h1>
-  <p class="premise">A volcano wakes above a village. Dig, wall and evacuate before the lava arrives.</p>
+  <div class="title-row">
+    <img class="emblem" src="${ICONS.eruption}" alt="" width="64" height="64">
+    <h1 id="title-h" class="title">CALDERA</h1>
+  </div>
+  <figure class="cast">
+    <img class="portrait" src="${PORTRAITS.advisor.calm}" alt="" width="52" height="52">
+    <figcaption class="premise">A volcano wakes above a village. Dig, wall and evacuate before the lava arrives.</figcaption>
+  </figure>
   <nav class="menu-actions" aria-label="Modes">
     <button type="button" data-go="primary" class="primary"></button>
     <button type="button" data-go="campaign">Campaign</button>
@@ -63,7 +70,7 @@ const MARKUP = `
   <div class="settings-slot"></div>
 </section>
 <section class="panel-screen workshop-panel" data-view="workshop" hidden></section>
-<p class="menu-foot">Mouse: drag to pan, wheel to zoom, click a tool then the island. Keys: Q / E turn, F fit, 1-9 tools, Space pause, Esc back.</p>`;
+<p class="menu-foot">Mouse: drag to pan, wheel to zoom, click a tool then the island. Keys: Q / E turn, F fit, 1-9 and 0 tools, Space pause, Esc back.</p>`;
 
 const MEDAL_GLYPH: Record<Medal, string> = { 0: '-', 1: 'Bronze', 2: 'Silver', 3: 'Gold' };
 

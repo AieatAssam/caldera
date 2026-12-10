@@ -1,53 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import './debug';
+import { flatPair } from './debug';
 
 const SHOT_DIR = 'e2e/screenshots';
 const MARKER = 4242;
 // A quick retry is a rebuild of the same level into Survey: it must not be a page load.
 const RETRY_BUDGET_MS = 1500;
 
-interface Point {
-  x: number;
-  z: number;
-  sx: number;
-  sy: number;
-}
-
 async function ready(page: Page): Promise<void> {
   await page.waitForFunction(() => window.__caldera !== undefined && window.__caldera.frames > 2, undefined, { timeout: 60_000 });
-}
-
-// Two flat columns six apart near the village, both on screen and over the canvas (where a drag can start).
-async function flatPair(page: Page): Promise<[Point, Point]> {
-  const pair = await page.evaluate(() => {
-    const c = window.__caldera;
-    const canvas = document.getElementById('game');
-    const flat = (x: number, z: number): boolean => {
-      const h = c.topAt(x, z);
-      for (let dz = -1; dz <= 1; dz++)
-        for (let dx = -1; dx <= 1; dx++) if (!c.isWalkable(x + dx, z + dz) || c.topAt(x + dx, z + dz) !== h) return false;
-      return true;
-    };
-    const point = (x: number, z: number): { x: number; z: number; sx: number; sy: number } | null => {
-      if (!flat(x, z)) return null;
-      const [sx, sy] = c.screenOf(x, z);
-      if (document.elementFromPoint(sx, sy) !== canvas) return null;
-      return { x, z, sx, sy };
-    };
-    for (let r = 2; r <= 18; r++)
-      for (let dz = -r; dz <= r; dz++)
-        for (let dx = -r; dx <= r; dx++) {
-          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-          const a = point(c.village.x + dx, c.village.z + dz);
-          const b = a && point(c.village.x + dx + 6, c.village.z + dz);
-          if (a && b) return [a, b];
-        }
-    return null;
-  });
-  if (!pair) throw new Error('no flat pair of columns near the village');
-  return pair;
 }
 
 // Starts a campaign level in place from the title (no URL is loaded for it) and marks the page instance.

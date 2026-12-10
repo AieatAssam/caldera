@@ -41,6 +41,7 @@ import { capsOf, gameOptionsOf, OPEN_CAPS, type Caps } from './ui/caps';
 import { browserStorage, levelIndexOf, ProfileStore, settle, type Settlement } from './ui/progress';
 import { localIsoDate, parseRoute, routeSearch, type RunConfig } from './ui/route';
 import { Coach } from './ui/coach';
+import { Advisor } from './ui/advisor';
 import { FrameClock } from './ui/clock';
 import { PauseMenu } from './ui/pause';
 import { findingsOf, timelineOf } from './ui/debrief';
@@ -122,6 +123,7 @@ interface Run {
   hud: Hud | null;
   tools: Tools | null;
   coach: Coach | null;
+  advisor: Advisor | null;
   shakeUntil: number;
   shaken: boolean;
   settled: boolean;
@@ -224,6 +226,13 @@ function objectiveText(config: RunConfig, index: number | null, level: Level): s
 }
 
 async function main(): Promise<void> {
+  // UI art that fails to load is hidden rather than shown as a broken image; a later successful load shows it again.
+  document.addEventListener('error', (e) => {
+    if (e.target instanceof HTMLImageElement) e.target.hidden = true;
+  }, true);
+  document.addEventListener('load', (e) => {
+    if (e.target instanceof HTMLImageElement) e.target.hidden = false;
+  }, true);
   const params = new URLSearchParams(location.search);
   const rendererParam = params.get('renderer');
   const prefer = rendererParam === 'webgl2' || rendererParam === 'webgpu' ? rendererParam : undefined;
@@ -265,6 +274,11 @@ async function main(): Promise<void> {
   let rendererLost = false;
   const camera = new Camera();
   const motionReduced = (): boolean => reducedMotion(settings, window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // The in-app Motion setting reaches the stylesheet's reduced-motion rules through this attribute.
+  const markMotion = (): void => {
+    document.documentElement.toggleAttribute('data-reduced-motion', motionReduced());
+  };
+  markMotion();
   const session: Session = {
     speed: toSpeed(Number(params.get('speed') ?? (Object.values(store.current.best).some((v) => v > 0) ? '2' : '1'))),
     paused: false,
@@ -298,34 +312,75 @@ async function main(): Promise<void> {
     return [((nx + 1) / 2) * canvas.clientWidth, ((1 - ny) / 2) * canvas.clientHeight];
   };
 
-  // Every pointer and wheel handler of the game canvas. A replaced canvas gets them again.
+  // The player moved the camera themselves: the tutorial's first step asks for exactly this.
+  const looked = (): void => {
+    if (run.coach) run.coach.signals.looked = true;
+  };
+
+  // Every pointer and wheel handler of the game canvas. A replaced canvas gets them again. One pointer drives the
+  // active tool (or pans with Pan); a second touch turns the gesture into a camera move: the two fingers' midpoint
+  // pans and their spread zooms, and any half-drawn order is dropped.
+  const touches = new Map<number, { x: number; y: number }>();
+  const pinchOf = (): { x: number; y: number; d: number } | null => {
+    const [a, b] = [...touches.values()];
+    if (!a || !b) return null;
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
+  let pinch: { x: number; y: number; d: number } | null = null;
   const bindCanvas = (c: HTMLCanvasElement): void => {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
       if (!run.config || pause.isOpen) return;
-      if (run.tools?.pointerDown(e)) {
-        c.setPointerCapture(e.pointerId);
-        return;
-      }
-      panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
       c.setPointerCapture(e.pointerId);
+      if (e.pointerType === 'touch') {
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size >= 2) {
+          run.tools?.cancel();
+          panFrom = null;
+          pinch = pinchOf();
+          return;
+        }
+      }
+      if (run.tools?.pointerDown(e)) return;
+      panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
     });
     c.addEventListener('pointermove', (e) => {
       if (!run.config) return;
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch) {
+        const now = pinchOf();
+        if (!now) return;
+        camera.pan((now.x - pinch.x) / window.innerWidth, (now.y - pinch.y) / window.innerHeight);
+        if (pinch.d > 0 && now.d > 0) {
+          const [nx, ny] = clientToNdc(now.x, now.y);
+          camera.zoomAt(pinch.d / now.d, nx, ny);
+        }
+        pinch = now;
+        tween = null;
+        looked();
+        return;
+      }
       run.tools?.pointerMove(e);
       if (!panFrom || panFrom.id !== e.pointerId) return;
       camera.pan((e.clientX - panFrom.x) / window.innerWidth, (e.clientY - panFrom.y) / window.innerHeight);
+      if (e.clientX !== panFrom.x || e.clientY !== panFrom.y) looked();
       panFrom = { id: e.pointerId, x: e.clientX, y: e.clientY };
     });
+    const release = (e: PointerEvent): void => {
+      touches.delete(e.pointerId);
+      if (touches.size < 2) pinch = null;
+      if (panFrom?.id === e.pointerId) panFrom = null;
+    };
     c.addEventListener('pointerup', (e) => {
       if (!run.config) return;
-      run.tools?.pointerUp(e);
-      if (panFrom?.id === e.pointerId) panFrom = null;
+      // The second finger of a camera move never commits an order.
+      if (!pinch) run.tools?.pointerUp(e);
+      release(e);
     });
     // pointercancel and lost capture abort the gesture: nothing is ordered.
     const abortPointer = (e: PointerEvent): void => {
       run.tools?.pointerCancel(e);
-      if (panFrom?.id === e.pointerId) panFrom = null;
+      release(e);
     };
     c.addEventListener('pointercancel', abortPointer);
     c.addEventListener('lostpointercapture', abortPointer);
@@ -337,6 +392,7 @@ async function main(): Promise<void> {
         const [nx, ny] = clientToNdc(e.clientX, e.clientY);
         camera.zoomAt(Math.exp(e.deltaY * 0.001), nx, ny);
         tween = null;
+        looked();
       },
       { passive: false },
     );
@@ -423,6 +479,7 @@ async function main(): Promise<void> {
     }
     audio.ui('confirm');
     r.hud?.record(order.id, spec);
+    if (spec.kind !== 'evacuate') r.hud?.offerUndo(order.id);
     if (spec.kind !== 'evacuate' && (r.game.phase === 'survey' || r.game.phase === 'prepare')) r.committed.push({ id: order.id, spec });
     return true;
   };
@@ -483,6 +540,7 @@ async function main(): Promise<void> {
 
   const focus = (target: FocusTarget): void => {
     if (!run.config) return;
+    looked();
     moveTo(focusView(run, target), true);
   };
 
@@ -508,6 +566,7 @@ async function main(): Promise<void> {
     start: (config: RunConfig): void => startRun(config),
     menu: (): void => endRun(),
     mute: (): void => applySettings({ ...settings, mute: !settings.mute }),
+    pause: (): void => openPause(),
   };
 
   // Builds one run. The HUD and labels are made only for an interactive run; the backdrop only draws the world.
@@ -549,6 +608,7 @@ async function main(): Promise<void> {
       hud: null,
       tools: null,
       coach: null,
+      advisor: null,
       shakeUntil: 0,
       shaken: false,
       settled: false,
@@ -593,7 +653,9 @@ async function main(): Promise<void> {
       muted: settings.mute,
     });
     // The tutorial's coach panel is added after the HUD, which rebuilds the root's markup.
-    if (config.kind === 'tutorial') r.coach = new Coach(appendElement(uiRoot, 'coach'), game, () => endRun());
+    // The tutorial's coach is the advisor's voice there; other runs get the advisor's barks instead.
+    if (config.kind === 'tutorial') r.coach = new Coach(appendElement(uiRoot, 'coach'), game, r.tools, () => endRun());
+    else r.advisor = new Advisor(appendElement(uiRoot, 'advisor'));
     // Survey labels for the vents and the fumarole, placed over their columns each frame.
     const labelRoot = appendElement(uiRoot, 'map-labels');
     for (const m of mapLabelsOf(level)) {
@@ -679,6 +741,7 @@ async function main(): Promise<void> {
     run.hud?.setMuted(next.mute);
     pause.setSettings(next);
     menu.setSettings(next);
+    markMotion();
     if (scaleChanged) rebuildRenderer().catch((err: unknown) => console.error('caldera: render scale change failed', err));
     else resize();
   };
@@ -796,8 +859,13 @@ async function main(): Promise<void> {
       if (!e.repeat) openPause();
     } else if (e.code === 'KeyR') {
       if (!e.repeat) quickRetry();
-    } else if (e.code === 'KeyQ') camera.rotate(-1);
-    else if (e.code === 'KeyE') camera.rotate(1);
+    } else if (e.code === 'KeyQ') {
+      camera.rotate(-1);
+      looked();
+    } else if (e.code === 'KeyE') {
+      camera.rotate(1);
+      looked();
+    }
     else if (e.code === 'KeyF') focus('island');
     else if (e.code === 'KeyV') focus('village');
     else if (e.code === 'KeyT') focus('threat');
@@ -854,6 +922,7 @@ async function main(): Promise<void> {
       for (const e of events) r.events.push(e);
       if (r.config) audio.events(events, listener());
     }
+    r.advisor?.observe(g, events);
     const level = r.level;
     if (level.quakeTick !== undefined && !r.shaken && g.phase === 'eruption' && g.phaseTick >= level.quakeTick) {
       r.shaken = true;
@@ -1110,27 +1179,23 @@ function autoplanFor(level: Level): Plan {
 }
 
 // The part of the viewport no HUD panel covers, in CSS pixels. Elements without a layout box (hidden ones) do not
-// shrink it.
+// shrink it. Each panel trims the free area from the screen edge it sits nearest to.
 function freeArea(): { left: number; top: number; right: number; bottom: number } {
-  const area = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-  const box = (selector: string): DOMRect | null => {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const area = { left: 0, top: 0, right: vw, bottom: vh };
+  for (const selector of ['#ui .top', '#ui .left', '#ui .orders', '#ui .end', '#ui .phase-bar', '#screen .title-panel']) {
     const r = document.querySelector(selector)?.getBoundingClientRect();
-    return r && r.width > 0 && r.height > 0 ? r : null;
-  };
-  const top = box('#ui .top');
-  if (top) area.top = top.bottom;
-  const left = box('#ui .left');
-  if (left) area.left = left.right;
-  const orders = box('#ui .orders');
-  if (orders) area.right = orders.left;
-  const end = box('#ui .end');
-  if (end) area.right = Math.min(area.right, end.left);
-  const phase = box('#ui .phase-bar');
-  if (phase) area.bottom = phase.top;
-  const hint = box('#ui .hint');
-  if (hint) area.top = Math.max(area.top, hint.bottom);
-  const title = box('#screen .title-panel');
-  if (title) area.left = title.right;
+    if (!r || r.width <= 0 || r.height <= 0) continue;
+    const gap = { left: r.left, right: vw - r.right, top: r.top, bottom: vh - r.bottom };
+    // A bar spanning the screen's width can only trim the top or bottom (its left and right gaps are both zero).
+    const edges: (keyof typeof gap)[] = r.width >= vw * 0.9 ? ['top', 'bottom'] : ['left', 'right', 'top', 'bottom'];
+    const edge = edges.reduce((m, k) => (gap[k] < gap[m] ? k : m));
+    if (edge === 'left') area.left = Math.max(area.left, r.right);
+    else if (edge === 'right') area.right = Math.min(area.right, r.left);
+    else if (edge === 'top') area.top = Math.max(area.top, r.bottom);
+    else area.bottom = Math.min(area.bottom, r.top);
+  }
   return area;
 }
 

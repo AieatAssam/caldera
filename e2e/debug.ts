@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 // The debug hook src/main.ts exposes as window.__caldera. Specs import this type; in-page code reads window.__caldera
 // directly, so no casts are needed there.
 export interface Debug {
@@ -42,4 +44,42 @@ declare global {
   interface Window {
     __caldera: Debug;
   }
+}
+
+export interface Point {
+  x: number;
+  z: number;
+  sx: number;
+  sy: number;
+}
+
+// Two flat columns six apart near the village, both on screen and over the canvas (where a drag can start).
+export async function flatPair(page: Page): Promise<[Point, Point]> {
+  const pair = await page.evaluate(() => {
+    const c = window.__caldera;
+    const canvas = document.getElementById('game');
+    const flat = (x: number, z: number): boolean => {
+      const h = c.topAt(x, z);
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++) if (!c.isWalkable(x + dx, z + dz) || c.topAt(x + dx, z + dz) !== h) return false;
+      return true;
+    };
+    const point = (x: number, z: number): { x: number; z: number; sx: number; sy: number } | null => {
+      if (!flat(x, z)) return null;
+      const [sx, sy] = c.screenOf(x, z);
+      if (document.elementFromPoint(sx, sy) !== canvas) return null;
+      return { x, z, sx, sy };
+    };
+    for (let r = 2; r <= 18; r++)
+      for (let dz = -r; dz <= r; dz++)
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+          const a = point(c.village.x + dx, c.village.z + dz);
+          const b = a && point(c.village.x + dx + 6, c.village.z + dz);
+          if (a && b) return [a, b];
+        }
+    return null;
+  });
+  if (!pair) throw new Error('no flat pair of columns near the village');
+  return pair;
 }
