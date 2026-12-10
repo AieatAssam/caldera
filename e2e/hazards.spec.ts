@@ -170,6 +170,8 @@ test.describe('m7 hazard visuals and counters', () => {
       await expect(page.locator('#phase')).toHaveText('PREPARATION');
       await page.getByRole('button', { name: 'Pause', exact: true }).click();
       const tick = await page.evaluate(() => window.__caldera.tick);
+      // Only the scene counts: HUD animations (advisor bark, budget pop) would change pixels on both levels.
+      await page.addStyleTag({ content: '#ui { visibility: hidden !important; }' });
       await page.waitForTimeout(150);
       await page.screenshot({ path: first });
       await page.waitForTimeout(900);
