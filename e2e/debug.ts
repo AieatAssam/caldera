@@ -28,6 +28,7 @@ export interface Debug {
   score: number;
   speed: 1 | 2 | 4;
   village: { x: number; z: number };
+  quarter: number;
   zoom: number;
   vents: { x: number; z: number }[];
   alive: number;

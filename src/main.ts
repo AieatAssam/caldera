@@ -159,6 +159,7 @@ interface CalderaDebug {
   readonly machines: number; // hired machines still alive
   readonly score: number; // total score; only meaningful once the phase is over
   readonly village: { readonly x: number; readonly z: number };
+  readonly quarter: number; // 0-3: which way the view is turned
   readonly zoom: number; // visible height in world units; a smaller number is closer
   readonly vents: readonly Point[];
   // Every campaign entry's options and counter (the plan that beats it, '' for a plain wall).
@@ -321,12 +322,14 @@ async function main(): Promise<void> {
   // active tool (or pans with Pan); a second touch turns the gesture into a camera move: the two fingers' midpoint
   // pans and their spread zooms, and any half-drawn order is dropped.
   const touches = new Map<number, { x: number; y: number }>();
-  const pinchOf = (): { x: number; y: number; d: number } | null => {
+  const pinchOf = (): { x: number; y: number; d: number; a: number } | null => {
     const [a, b] = [...touches.values()];
     if (!a || !b) return null;
-    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y), a: Math.atan2(b.y - a.y, b.x - a.x) };
   };
-  let pinch: { x: number; y: number; d: number } | null = null;
+  let pinch: { x: number; y: number; d: number; a: number } | null = null;
+  let twist = 0; // radians turned by the two fingers since the last quarter turn
+  const TWIST = Math.PI / 6; // the view turns in quarter steps: 30 degrees of twist is one step
   const bindCanvas = (c: HTMLCanvasElement): void => {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
@@ -338,6 +341,7 @@ async function main(): Promise<void> {
           run.tools?.cancel();
           panFrom = null;
           pinch = pinchOf();
+          twist = 0;
           return;
         }
       }
@@ -354,6 +358,11 @@ async function main(): Promise<void> {
         if (pinch.d > 0 && now.d > 0) {
           const [nx, ny] = clientToNdc(now.x, now.y);
           camera.zoomAt(pinch.d / now.d, nx, ny);
+        }
+        twist += Math.atan2(Math.sin(now.a - pinch.a), Math.cos(now.a - pinch.a));
+        if (Math.abs(twist) >= TWIST) {
+          camera.rotate(twist > 0 ? -1 : 1);
+          twist = 0;
         }
         pinch = now;
         tween = null;
@@ -559,6 +568,10 @@ async function main(): Promise<void> {
 
   const hudActions = {
     focus,
+    rotate: (dir: 1 | -1) => {
+      camera.rotate(dir);
+      looked();
+    },
     look: (x: number, z: number): void => {
       if (run.config) moveTo(fitView(columnPoints(run.game, x, z), FOCUS_SPAN, false), true);
     },
@@ -1141,6 +1154,9 @@ async function main(): Promise<void> {
     },
     get village() {
       return run.village;
+    },
+    get quarter() {
+      return camera.quarter;
     },
     get zoom() {
       return camera.zoom;

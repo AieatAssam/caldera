@@ -230,6 +230,7 @@ const MARKUP = `
   <button type="button" data-focus="island" aria-label="Focus island (F)" title="Island (F)">${glyph('island')}<span class="chip-text">Island</span></button>
   <button type="button" data-focus="village" aria-label="Focus village (V)" title="Village (V)">${glyph('village')}<span class="chip-text">Village</span></button>
   <button type="button" data-focus="threat" aria-label="Focus threat (T)" title="Threat (T)">${glyph('threat')}<span class="chip-text">Threat</span></button>
+  <button type="button" data-rotate="1" aria-label="Rotate view (E)" title="Rotate (E)">${glyph('rotate')}<span class="chip-text">Rotate</span></button>
   <button type="button" id="orders-toggle" aria-expanded="true" aria-controls="sheet" aria-label="Orders and briefing">${glyph('orders')}<span class="chip-text">Orders</span><span class="badge num" id="orders-badge" hidden></span></button>
 </div>
 <aside class="orders" id="sheet" aria-label="Orders and briefing">
@@ -324,6 +325,7 @@ interface FleetRow {
 // What the HUD asks of the app: navigation and camera moves. The app owns runs; the HUD only names what was pressed.
 export interface HudActions {
   focus(target: FocusTarget): void;
+  rotate(dir: 1 | -1): void;
   look(x: number, z: number): void; // moves the camera to a column (the debrief's Show me)
   retry(withPlan: boolean): void;
   start(config: RunConfig): void;
@@ -559,6 +561,7 @@ export class Hud {
         const target = b.dataset.focus;
         if (target === 'island' || target === 'village' || target === 'threat') actions.focus(target);
       });
+    el(root, '[data-rotate]').addEventListener('click', () => actions.rotate(1));
     el(root, '#tog-elev').addEventListener('click', () => {
       session.elevation = !session.elevation;
     });

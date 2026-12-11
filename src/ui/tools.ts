@@ -23,7 +23,7 @@ export interface Readout {
 
 // hint: the one line the rail shows while the tool is active.
 export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean; hint: string }[] = [
-  { id: 'pan', label: 'Pan', emergency: false, hint: 'Drag to move the camera, pinch or scroll to zoom.' },
+  { id: 'pan', label: 'Pan', emergency: false, hint: 'Drag to move the camera, pinch or scroll to zoom, twist two fingers or press Q/E to turn.' },
   { id: 'trench', label: 'Trench', emergency: false, hint: 'Drag a line to dig a channel that leads lava away.' },
   { id: 'berm', label: 'Berm', emergency: false, hint: 'Drag a line to raise a wall across the flow.' },
   { id: 'dam', label: 'Dam', emergency: false, hint: 'Drag across a gully to block mud and water.' },

@@ -6,6 +6,7 @@ const PATHS = {
   orders: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   island: 'M2 17c3-1 5 1 8 0s5-1 7 0 3 1 5 0M5 15l5-9 4 5 2-2 3 6',
   village: 'M3 21V11l6-5 6 5v10M15 21v-7l3-3 3 3v7M7 21v-4h4v4',
+  rotate: 'M20 12a8 8 0 1 1-2.6-5.9M20 4v4h-4',
   threat: 'M12 3l10 18H2zM12 10v5M12 18h.01',
   sound: 'M4 9h4l5-4v14l-5-4H4zM17 9a4 4 0 0 1 0 6',
   muted: 'M4 9h4l5-4v14l-5-4H4zM17 9l4 6M21 9l-4 6',

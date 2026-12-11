@@ -161,6 +161,24 @@ test.describe('phone, touch', () => {
     await expect.poll(() => page.evaluate(() => window.__caldera.zoom)).not.toBe(zoom);
     expect(await page.evaluate(() => window.__caldera.orders)).toBe(0);
 
+    // Turning the view: the Rotate chip, and two fingers twisting a quarter circle around their midpoint.
+    const q0 = await page.evaluate(() => window.__caldera.quarter);
+    await page.locator('[data-rotate]').tap();
+    await expect.poll(() => page.evaluate(() => window.__caldera.quarter)).toBe((q0 + 1) % 4);
+    const twistAt = (deg: number): { x: number; y: number; id: number }[] => {
+      const r = (deg * Math.PI) / 180;
+      return [
+        { x: 190 - 60 * Math.cos(r), y: 400 - 60 * Math.sin(r), id: 0 },
+        { x: 190 + 60 * Math.cos(r), y: 400 + 60 * Math.sin(r), id: 1 },
+      ];
+    };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [twistAt(0)[0]] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: twistAt(0) });
+    for (let deg = 5; deg <= 40; deg += 5) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: twistAt(deg) });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(() => page.evaluate(() => window.__caldera.quarter)).toBe(q0);
+    expect(await page.evaluate(() => window.__caldera.orders)).toBe(0);
+
     // One finger with Shelter active digs a shelter, its square clamped to the allowed size.
     const [a, b] = await flatPair(page);
     await touchDrag(cdp, line([a.sx, a.sy], [b.sx, b.sy], 8));
