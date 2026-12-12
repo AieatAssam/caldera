@@ -40,8 +40,8 @@ const AO_STEP = 0.1; // darkening of a surface corner per column standing higher
 const AO_MIN = 0.7;
 // Baked surface light: ambient plus a sun from the viewer's left in the default view (low enough that slopes facing
 // it brighten). A level top gets exactly 1, the shaders' value for a top face, so the surface matches cubes and houses.
-const SUN = [-0.19, 0.6, 0.78];
-const SUN_GAIN = 0.3;
+export const SUN = [-0.4183, 0.717, 0.5577] as const;
+const SUN_GAIN = 0.55;
 const AMBIENT = 1 - SUN_GAIN * SUN[1];
 // Steepness blend: a surface vertex whose normal has y >= CUT_FROM keeps its top colour; at CUT_FULL it is all cut colour.
 const CUT_FROM = 0.85;
@@ -124,10 +124,17 @@ export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = 
       lava[col] = m === Mat.LAVA ? lavaStep(w.meta[i]) : 0;
       const c = m === Mat.LAVA ? LAVA_RAMP[lava[col]] : colourOf(m);
       const t = grass ? GRASS : c;
+      // Bake broad meadow patches and tilted mineral beds before averaging shared
+      // corners. Anchoring them to the world keeps the colour stable across edits.
+      const patch = grass ? Math.sin(x * 0.41 + z * 0.17) * Math.cos(z * 0.35 - x * 0.14) : 0;
+      const bed = m === Mat.ROCK ? Math.sin(y * 1.38 + 0.17 * x + 0.11 * z + Math.sin(x * 0.39 - z * 0.2)) : 0;
       const char = scorch[col] === 1 && SCORCHABLE[m] === 1;
       for (let ch = 0; ch < 3; ch++) {
-        top[col * 3 + ch] = char ? t[ch] * jit * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : t[ch] * jit;
-        cut[col * 3 + ch] = char ? c[ch] * jit * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : c[ch] * jit;
+        const mineral = bed * (14 - ch * 4);
+        const surface = (t[ch] + mineral + patch * (24 - ch * 16)) * jit;
+        const wall = (c[ch] + mineral) * jit;
+        top[col * 3 + ch] = char ? surface * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : surface;
+        cut[col * 3 + ch] = char ? wall * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : wall;
       }
     }
 
@@ -580,7 +587,10 @@ class Mesher {
             }
           }
           this.rgba[0] = rgb[0] * jit;
-          this.rgba[1] = rgb[1] * jit;
+          // A single layer over a bed reads turquoise. Only inspect the direct
+          // neighbour below, already covered by incremental mesh invalidation.
+          const shallow = m === Mat.WATER && y > 0 && GROUND[cells[i - layer]] === 1;
+          this.rgba[1] = (rgb[1] + (shallow ? 55 : 0)) * jit;
           this.rgba[2] = rgb[2] * jit;
           this.rgba[3] = rgb[3];
           const above = y + 1 < H ? cells[i + layer] : Mat.AIR;

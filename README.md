@@ -6,6 +6,10 @@ village standing and its people alive.
 
 Live build: https://aieatassam.github.io/caldera/
 
+## Staged evacuation
+
+Press Evacuate once to choose how many people leave. Send half to give idle villagers with long walks a head start while the remaining crew finishes defences. Repeat to send another wave, or press Evacuate twice to send everyone. People who leave cannot return to work.
+
 ## How to play
 
 A level runs through four phases:

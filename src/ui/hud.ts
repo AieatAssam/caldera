@@ -228,6 +228,11 @@ const MARKUP = `
   <button type="button" class="speaker" id="mute" aria-pressed="false"></button>
   <button type="button" id="open-menu" aria-label="Pause menu">${glyph('menu')}</button>
 </header>
+<div id="evac-choice" hidden>
+  <strong id="crew-count"></strong>
+  <div><button type="button" id="send-wave"></button>
+  <button type="button" id="send-all">Send all</button></div>
+</div>
 <div class="left">
   <nav class="rail" aria-label="Order tools">
     <div class="rail-tools">${railButtons}<button type="button" id="more-tools" aria-expanded="false" aria-label="More tools">${glyph('more')}<span class="label">More</span></button></div>
@@ -534,6 +539,8 @@ export class Hud {
         el(root, '#more-tools').setAttribute('aria-expanded', 'false');
       });
     }
+    el(root, '#send-wave').addEventListener('click', () => tools.sendWave());
+    el(root, '#send-all').addEventListener('click', () => tools.press('evacuate'));
     for (const slot of [0, 1]) {
       const box = el(root, `#step-${slot}`);
       el(box, '.dec').addEventListener('click', () => this.stepParam(slot, -1));
@@ -723,6 +730,13 @@ export class Hud {
     }
     el(root, '#undo').hidden = this.undoId === null || this.game.orders.orders[this.undoId]?.status !== 'open';
     const evac = this.toolButtons.get('evacuate');
+    const choice = el(root, '#evac-choice');
+    choice.hidden = !tools.evacuateArmed() || phase === 'over' || game.crewSize < 2 || !!tools.taught;
+    if (!choice.hidden) {
+      const stay = Math.floor(game.crewSize / 2);
+      el(choice, '#crew-count').textContent = `Evacuate · ${game.crewSize} workers`;
+      el(choice, '#send-wave').textContent = `Send ${game.crewSize - stay} · Keep ${stay}`;
+    }
     if (evac) {
       const label = evac.querySelector('.label');
       if (label) label.textContent = tools.evacuateArmed() ? 'Confirm evacuate' : 'Evacuate';

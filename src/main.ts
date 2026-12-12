@@ -996,7 +996,7 @@ async function main(): Promise<void> {
     r.coach?.update();
     renderer.setLighting({ fx, night: r.night, rain: r.rain !== null && weatherOn, windowsLit: r.night || g.phase === 'eruption' });
     const opaque: Cube[] = [...beaconCubes(level, g.terrain), ...pipeCubes(g)];
-    renderer.uploadChunks(concatBytes([meshChunks(g.world), cubeBytes(opaque), machineBytes(g), villagerBytes(g, now / 1000)]));
+    renderer.uploadChunks(concatBytes([meshChunks(g.world), cubeBytes(opaque), machineBytes(g), villagerBytes(g, now / 1000, motionReduced())]));
 
     const translucent: Cube[] = [...ghostCubes(g, now / 1000), ...roadCubes(g)];
     const kind = r.tools?.previewKind() ?? null;
@@ -1008,10 +1008,10 @@ async function main(): Promise<void> {
     // Smoke, rain and ash go out as camera-facing billboards (one instance per point). Overlays and the translucent
     // cubes stay cube meshes.
     const falling: Uint8Array[] = [];
-    if (r.rain && weatherOn) falling.push(r.rain.instances());
-    if (r.ash && g.phase === 'eruption') falling.push(r.ash.instances());
+    if (r.rain && weatherOn) falling.push(r.rain.instances(motionReduced()));
+    if (r.ash && g.phase === 'eruption') falling.push(r.ash.instances(motionReduced()));
     renderer.uploadParticles(concatBytes([overlays, cubeBytes(translucent)]));
-    renderer.uploadBillboards(concatBytes([pointInstances(r.smoke.vertices()), ...falling]));
+    renderer.uploadBillboards(concatBytes([pointInstances(r.smoke.vertices(true)), ...falling]));
 
     // The quake's shake offsets the target for this draw only, so panning and the labels keep the true view.
     const rest = camera.target;

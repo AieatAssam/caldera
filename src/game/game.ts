@@ -358,10 +358,23 @@ export class Game {
     if (this.phase === 'prepare') this.setPhase('eruption');
   }
 
-  evacuate(): void {
+  get crewSize(): number {
+    return this.villagers.reduce((n, v) => n + Number(v.alive && !v.evacuated && !v.evacuating), 0);
+  }
+
+  evacuate(wave = false): void {
+    // Leave active jobs staffed where possible. Among equally busy villagers give
+    // those with the longest walk a head start. Never reorder the simulation array.
+    const { x, z } = this.level.safe;
+    const distance = (v: Villager) => Math.abs(v.x - x) + Math.abs(v.z - z);
+    const crew = this.villagers.filter(v => v.alive && !v.evacuated && !v.evacuating);
+    if (wave) {
+      const busy = (v: Villager) => Number(v.task !== -1 || v.carrying !== 0);
+      crew.sort((a, b) => busy(a) - busy(b) || distance(b) - distance(a) || a.id - b.id);
+      crew.length = Math.ceil(crew.length / 2);
+    }
     let n = 0;
-    for (const v of this.villagers) {
-      if (!v.alive || v.evacuated) continue;
+    for (const v of crew) {
       v.evacuating = true;
       v.sheltering = false;
       v.evacReported = false;

@@ -573,3 +573,23 @@ describe('shared columns and in-tick edits (REVIEW 1.5, 1.7)', () => {
     expect(blast?.y).toBe(placed?.y);
   });
 });
+
+it('sends successive waves, keeping busy workers until the final evacuation', () => {
+  const g = new Game(makeLevel({ residents: [3, 2] }));
+  const worker = g.villagers[0];
+  worker.carrying = Mat.SOIL;
+  g.orders.add({ kind: 'evacuate', wave: true });
+  expect(g.crewSize).toBe(2);
+  expect(worker.evacuating).toBe(false);
+  const first = g.villagers.find(v => v.evacuating)!;
+  const route = first.path;
+  g.orders.add({ kind: 'evacuate', wave: true });
+  expect(g.crewSize).toBe(1);
+  expect(worker.evacuating).toBe(false);
+  g.orders.add({ kind: 'evacuate' });
+  expect(g.crewSize).toBe(0);
+  expect(first.path).toBe(route);
+  g.startPrepare();
+  runUntil(g, () => g.evacuated === 5, 1000);
+  expect(g.evacuated).toBe(5);
+});

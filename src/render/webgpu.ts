@@ -1,5 +1,5 @@
 import { BILLBOARD_BYTES } from './particles';
-import { VERTEX_BYTES, type RegionMesh } from './mesh';
+import { SUN, VERTEX_BYTES, type RegionMesh } from './mesh';
 import type { Lighting, Renderer, RendererOptions } from './renderer';
 import { clampScale, noteWebGPUContext } from './context';
 import { LossState } from './loss';
@@ -102,8 +102,8 @@ fn emissive_of(v: VsOut) -> f32 {
   return max(v.emissive, v.window * scene.windowsLit);
 }
 
-// The one sun, shared with webgl2.ts (same literal).
-const SUN = vec3f(0.4183, 0.7170, 0.5577);
+// The one sun, shared with webgl2.ts (also baked into terrain normals).
+const SUN = vec3f(${SUN.join(', ')});
 
 fn hash2(p: vec2f) -> f32 {
   return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
@@ -116,13 +116,13 @@ fn vnoise(p: vec2f) -> f32 {
   return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), u.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), u.x), u.y);
 }
 
-// Same light and materials as the GLSL: ambient 0.5 plus 0.7 of the sun; lava, water, mud and windows picked by their
+// Same light and materials as the GLSL: ambient 0.56 plus 0.614 of the sun; lava, water, mud and windows picked by their
 // vertex data. Water carries foam on its shore, mud a slow creep, and everything far or low takes the haze.
 fn lit(v: VsOut) -> vec4f {
   let flicker = 1.0 + 0.06 * sin(scene.time * 6.0 + v.world.x * 1.7 + v.world.y * 2.3 + v.world.z * 0.9);
   let derived = abs(normalize(cross(dpdx(v.world), dpdy(v.world))));
   let n = select(v.normal, derived, v.derived > 0.5);
-  let light = 0.5 + 0.7 * max(dot(n, SUN), 0.0);
+  let light = 0.56 + 0.614 * max(dot(n, SUN), 0.0);
   let tint = mix(vec3f(1.0), vec3f(0.4, 0.48, 0.66), scene.night) * mix(vec3f(1.0), vec3f(0.78, 0.82, 0.9), scene.rain);
   var base = v.color.rgb;
   let window = v.window > 0.5;
@@ -139,6 +139,10 @@ fn lit(v: VsOut) -> vec4f {
     let creep = 0.6 * vnoise(q * 1.3 + vec2f(scene.time * 0.02, scene.time * 0.015)) + 0.4 * vnoise(q * 3.1 - vec2f(scene.time * 0.03, 0.0));
     base = base * (0.9 + 0.2 * creep);
   }
+  // Cool skylight on faces turned away from the sun, warm direct daylight.
+  if (emissive == 0.0) {
+    base = base * mix(vec3f(0.86, 0.95, 1.1), vec3f(1.07, 1.025, 0.96), smoothstep(0.55, 1.1, light));
+  }
   var glowing = base * flicker * (1.0 + 0.3 * scene.night);
   if (lava) {
     let q = v.world.xz;
@@ -150,10 +154,12 @@ fn lit(v: VsOut) -> vec4f {
     let edge = mix(1.15, 0.2, cover);
     let plate = smoothstep(edge, edge + 0.1, plates);
     let fissure = (1.0 - smoothstep(0.0, 0.06, abs(fine - 0.5))) * cover;
-    let fluid = base * (0.98 + 0.16 * streak + 0.04 * pulse);
+    let fluid = base * (0.88 + 0.15 * streak + 0.05 * pulse);
     let crack = mix(fluid, vec3f(1.0, 0.42, 0.1) * (0.9 + 0.2 * pulse), cover);
     let crust = mix(base * 0.5, vec3f(0.1, 0.07, 0.07) * (0.8 + 0.4 * fine), cover);
-    glowing = mix(crust, crack, max(1.0 - plate, fissure));
+    // Thin yellow channels move inside the hot flow. Cooler plates occlude them.
+    let channel = smoothstep(0.73, 0.98, streak + 0.25 * (fine - 0.5)) * heat;
+    glowing = mix(crust, mix(crack, vec3f(1.0, 0.94, 0.52), channel), max(1.0 - plate, fissure));
     glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * (0.2 + 0.4 * heat));
   }
   var col = mix(base * light * tint, glowing, emissive);
@@ -161,12 +167,16 @@ fn lit(v: VsOut) -> vec4f {
   if (water) {
     let q = v.world.xz;
     let rip = vec2f(sin(q.x * 1.6 + scene.time * 0.9 + sin(q.y * 1.3 - scene.time * 0.5)), cos(q.y * 1.5 - scene.time * 0.8 + sin(q.x * 1.1)));
-    let wn = normalize(vec3f(rip.x * 0.06, 1.0, rip.y * 0.06));
-    let glint = pow(max(dot(wn, normalize(SUN + vec3f(0.0, 1.0, 0.0))), 0.0), 60.0);
+    let wn = normalize(vec3f(rip.x * 0.155, 1.0, rip.y * 0.155));
+    let glint = pow(max(dot(wn, normalize(SUN + vec3f(0.0, 1.0, 0.0))), 0.0), 95.0);
     col = col * (0.97 + 0.03 * rip.x);
     col = col + vec3f(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - scene.night * 0.6);
     let edge = v.flag + 0.25 * (vnoise(q * 2.2 + vec2f(scene.time * 0.5, scene.time * 0.3)) - 0.5) + 0.12 * sin(scene.time * 2.0 + q.x * 3.0 + q.y * 2.0);
     let foam = smoothstep(0.55, 0.7, edge) * (1.0 - scene.night * 0.5);
+    // Turquoise shoal and a second faint wave rolling in behind the breakers.
+    let shoal = smoothstep(0.0, 0.65, v.flag);
+    let breaker = 1.0 - smoothstep(0.0, 0.09, abs(edge - 0.32));
+    col = col + (vec3f(0.01, 0.19, 0.1) * shoal + vec3f(0.23, 0.29, 0.26) * breaker) * (1.0 - scene.night * 0.65);
     col = mix(col, vec3f(0.94, 0.97, 1.0), foam * 0.9);
     alpha = mix(alpha, 0.96, foam);
   }
@@ -191,7 +201,7 @@ fn fs_opaque_fx(v: VsOut) -> FxOut {
   // Cooler lava glows and shimmers the air less.
   let lava = is_lava(v);
   let heat = lava_heat(v);
-  o.fx = vec4f(select(emissive_of(v), emissive_of(v) * (0.3 + 0.35 * heat), lava), select(step(0.001, v.emissive), 0.25 + 0.75 * heat, lava), 0.0, 1.0);
+  o.fx = vec4f(select(emissive_of(v), emissive_of(v) * (0.3 + 0.35 * heat), lava), select(0.0, 0.25 + 0.75 * heat, lava), 0.0, 1.0);
   return o;
 }
 
@@ -248,7 +258,8 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
     let q = vUv + radius * vec2f(cos(angle) / scene.aspect, sin(angle));
     glow += textureSampleLevel(uScene, samp, gl_uv(q), 0.0).rgb * textureSampleLevel(uFx, samp, gl_uv(q), 0.0).r;
   }
-  col += glow * (1.8 / 8.0) * (1.0 + scene.night);
+  // Retain the channels inside bright flows while casting warm light onto their banks.
+  col += glow * (1.6 / 8.0) * (1.0 + scene.night) * (1.0 - 0.85 * f0.g) * (vec3f(1.0) - 0.65 * col);
   let p = vUv * 2.0 - 1.0;
   col *= 1.0 - 0.12 * dot(p, p) * 0.5;
   return vec4f(col, 1.0);

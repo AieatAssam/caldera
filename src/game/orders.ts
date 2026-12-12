@@ -20,7 +20,7 @@ export type OrderSpec =
   // A rectangle idle villagers never stand or muster in (workers still enter it for a job there). Free, no labour,
   // allowed in the eruption too; in force from placement (status 'done') until cancelled.
   | { kind: 'keep-clear'; x0: number; z0: number; x1: number; z1: number; priority?: number }
-  | { kind: 'evacuate' };
+  | { kind: 'evacuate'; wave?: boolean };
 
 // What a spec resolves to: task columns, each column's target top, and the pump outlet (-1 otherwise).
 export interface Plan {
@@ -298,7 +298,7 @@ export class OrderBook {
   add(spec: OrderSpec): Order | null {
     if (spec.kind === 'evacuate') {
       if (this.g.phase === 'over') return this.reject(spec, 'the eruption is over');
-      this.g.evacuate();
+      this.g.evacuate(spec.wave);
       const o = this.push('evacuate', 3, [], this.g.level.safe.x, this.g.level.safe.z, 0);
       o.status = 'done';
       this.accept(o);

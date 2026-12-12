@@ -1769,3 +1769,21 @@ progress.bar::-moz-progress-bar {
     max-height: calc(100% - 16px);
   }
 }
+
+#evac-choice {
+  position: absolute;
+  z-index: 12;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  background: #101c28;
+  border: 1px solid #729eac;
+  border-radius: 8px;
+  padding: 12px;
+  box-shadow: 0 5px 22px #0007;
+  white-space: nowrap;
+}
+#evac-choice div { display: flex; gap: 8px; margin-top: 8px; }
+#evac-choice button { min-height: 44px; padding: 0 10px; }
+#send-wave { color: #86e5d6; }

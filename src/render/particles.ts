@@ -122,6 +122,9 @@ interface Puff {
   x: number;
   y: number;
   z: number;
+  dx: number; // most recent rise step, for interpolation between voxel centres
+  dz: number;
+  phase: number;
   age: number;
   life: number;
   kind: PuffKind; // flames stay put, flicker and lick upward; smoke and sparks rise; dark is a dense plume over a fire
@@ -192,32 +195,37 @@ export class Smoke {
 
   // One point per puff (smoke, flame, spark or steam): 12 bytes each, tagged so the renderer draws billboards. Smoke
   // grows as it ages; a flame flickers, sways and licks upward as it dies; a spark wobbles as it climbs.
-  vertices(): Uint8Array {
+  // Raw points preserve voxel centres for inspection. In the game, draw each
+  // rise across its tick interval and add a small curl confined to the cell.
+  vertices(animate = false): Uint8Array {
     const out = new Uint8Array(this.count * VERTEX_BYTES);
     const calm = this.reducedMotion;
     let o = 0;
-    for (const p of this.puffs) {
-      const t = Math.min(1, p.age / p.life);
-      if (p.kind === 'flame') {
-        const phase = p.age * 7 + p.x * 13 + p.z * 31;
-        const flicker = 0.4 + 0.1 * ((phase % 5) / 4);
-        const sway = calm ? 0 : 0.1 * Math.sin(p.age * 0.9 + p.x * 2.1 + p.z * 3.7);
-        const lift = calm ? 0.2 : 0.8 * t;
-        writePoint(out, o, p.x + 0.5 + sway, p.y + 0.35 + lift, p.z + 0.5 - sway, FLAME_POINT, flameColour(p.age, p.life), flicker * (1 - 0.5 * t));
-      } else {
-        writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, puffColour(p.age, p.life, p.kind === 'dark'), (p.kind === 'dark' ? 0.34 : 0.3) + (p.kind === 'dark' ? 0.55 : 0.3) * t);
+    for (const list of [this.puffs, this.vapour, this.embers]) {
+      for (const p of list) {
+        const t = p.age / p.life;
+        const phase = p.phase + p.age * 0.32;
+        if (p.kind === 'flame') {
+          const flicker = calm ? 0.45 : 0.46 + 0.07 * Math.sin(phase * 2);
+          const sway = calm ? 0 : (0.08 + 0.16 * t) * Math.sin(phase);
+          const lift = calm ? 0.2 : 1.05 * t;
+          writePoint(out, o, p.x + 0.5 + sway, p.y + 0.35 + lift, p.z + 0.5 - sway, FLAME_POINT, flameColour(p.age, p.life), flicker * (1 - 0.5 * t));
+        } else {
+          const spark = p.kind === 'ember';
+          const steam = p.kind === 'steam';
+          const every = steam ? STEAM_RISE_EVERY : spark ? EMBER_RISE_EVERY : RISE_EVERY;
+          const lag = animate && p.age >= every ? (every - 1 - p.age % every) / every : 0;
+          const curl = animate && !calm ? (spark ? 0.35 : 0.14 + 0.22 * t) : 0;
+          const x = p.x + 0.5 - lag * p.dx + curl * Math.sin(phase);
+          const z = p.z + 0.5 - lag * p.dz + curl * Math.cos(phase);
+          const y = p.y + 0.5 - lag;
+          const dark = p.kind === 'dark';
+          const colour = spark ? emberColour(p.age, p.life) : steam ? steamColour(p.age, p.life) : puffColour(p.age, p.life, dark);
+          const radius = spark ? 0.13 * (1 - 0.55 * t) : steam ? 0.26 + 0.62 * t : dark ? 0.34 + 0.66 * t : 0.3 + 0.3 * t;
+          writePoint(out, o, x, y, z, SMOKE_POINT, colour, radius);
+        }
+        o += VERTEX_BYTES;
       }
-      o += VERTEX_BYTES;
-    }
-    for (const p of this.vapour) {
-      const t = Math.min(1, p.age / p.life);
-      writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, steamColour(p.age, p.life), 0.26 + 0.5 * t);
-      o += VERTEX_BYTES;
-    }
-    for (const p of this.embers) {
-      const wobble = 0.22 * Math.sin(p.age * 0.8 + p.y * 1.7 + p.z);
-      writePoint(out, o, p.x + 0.5 + wobble, p.y + 0.5, p.z + 0.5 - wobble, SMOKE_POINT, emberColour(p.age, p.life), 0.1 * (1 - 0.4 * (p.age / p.life)));
-      o += VERTEX_BYTES;
     }
     return out;
   }
@@ -240,6 +248,8 @@ export class Smoke {
     if (!w.inBounds(x, y, z)) return false;
     const c = w.cells[w.idx(x, y, z)];
     if (c !== Mat.AIR && c !== Mat.STEAM) return false;
+    p.dx = dx;
+    p.dz = dz;
     p.x = x;
     p.y = y;
     p.z = z;
@@ -304,7 +314,7 @@ export class Smoke {
     else if (kind === 'flame') life = FLAME_MIN + this.rng.int(FLAME_SPAN);
     else if (kind === 'ember') life = EMBER_LIFE_MIN + this.rng.int(EMBER_LIFE_SPAN);
     else life = LIFE_MIN + this.rng.int(LIFE_SPAN);
-    return { x, y, z, age: 0, life, kind };
+    return { x, y, z, dx: 0, dz: 0, phase: x * 2.1 + z * 3.7 + life, age: 0, life, kind };
   }
 }
 
@@ -340,6 +350,7 @@ export class Fall {
   private readonly rng: Rng;
   private readonly pos: Float64Array; // x, y, z per particle
   private readonly sink = new Instances();
+  private elapsed = 0;
 
   constructor(spec: FallSpec) {
     this.spec = spec;
@@ -360,21 +371,32 @@ export class Fall {
 
   // Advances every particle by dtSec; those that reach the ground start again at the top.
   update(dtSec: number): void {
+    this.elapsed += dtSec;
     const s = this.spec;
     for (let i = 0; i < s.count; i++) {
-      this.pos[i * 3] += s.drift * dtSec * (this.rng.float() - 0.5) * 2;
-      this.pos[i * 3 + 2] += s.drift * dtSec * (this.rng.float() - 0.5) * 2;
-      this.pos[i * 3 + 1] -= s.speed * dtSec;
+      // Uneven descent breaks up sheets of identically moving rain.
+      this.pos[i * 3 + 1] -= s.speed * dtSec * (0.85 + 0.03 * (i % 11));
       if (this.pos[i * 3 + 1] < 0) this.respawn(i);
     }
   }
 
 
   // One camera-facing billboard per particle, half[0] wide and half[1] tall, so rain reads as streaks.
-  instances(): Uint8Array {
+  instances(reducedMotion = false): Uint8Array {
     const { half, rgba, count } = this.spec;
     this.sink.begin(count);
-    for (let i = 0; i < count; i++) this.sink.push(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2], half[0], half[1], rgba);
+    const ash = half[1] === half[0];
+    const drift = reducedMotion ? 0 : this.spec.drift;
+    const gust = drift * Math.sin(this.elapsed * 0.75);
+    for (let i = 0; i < count; i++) {
+      const phase = this.elapsed * 1.9 + i * 2.4;
+      // A shared crosswind catches the whole field. Individual ash flakes
+      // also spiral and turn edge-on as they descend.
+      const x = this.pos[i * 3] + gust + (ash ? drift * 0.45 * Math.cos(phase) : 0);
+      const z = this.pos[i * 3 + 2] + (ash ? drift * 0.55 * Math.sin(phase) : 0);
+      const width = ash && !reducedMotion ? half[0] * (0.9 + 0.5 * Math.sin(phase * 2)) : half[0];
+      this.sink.push(x, this.pos[i * 3 + 1], z, width, half[1], rgba);
+    }
     return this.sink.view();
   }
 }

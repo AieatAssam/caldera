@@ -7,6 +7,8 @@ const { Mat, P_POWDER, PHASE, STRUCTURAL } = M; // module-local copies (cheaper 
 export interface Chunk {
   cells: Int32Array; // grid indices
   mats: Uint8Array;
+  fallTicks?: number; // consecutive ticks of free fall, capped at terminal speed
+  splash?: boolean; // reached accelerated speed before immersion
 }
 
 // Activity blocks are 8x8x8 cells (edge blocks may be partial).

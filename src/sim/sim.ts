@@ -332,6 +332,7 @@ export function hash(w: World): string {
   for (const b of w.cells) byte(b);
   for (const b of w.meta) byte(b);
   for (const c of w.chunks) {
+    byte((c.fallTicks ?? 0) | (c.splash ? 16 : 0));
     for (const v of c.cells) u32(v);
     for (const b of c.mats) byte(b);
   }

@@ -1,5 +1,5 @@
 import { BILLBOARD_BYTES } from './particles';
-import { VERTEX_BYTES, type RegionMesh } from './mesh';
+import { SUN, VERTEX_BYTES, type RegionMesh } from './mesh';
 import type { Lighting, Renderer, RendererOptions } from './renderer';
 import { LossState } from './loss';
 import { clampScale } from './context';
@@ -36,7 +36,7 @@ void main() {
   gl_Position = uViewProj * vec4(p, 1.0);
 }`;
 
-// Output 0 is the lit colour. Output 1 is the fx mask: r = emissive, g = heat (1 where emissive).
+// Output 0 is the lit colour. Output 1 is the fx mask: r = emissive, g = lava heat.
 // Translucent and smoke passes bind only output 0, so they never write the mask.
 // Materials are told apart by what the vertex carries: lava is opaque, strongly emissive and orange-red, and its emissive
 // byte (200..255) is its heat, from a crusting flow up to fresh lava at the vent (palette.ts LAVA_RAMP); water is translucent with
@@ -57,7 +57,7 @@ uniform float uWindowsLit;
 uniform float uFog;
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 fxMask;
-const vec3 SUN = vec3(0.4183, 0.7170, 0.5577); // unit length: (0.42, 0.72, 0.56) normalised
+const vec3 SUN = vec3(${SUN.join(', ')});
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
   vec2 i = floor(p);
@@ -68,8 +68,8 @@ float vnoise(vec2 p) {
 void main() {
   float flicker = 1.0 + 0.06 * sin(uTime * 6.0 + vPos.x * 1.7 + vPos.y * 2.3 + vPos.z * 0.9);
   vec3 n = vDerived > 0.5 ? abs(normalize(cross(dFdx(vPos), dFdy(vPos)))) : vNormal;
-  // One sun: ambient 0.5 plus 0.7 of the sun's share, so a top face is 1.0, +x 0.79, +z 0.89 and a bottom face 0.5.
-  float light = 0.5 + 0.7 * max(dot(n, SUN), 0.0);
+  // One sun: ambient 0.56 plus 0.614 of the sun's share, so a top face is 1.0, -x 0.82, +z 0.90 and a bottom face 0.56.
+  float light = 0.56 + 0.614 * max(dot(n, SUN), 0.0);
   // Night: a dim, cool sun and sky. Emissive surfaces keep their colour and get a little more gain.
   vec3 tint = mix(vec3(1.0), vec3(0.4, 0.48, 0.66), uNight) * mix(vec3(1.0), vec3(0.78, 0.82, 0.9), uRain);
   vec3 base = vColor.rgb;
@@ -89,6 +89,10 @@ void main() {
     float creep = 0.6 * vnoise(q * 1.3 + vec2(uTime * 0.02, uTime * 0.015)) + 0.4 * vnoise(q * 3.1 - vec2(uTime * 0.03, 0.0));
     base *= 0.9 + 0.2 * creep;
   }
+  // Cool skylight on faces turned away from the sun, warm direct daylight.
+  if (emissive == 0.0) {
+    base = base * mix(vec3(0.86, 0.95, 1.1), vec3(1.07, 1.025, 0.96), smoothstep(0.55, 1.1, light));
+  }
   vec3 glowing = base * flicker * (1.0 + 0.3 * uNight);
   if (lava) {
     // Fresh lava is a bright fluid with streaks of heat drifting over it and a slow pulse. As it cools, dark crust plates
@@ -102,10 +106,12 @@ void main() {
     float edge = mix(1.15, 0.2, cover);
     float plate = smoothstep(edge, edge + 0.1, plates);
     float fissure = (1.0 - smoothstep(0.0, 0.06, abs(fine - 0.5))) * cover;
-    vec3 fluid = base * (0.98 + 0.16 * streak + 0.04 * pulse);
+    vec3 fluid = base * (0.88 + 0.15 * streak + 0.05 * pulse);
     vec3 crack = mix(fluid, vec3(1.0, 0.42, 0.1) * (0.9 + 0.2 * pulse), cover);
     vec3 crust = mix(base * 0.5, vec3(0.1, 0.07, 0.07) * (0.8 + 0.4 * fine), cover);
-    glowing = mix(crust, crack, max(1.0 - plate, fissure));
+    // Thin yellow channels move inside the hot flow. Cooler plates occlude them.
+    float channel = smoothstep(0.73, 0.98, streak + 0.25 * (fine - 0.5)) * heat;
+    glowing = mix(crust, mix(crack, vec3(1.0, 0.94, 0.52), channel), max(1.0 - plate, fissure));
     glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * (0.2 + 0.4 * heat));
   }
   vec3 lit = base * light * tint;
@@ -115,14 +121,18 @@ void main() {
     // Ripples bend the top face; the sun glints off them.
     vec2 q = vPos.xz;
     vec2 rip = vec2(sin(q.x * 1.6 + uTime * 0.9 + sin(q.y * 1.3 - uTime * 0.5)), cos(q.y * 1.5 - uTime * 0.8 + sin(q.x * 1.1)));
-    vec3 wn = normalize(vec3(rip.x * 0.06, 1.0, rip.y * 0.06));
-    float glint = pow(max(dot(wn, normalize(SUN + vec3(0.0, 1.0, 0.0))), 0.0), 60.0);
+    vec3 wn = normalize(vec3(rip.x * 0.155, 1.0, rip.y * 0.155));
+    float glint = pow(max(dot(wn, normalize(SUN + vec3(0.0, 1.0, 0.0))), 0.0), 95.0);
     col *= 0.97 + 0.03 * rip.x;
     col += vec3(0.9, 0.95, 1.0) * glint * 0.7 * step(0.5, n.y) * (1.0 - uNight * 0.6);
     // Shoreline foam: a white band where the water meets land (vFlag is 1 at the shore and falls inland), broken up by
     // noise that moves with the water and lapped by a slow wave.
     float edge = vFlag + 0.25 * (vnoise(q * 2.2 + vec2(uTime * 0.5, uTime * 0.3)) - 0.5) + 0.12 * sin(uTime * 2.0 + q.x * 3.0 + q.y * 2.0);
     float foam = smoothstep(0.55, 0.7, edge) * (1.0 - uNight * 0.5);
+    // Turquoise shoal and a second faint wave rolling in behind the breakers.
+    float shoal = smoothstep(0.0, 0.65, vFlag);
+    float breaker = 1.0 - smoothstep(0.0, 0.09, abs(edge - 0.32));
+    col = col + (vec3(0.01, 0.19, 0.1) * shoal + vec3(0.23, 0.29, 0.26) * breaker) * (1.0 - uNight * 0.65);
     col = mix(col, vec3(0.94, 0.97, 1.0), foam * 0.9);
     alpha = mix(alpha, 0.96, foam);
   }
@@ -136,7 +146,7 @@ void main() {
   col = mix(col, hazeCol, haze);
   fragColor = vec4(col, alpha);
   // Cooler lava glows and shimmers the air less.
-  fxMask = vec4(lava ? emissive * (0.3 + 0.35 * heat) : emissive, lava ? 0.25 + 0.75 * heat : step(0.001, vEmissive), 0.0, 1.0);
+  fxMask = vec4(lava ? emissive * (0.3 + 0.35 * heat) : emissive, lava ? 0.25 + 0.75 * heat : 0.0, 0.0, 1.0);
 }`;
 
 // Fullscreen triangle; aPos covers the screen, vUv runs 0..1 across the visible area.
@@ -184,7 +194,8 @@ void main() {
     vec2 q = vUv + radius * vec2(cos(angle) / uAspect, sin(angle));
     glow += texture(uScene, q).rgb * texture(uFx, q).r;
   }
-  col += glow * (1.8 / 8.0) * (1.0 + uNight);
+  // Retain the channels inside bright flows while casting warm light onto their banks.
+  col += glow * (1.6 / 8.0) * (1.0 + uNight) * (1.0 - 0.85 * f0.g) * (vec3(1.0) - 0.65 * col);
   vec2 p = vUv * 2.0 - 1.0;
   col *= 1.0 - 0.12 * dot(p, p) * 0.5;
   fragColor = vec4(col, 1.0);

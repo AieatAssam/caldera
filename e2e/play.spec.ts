@@ -344,3 +344,20 @@ test('camera fit keeps the vent and the island extremes clear of the HUD panels'
 
   expect(errors).toEqual([]);
 });
+
+test('staged evacuation keeps half the crew working until a final call', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto('/?level=0&speed=4');
+  const evacuate = page.locator('button[data-tool="evacuate"]');
+  await evacuate.click();
+  const { alive } = await read(page);
+  const wave = Math.ceil(alive / 2);
+  await expect(page.locator('#send-wave')).toHaveText(`Send ${wave} · Keep ${alive - wave}`);
+  await page.locator('#send-wave').click();
+  await page.getByRole('button', { name: 'Begin preparation', exact: true }).click();
+  const safe = () => read(page).then(state => state.evacuated);
+  await expect.poll(safe, { timeout: 30_000 }).toBe(wave);
+  await evacuate.click();
+  await page.locator('#send-all').click();
+  await expect.poll(safe, { timeout: 30_000 }).toBe(alive);
+});

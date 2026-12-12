@@ -165,6 +165,12 @@ export class Tools {
     this.armedAt = null;
   }
 
+  sendWave(): void {
+    if (!this.evacuateArmed() || !this.visible('evacuate') || this.host.game.crewSize < 2) return;
+    this.armedAt = null;
+    this.host.submit({ kind: 'evacuate', wave: true });
+  }
+
   evacuateArmed(): boolean {
     return this.armedAt !== null && this.host.now() - this.armedAt < CONFIRM_MS;
   }

@@ -60,7 +60,7 @@ export function cloneLevel(level: Level): Level {
   world.meta.set(src.meta);
   world.tick = src.tick;
   world.rng.state = src.rng.state;
-  world.chunks = src.chunks.map((c) => ({ cells: Int32Array.from(c.cells), mats: Uint8Array.from(c.mats) }));
+  world.chunks = src.chunks.map((c) => ({ cells: Int32Array.from(c.cells), mats: Uint8Array.from(c.mats), fallTicks: c.fallTicks, splash: c.splash }));
   world.wakeAll();
   return {
     ...level,

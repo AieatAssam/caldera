@@ -1,7 +1,7 @@
 import * as M from './materials';
 
 // Module-local copies: imported bindings can compile to property loads (e.g. under vitest), too slow per cell.
-const { Mat, P_POWDER, P_STATIC, PHASE, STRUCTURAL } = M;
+const { Mat, P_GAS, P_LIQUID, P_POWDER, P_STATIC, PHASE, STRUCTURAL } = M;
 import type { Chunk, World } from './world';
 
 export const SUPPORT_INTERVAL = 8;
@@ -59,32 +59,104 @@ function crumble(m: number): number {
   return m;
 }
 
-function landed(w: World, chunk: Chunk, plane: number): boolean {
-  for (const i of chunk.cells) {
-    if (i < plane) return true;
-    const phase = PHASE[w.cells[i - plane]];
-    if (phase === P_STATIC || phase === P_POWDER) return true;
+// Check every swept layer. Contact anywhere supports the entire rigid piece, and
+// entering a liquid limits the rest of this tick to a single submerged step.
+function descend(w: World, chunk: Chunk, plane: number): boolean {
+  const age = chunk.fallTicks ?? 0;
+  const light = chunk.mats.every(m => m === Mat.LEAF || m === Mat.WOOD);
+  const speed = light ? 1 : 1 + (age >> 2);
+  if (speed > 1) chunk.splash = true;
+  for (let step = 0; step < speed; step++) {
+    let wet = false;
+    for (const i of chunk.cells) {
+      if (i < plane) return false;
+      const phase = PHASE[w.cells[i - plane]];
+      if (phase === P_STATIC || phase === P_POWDER) return false;
+      if (phase === P_LIQUID) wet = true;
+    }
+    for (let k = 0; k < chunk.cells.length; k++) chunk.cells[k] -= plane;
+    if (wet) {
+      chunk.fallTicks = 0;
+      return true;
+    }
   }
-  return false;
+  chunk.fallTicks = Math.min(8, age + 1);
+  return true;
+}
+
+// Pressure pushes fluid up a column first, then out through connected pockets.
+// Search only through fluids and the incoming slab, never through existing walls.
+// Bound the work for a large collapse in a sealed or saturated basin.
+const PRESSURE_LIMIT = 128;
+const FOOTPRINT = 4;
+const REACHED = 8;
+function outlet(w: World, start: number, plane: number): number {
+  let end = 1;
+  queue[0] = start;
+  let result = -1;
+  search: for (let head = 0; head < end; head++) {
+    const i = queue[head];
+    const x = i % w.w;
+    const r = i % plane;
+    for (let k = 0; k < 5; k++) {
+      let j: number;
+      if (k === 0) j = i + plane < w.cells.length ? i + plane : -1;
+      else if (k === 1) j = x > 0 ? i - 1 : -1;
+      else if (k === 2) j = x + 1 < w.w ? i + 1 : -1;
+      else if (k === 3) j = r >= w.w ? i - w.w : -1;
+      else j = r < plane - w.w ? i + w.w : -1;
+      if (j < 0 || j === start || (mark[j] & REACHED)) continue;
+      if (mark[j] !== FOOTPRINT && w.cells[j] === Mat.AIR) {
+        result = j;
+        break search;
+      }
+      const phase = PHASE[w.cells[j]];
+      if (end === PRESSURE_LIMIT || (mark[j] !== FOOTPRINT && phase !== P_LIQUID && phase !== P_GAS)) continue;
+      mark[j] |= REACHED;
+      queue[end++] = j;
+    }
+  }
+  for (let k = 1; k < end; k++) mark[queue[k]] &= ~REACHED;
+  return result;
+}
+
+function land(w: World, chunk: Chunk, plane: number): void {
+  ensureBuffers(w.cells.length);
+  for (const i of chunk.cells) {
+    const phase = PHASE[w.cells[i]];
+    if (phase !== P_STATIC) mark[i] = FOOTPRINT;
+  }
+  for (let k = 0; k < chunk.cells.length; k++) {
+    const i = chunk.cells[k];
+    const old = w.cells[i];
+    const to = crumble(chunk.mats[k]);
+    const phase = PHASE[old];
+    if (phase === P_STATIC) continue; // built mid-flight
+    // Thin liquids splash out on impact. Gas vents and viscous lava or mud
+    // mix with the rubble locally, retaining the existing burial rule.
+    if (chunk.splash && (old === Mat.WATER || old === Mat.OIL)) {
+      if (to === Mat.AIR) continue;
+      const j = outlet(w, i, plane);
+      if (j >= 0) {
+        w.cells[j] = old;
+        w.meta[j] = w.meta[i];
+        w.changed(j, Mat.AIR, old);
+      }
+    }
+    w.cells[i] = to;
+    w.meta[i] = 0;
+    w.changed(i, old, to);
+  }
+  for (const i of chunk.cells) mark[i] = 0;
 }
 
 function advanceChunks(w: World): void {
   const plane = w.w * w.d;
   for (let c = 0; c < w.chunks.length; c++) {
     const chunk = w.chunks[c];
-    if (!landed(w, chunk, plane)) {
-      for (let k = 0; k < chunk.cells.length; k++) chunk.cells[k] -= plane;
-      continue;
-    }
+    if (descend(w, chunk, plane)) continue;
     w.onSim?.('chunk-land', chunk.cells[0]);
-    for (let k = 0; k < chunk.cells.length; k++) {
-      const i = chunk.cells[k];
-      const old = w.cells[i];
-      const to = crumble(chunk.mats[k]);
-      w.cells[i] = to;
-      w.meta[i] = 0;
-      w.changed(i, old, to);
-    }
+    land(w, chunk, plane);
     w.chunks.splice(c, 1);
     c--;
   }

@@ -7,7 +7,7 @@ export const COLOR: readonly [number, number, number, number][] = [
   [118, 126, 138, 255], // ROCK
   [125, 90, 58, 255], // SOIL
   [222, 201, 142, 255], // SAND
-  [40, 110, 210, 150], // WATER
+  [25, 120, 195, 150], // WATER
   [255, 104, 24, 255], // LAVA
   [240, 242, 246, 70], // STEAM
   [30, 22, 40, 255], // OBSIDIAN
@@ -17,7 +17,7 @@ export const COLOR: readonly [number, number, number, number][] = [
   [182, 206, 72, 50], // GAS
   [255, 150, 36, 120], // FIRE: translucent, so the flame billboards and smoke show through the block
   [142, 142, 142, 255], // GRAVEL
-  [34, 92, 36, 255], // LEAF
+  [44, 114, 64, 255], // LEAF
   [66, 46, 30, 255], // MUD
   [214, 236, 248, 235], // ICE
   [150, 196, 52, 110], // FUMES
@@ -26,7 +26,7 @@ export const COLOR: readonly [number, number, number, number][] = [
 ];
 
 // Top face of exposed SOIL (see mesh.ts).
-export const GRASS: readonly [number, number, number] = [96, 140, 64];
+export const GRASS: readonly [number, number, number] = [108, 156, 78];
 // LEAF lying on the ground (a wildfire level's dry grass): a thin straw-coloured slab, not a dark canopy cube.
 export const DRY_GRASS: readonly [number, number, number, number] = [190, 160, 74, 255];
 export const DRY_GRASS_HEIGHT = 0.3;
