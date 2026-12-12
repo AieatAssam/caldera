@@ -36,8 +36,11 @@ test.describe('phone, touch', () => {
     await expect(row.locator('.count')).toHaveText('in force');
     expect(await page.evaluate(() => window.__caldera.spent)).toBe(0);
 
-    if (!(await row.isVisible())) await page.locator('#orders-toggle').tap();
-    await row.locator('button.cancel').tap();
+    const toggle = page.locator('#orders-toggle');
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.tap();
+    await expect(row.locator('button.cancel')).toBeVisible();
+    // The sheet is re-placed above the dock each frame, so on a slow runner it never reports as stable.
+    await row.locator('button.cancel').tap({ force: true });
     await expect.poll(() => page.evaluate(() => window.__caldera.orders)).toBe(0);
   });
 });

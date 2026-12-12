@@ -372,6 +372,9 @@ test('heat haze distorts the air above lava', async ({ page }) => {
   expect(on.candidates, 'rock-grey pixels above lava in frame').toBeGreaterThan(0);
   // Smooth crater rim leaves fewer rock-grey pixels above the lava: measured 87-204 with haze on
   // locally and 41 on the CI runner, always 0 with it off.
-  expect(on.changed).toBeGreaterThanOrEqual(20);
-  expect(off.changed).toBeLessThan(30);
+  console.log('haze changed on/off', on.changed, off.changed, 'candidates', on.candidates, off.candidates);
+  // Drifting crust plates on cooling lava read as rock-grey and move with effects off too (about 30 locally, 50 on CI),
+  // so the haze is what the frame changes by on top of that.
+  expect(off.changed).toBeLessThan(80);
+  expect(on.changed).toBeGreaterThanOrEqual(off.changed + 15);
 });

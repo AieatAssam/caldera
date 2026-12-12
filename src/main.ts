@@ -927,7 +927,7 @@ async function main(): Promise<void> {
       // Autoplan places the solver's orders exactly as runPlan does: before the step of the tick they are due on.
       if (r.plan) applyPlan(g, r.plan);
       g.step();
-      r.smoke.reducedMotion = motionReduced();
+      r.smoke.reducedMotion = motionReduced() || !fx; // effects off: no sparks, flames hold still
       r.smoke.update(g.world);
       return true;
     });

@@ -42,7 +42,8 @@ export const tutorialSteps: readonly TutorialStep[] = [
   {
     text: 'The villagers are building your berm. Speed up time while they work.',
     tools: BUILD,
-    done: (g) => bermOrders(g).some((o) => o.status === 'done'),
+    // The clock can run out first: the eruption then starts with the berm unfinished, and the lesson moves on with it.
+    done: (g) => bermOrders(g).some((o) => o.status === 'done') || g.phase === 'eruption' || g.phase === 'over',
   },
   {
     text: 'Tap Ready to start the eruption, or Evacuate to walk everyone to safety.',
