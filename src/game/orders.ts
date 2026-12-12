@@ -407,7 +407,7 @@ export class OrderBook {
     return this.run(v);
   }
 
-  // An idle villager away from the muster point (or standing in a keep-clear zone) walks to a gatherable column near
+  // An idle villager away from the muster point (or standing in a keep-clear zone) walks to a musterable column near
   // it. A failed search waits another MUSTER_AFTER ticks.
   private muster(v: Villager): void {
     const g = this.g;
@@ -416,10 +416,13 @@ export class OrderBook {
     const W = g.world.w;
     const mx = m % W;
     const mz = Math.floor(m / W);
-    const goal = (x: number, z: number): boolean =>
-      Math.max(Math.abs(x - mx), Math.abs(z - mz)) <= MUSTER_SPREAD && g.gatherable(x + z * W);
+    // Around a fallback column (nothing musterable left) any gatherable column will do.
+    const fit = g.musterable(m) ? (c: number) => g.musterable(c) : (c: number) => g.gatherable(c);
+    const goal = (x: number, z: number): boolean => Math.max(Math.abs(x - mx), Math.abs(z - mz)) <= MUSTER_SPREAD && fit(x + z * W);
     if (goal(v.x, v.z)) return;
-    const p = findPathToAny(g.terrain, v.x, v.z, goal, 8192, this.walk);
+    // The way there never heads toward a slow hazard, when it can (a short cut past the fire is how people die).
+    const wide: Step = (t, x0, z0, x1, z1) => g.awayStep(x0 + z0 * t.world.w, x1 + z1 * t.world.w) && this.walk(t, x0, z0, x1, z1);
+    const p = findPathToAny(g.terrain, v.x, v.z, goal, 8192, wide) ?? findPathToAny(g.terrain, v.x, v.z, goal, 8192, this.walk);
     if (!p) {
       v.idle = 0;
       return;

@@ -24,6 +24,7 @@ import {
   objectiveFor,
   objectiveMet,
   dailyStreak,
+  lavaOnly,
   medalFor,
   nextTarget,
   runSummary,
@@ -251,7 +252,7 @@ export function settle(
   const outcome = game.outcome;
   const index = levelIndexOf(config);
   const par = index !== null ? LEVELS[index].par : null;
-  const medal = medalFor(outcome, par);
+  const medal = medalFor(outcome, par, lavaOnly(level));
   const objectiveDef = index !== null && config.kind !== 'tutorial' ? objectiveFor(index, level) : null;
   // The bonus objective adds its share to the score when the saved run met it.
   const objectiveHit = objectiveDef !== null && objectiveMet(objectiveDef, runSummary(events, outcome, level, { par }), outcome, game);
@@ -300,7 +301,7 @@ export function settle(
     saveFailed: store.saveFailed,
     score,
     medal,
-    nextTarget: nextTarget(outcome, par),
+    nextTarget: nextTarget(outcome, par, lavaOnly(level)),
     previousBest,
     objective: objectiveDef === null ? null : { text: describeObjective(objectiveDef), met: objectiveHit },
     newAchievements,

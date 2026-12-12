@@ -5,6 +5,7 @@ import {
   advance,
   describeObjective,
   objectiveLabel,
+  lavaOnly,
   addDays,
   dailyStreak,
   isIsoDate,
@@ -61,6 +62,22 @@ describe('medals', () => {
     expect(nextTarget({ ...OK, buildingValueStanding: 70 }, PAR)).toBe('Silver: save 10 more building value');
     expect(nextTarget({ ...OK, spent: 462 }, PAR)).toBe('Gold: spend 62 less');
     expect(nextTarget(OK, PAR)).toBe('Gold reached');
+  });
+
+  it('on a lava-only level turn on the houses: silver needs 90 % of building value, gold every house and par', () => {
+    expect(lavaOnly({ hazards: ['lava'] })).toBe(true);
+    expect(lavaOnly({})).toBe(true);
+    expect(lavaOnly({ hazards: ['lava', 'wildfire'] })).toBe(false);
+    const over = { ...OK, spent: PAR + 1 };
+    expect(medalFor({ ...over, buildingValueStanding: 85 }, PAR, true)).toBe(1); // silver anywhere else
+    expect(medalFor({ ...over, buildingValueStanding: 85 }, PAR)).toBe(2);
+    expect(medalFor({ ...over, buildingValueStanding: 90 }, PAR, true)).toBe(2);
+    expect(medalFor({ ...OK, buildingValueStanding: 95 }, PAR, true)).toBe(2); // under par, but a house is gone
+    expect(medalFor(OK, PAR, true)).toBe(3);
+    expect(medalFor({ ...OK, alive: 17 }, PAR, true)).toBe(1); // deaths still cost silver
+    expect(nextTarget({ ...OK, buildingValueStanding: 85 }, PAR, true)).toBe('Silver: save 5 more building value');
+    expect(nextTarget({ ...OK, buildingValueStanding: 95 }, PAR, true)).toBe('Gold: keep every house standing');
+    expect(nextTarget({ ...OK, buildingValueStanding: 95, spent: PAR + 10 }, PAR, true)).toBe('Gold: keep every house standing');
   });
 });
 
@@ -351,8 +368,19 @@ describe('objective labels', () => {
       const seed = 1000 + i * 7;
       // Only the kind is compared: the house index depends on the building count, which the label never uses.
       const none: Level['buildings'] = [];
-      const obj = objectiveFor(i, { seed, buildings: none });
-      expect(objectiveLabel(i, seed)).toBe(words.get(obj.kind));
+      for (const hazards of [['lava'], ['lava', 'gas']] as Level['hazards'][]) {
+        const obj = objectiveFor(i, { seed, buildings: none, hazards });
+        expect(objectiveLabel(i, seed, hazards)).toBe(words.get(obj.kind));
+      }
     }
+  });
+
+  it('a lava-only level never asks for no deaths; the same seed with another hazard can', () => {
+    const none: Level['buildings'] = [];
+    const kinds = (hazards: Level['hazards']): string[] =>
+      Array.from({ length: 60 }, (_, i) => objectiveFor(i, { seed: 1000 + i * 7, buildings: none, hazards }).kind);
+    expect(kinds(['lava'])).not.toContain('no-deaths');
+    expect(kinds(['lava', 'gas'])).toContain('no-deaths');
+    kinds(['lava', 'gas']).forEach((k, i) => expect(kinds(['lava'])[i]).toBe(k === 'no-deaths' ? 'under-budget' : k));
   });
 });

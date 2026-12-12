@@ -11,6 +11,7 @@ import type { DailyRecord, LevelRecord } from '../src/game/records';
 import type { GameEvent, GameEventKind } from '../src/game/events';
 import { compassOf, findingsOf, timeText, timelineOf } from '../src/ui/debrief';
 import { nextUnbeaten } from '../src/ui/menu';
+import { counterLine, diversionHint } from '../src/ui/hud';
 import type { Order } from '../src/game/orders';
 
 describe('DragGesture', () => {
@@ -330,9 +331,17 @@ describe('debrief reading', () => {
     expect(found.map((f) => f.text)).toEqual([
       '3 villagers died to fumes (first at 0:50): evacuate earlier',
       'Wall breached on the north side at 2:14',
-      'A house was lost to lava on the south-east side at 3:20',
+      'A house was lost to lava on the south-east side at 3:20: wall the lava off, or cut it a channel away from the houses',
     ]);
     expect(found[1]).toMatchObject({ x: 10, z: 2 });
+  });
+
+  it('gives firebreak advice only for wildfire, lava advice for a hut the lava set alight', () => {
+    const lost = (cause: string): string =>
+      findingsOf([ev(START, 'phase', 0, 0, 'eruption'), ev(START + 30, 'building-lost', 12, 12, cause)], village)[0].text;
+    expect(lost('lava')).toMatch(/lost to lava .*: wall the lava off, or cut it a channel/);
+    expect(lost('lava')).not.toMatch(/firebreak/);
+    expect(lost('fire')).toMatch(/lost to wildfire .*: cut a firebreak sooner/);
   });
 
   it('reports nothing for a run without losses', () => {
@@ -359,5 +368,19 @@ describe('menu and objectives', () => {
     expect(nextUnbeaten((i) => beaten.has(i))).toBe(2);
     expect(nextUnbeaten(() => false)).toBe(0);
     expect(nextUnbeaten(() => true)).toBeNull();
+  });
+});
+
+describe('what works here, on a diversion level', () => {
+  it('names the cut, the plug when the plan has one, and a wall when one also saves the level within its budget', () => {
+    const cut = { counter: 'diversion', planSummary: 'diversion cut 1 d4', wall: '' };
+    expect(counterLine(cut)).toBe('What works here: cutting through the old levee beside the gully so the lava runs down the side channel to the sea.');
+    expect(diversionHint(cut)).toMatch(/Downhill route.*Trench \(depth 3-4\) through the levee.*The budget will not pay for a wall\.$/);
+    const plug = { counter: 'diversion', planSummary: 'diversion cut 2 d4 + plug', wall: 'front wall m5 h2 r0' };
+    expect(counterLine(plug)).toMatch(/closing the gully just below the cut with a berm.*, or a wall about 5 columns out on the volcano side/);
+    expect(diversionHint(plug)).toMatch(/close the gully just below the cut with a Berm\. A wall works too, about 5 columns out/);
+    expect(counterLine({ counter: 'firebreak', planSummary: 'front wall m3 h2 r0 + firebreak' })).toBe(
+      'What works here: a wall 2 high about 3 columns out on the volcano side, plus a firebreak ring 1-2 columns out from the houses.',
+    );
   });
 });

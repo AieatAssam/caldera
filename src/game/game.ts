@@ -113,13 +113,23 @@ export const EXPOSURE_LIMIT = 60;
 export const DANGER_EVERY = 6;
 export const LAVA_REACH = 4;
 const FIRE_REACH = 2;
+// On a wildfire level the fire runs through the dry grass as fast as anyone walks, so it is felt as far off as lava.
+const GRASS_FIRE_REACH = LAVA_REACH;
 const NEAR_REACH = 1; // mud, hot deposit, rising water
 // A villager reacts after REACT_MIN + (0..REACT_SPREAD-1) ticks in danger, fixed per villager from the level seed.
 export const REACT_MIN = 3;
 const REACT_SPREAD = 8;
 // Muster point: in the village, this many columns from its centre on the side away from the main vent (orders.ts
-// walks idle villagers there). It stays among the houses: people gather at home, not out in the fields.
+// walks idle villagers there). It stays among the houses: people gather at home, not out in the fields, until a slow
+// hazard comes within MUSTER_THREAT columns of it; then it moves to the nearest column that is not threatened (and
+// while a wildfire burns, to bare ground: see Game.musterable).
 const MUSTER_OUT = 3;
+export const MUSTER_THREAT = 8;
+const MUSTER_ROUTE = 3 * MUSTER_THREAT; // ... and the walk there does not head toward it within this, where it can
+// Flee field (Game.flow): steps from each column to the nearest refuge, rebuilt with the danger field while a slow
+// hazard exists. A refuge is walkable, out of danger and outside the houses; while a wildfire burns it must also be
+// bare (nothing that burns on it or beside it): rock, sand, the shore, a cleared yard, the safe point.
+export const UNREACHED = 0xffff;
 // A vent's lava searches this many cells up from the vent for the first cell it can fill.
 export const VENT_REACH = 12;
 // Consecutive flooded ticks (water, mud or lava at ground level around, or inside, the footprint) that destroy a hut.
@@ -219,6 +229,7 @@ export class Game {
   readonly options: ResolvedOptions;
   phase: Phase = 'survey';
   phaseTick = 0;
+  prepUsed = 0; // preparation ticks played before the eruption began (hazards.pyroClock)
   villagers: Villager[] = [];
   buildings: Building[];
   brain: VillagerBrain | null = null;
@@ -241,6 +252,15 @@ export class Game {
   // Danger per column (0 = safe; higher = closer to a slow hazard), and the tops at the last rebuild (rising water).
   readonly danger: Uint8Array;
   private readonly lastTop: Int16Array;
+  // Rebuilt with danger while any slow hazard exists (hazardous = true): the flee field (UNREACHED where no refuge can be
+  // reached) and the distance in columns to the nearest hazard column (capped at 255), and whether a wildfire burns.
+  readonly flow: Uint16Array;
+  private readonly threat: Uint8Array;
+  private readonly queue: Int32Array;
+  hazardous = false;
+  private wildfire = false; // a wildfire level in eruption, or one where fire burns: refuges and musters must be bare
+  private dangerRev = 0; // danger rebuilds so far; a fallback muster column is only searched again after one
+  private musterRev = -1;
   // Keep-clear zones (OrderBook.zoneRev tracks their changes) and the cached muster column (-1 = recompute).
   private readonly zoneCols: Uint8Array;
   private zoneRev = -1;
@@ -281,6 +301,9 @@ export class Game {
     this.shelterCols = new Uint8Array(level.world.w * level.world.d);
     this.danger = new Uint8Array(level.world.w * level.world.d);
     this.lastTop = Int16Array.from(this.terrain.top);
+    this.flow = new Uint16Array(level.world.w * level.world.d);
+    this.threat = new Uint8Array(level.world.w * level.world.d);
+    this.queue = new Int32Array(level.world.w * level.world.d);
     this.zoneCols = new Uint8Array(level.world.w * level.world.d);
     level.buildings.forEach((b, k) => {
       for (let z = b.z; z < b.z + b.d; z++) for (let x = b.x; x < b.x + b.w; x++) this.owner[x + z * level.world.w] = k + 1;
@@ -500,6 +523,8 @@ export class Game {
     const fleetNums: number[] = [];
     this.fleet.hashInto((n) => fleetNums.push(n));
     parts.push(fleetNums.join(','));
+    const hz = this.level.hazards ?? [];
+    if ((this.phase === 'eruption' || this.phase === 'over') && (hz.includes('pdc') || hz.includes('blast'))) parts.push(`prep ${this.prepUsed}`);
     if (this.currents.active || this.alarm) {
       const cur: number[] = [+this.alarm];
       this.currents.hashInto((n) => cur.push(n));
@@ -536,6 +561,7 @@ export class Game {
   }
 
   private setPhase(phase: Phase): void {
+    if (phase === 'eruption') this.prepUsed = this.phaseTick;
     this.phase = phase;
     this.phaseTick = 0;
     this.emit('phase', this.level.safe.x, this.level.safe.z, { cause: phase });
@@ -632,6 +658,13 @@ export class Game {
     if (b >= 0 && !this.buildings[b].destroyed) this.damage(this.buildings[b], 'ballistic');
   }
 
+  // What a burning hut or villager is put down to. Without wildfire nothing on the island starts a fire but lava (and,
+  // rarely, a hot pyroclastic deposit beside it), so the fire is the lava's doing and the answer is a wall or a cut, not a
+  // firebreak; with wildfire the embers and the grass are the cause.
+  private get fireCause(): string {
+    return this.level.hazards?.includes('wildfire') ? 'fire' : 'lava';
+  }
+
   private kill(v: Villager, cause: string): void {
     v.alive = false;
     v.path = null;
@@ -646,7 +679,7 @@ export class Game {
     const feetY = t.top[col];
     if (isHot(w.get(v.x, feetY, v.z)) || isHot(w.get(v.x, feetY + 1, v.z))) {
       const lava = w.get(v.x, feetY, v.z) === Mat.LAVA || w.get(v.x, feetY + 1, v.z) === Mat.LAVA;
-      this.kill(v, lava ? 'lava' : 'fire');
+      this.kill(v, lava ? 'lava' : this.fireCause);
       return;
     }
     // Hot PDC deposit underfoot (the column top is the deposit itself).
@@ -717,6 +750,9 @@ export class Game {
     const layer = W * w.d;
     const src = new Int16Array(layer); // surface level a column's danger came from
     const byValue: number[][] = Array.from({ length: LAVA_REACH + 2 }, () => []);
+    const sources: number[] = [];
+    const grass = this.level.hazards?.includes('wildfire') ?? false;
+    let fire = false;
     danger.fill(0);
     for (let c = 0; c < layer; c++) {
       const top = t.top[c];
@@ -728,14 +764,16 @@ export class Game {
       let level = top;
       if (m === Mat.LAVA) v = LAVA_REACH + 1;
       else if (feet === Mat.FIRE || head === Mat.FIRE) {
-        v = FIRE_REACH + 1;
+        v = (grass ? GRASS_FIRE_REACH : FIRE_REACH) + 1;
         level = top + 2;
+        fire = true;
       } else if (m === Mat.MUD || m === Mat.PDC || (m === Mat.WATER && top > this.lastTop[c])) v = NEAR_REACH + 1;
       this.lastTop[c] = top;
       if (v === 0) continue;
       danger[c] = v;
       src[c] = level;
       byValue[v].push(c);
+      sources.push(c);
     }
     for (let v = LAVA_REACH + 1; v > 1; v--)
       for (const c of byValue[v]) {
@@ -753,6 +791,98 @@ export class Game {
           byValue[v - 1].push(n);
         }
       }
+    this.dangerRev++;
+    // Once the volcano erupts over dry grass people make for bare ground before the first ember lands.
+    this.wildfire = grass && (fire || this.phase === 'eruption');
+    const was = this.hazardous;
+    this.hazardous = sources.length > 0;
+    if (!this.hazardous) {
+      if (was) this.muster = -1;
+      return;
+    }
+    this.buildThreat(sources);
+    this.buildFlow();
+  }
+
+  // Distance in columns (4-neighbour, terrain ignored) from every column to the nearest hazard source, capped at 255.
+  private buildThreat(sources: number[]): void {
+    const { threat, queue } = this;
+    const W = this.world.w;
+    const D = this.world.d;
+    threat.fill(255);
+    let n = 0;
+    for (const c of sources) {
+      threat[c] = 0;
+      queue[n++] = c;
+    }
+    for (let k = 0; k < n; k++) {
+      const c = queue[k];
+      const d = threat[c] + 1;
+      if (d >= 255) break;
+      const x = c % W;
+      const z = (c - x) / W;
+      for (let i = 0; i < 4; i++) {
+        const nx = x + DX[i];
+        const nz = z + DZ[i];
+        if (nx < 0 || nz < 0 || nx >= W || nz >= D) continue;
+        const m = nx + nz * W;
+        if (threat[m] <= d) continue;
+        threat[m] = d;
+        queue[n++] = m;
+      }
+    }
+  }
+
+  // The flee field: a breadth-first search out from every refuge over the steps a villager can take toward it, never
+  // through a hazard column itself (threat 0); danger columns are crossed, since that is the way out.
+  // ponytail: unweighted steps, so a route may graze danger; weight by danger (Dijkstra) if villagers die en route.
+  private buildFlow(): void {
+    const { flow, queue, threat, terrain: t } = this;
+    const W = this.world.w;
+    const D = this.world.d;
+    flow.fill(UNREACHED);
+    let n = 0;
+    for (let c = 0; c < flow.length; c++)
+      if (this.refuge(c)) {
+        flow[c] = 0;
+        queue[n++] = c;
+      }
+    for (let k = 0; k < n; k++) {
+      const c = queue[k];
+      const x = c % W;
+      const z = (c - x) / W;
+      for (let i = 0; i < 4; i++) {
+        const nx = x + DX[i];
+        const nz = z + DZ[i];
+        if (nx < 0 || nz < 0 || nx >= W || nz >= D) continue;
+        const m = nx + nz * W;
+        if (flow[m] !== UNREACHED || threat[m] === 0 || !t.canStep(nx, nz, x, z)) continue;
+        flow[m] = flow[c] + 1;
+        queue[n++] = m;
+      }
+    }
+  }
+
+  // A column to flee to (see UNREACHED).
+  private refuge(c: number): boolean {
+    const W = this.world.w;
+    return this.danger[c] === 0 && this.owner[c] === 0 && (!this.wildfire || this.bare(c)) && this.terrain.walkable(c % W, (c - (c % W)) / W);
+  }
+
+  // Nothing that burns on the column or the 8 around it (houses count): fire cannot reach someone standing there.
+  private bare(c: number): boolean {
+    const W = this.world.w;
+    const x = c % W;
+    const z = (c - x) / W;
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx;
+        const nz = z + dz;
+        if (nx < 0 || nz < 0 || nx >= W || nz >= this.world.d) continue;
+        const m = nx + nz * W;
+        if (this.owner[m] > 0 || PROPS[this.terrain.topMat[m]].flammable) return false;
+      }
+    return true;
   }
 
   // Ticks this villager stands in danger before it runs: fixed per villager, from the level seed (no rng draw, so the
@@ -763,18 +893,25 @@ export class Game {
     return REACT_MIN + ((h >>> 0) % REACT_SPREAD);
   }
 
-  // Self-preservation: on a dangerous column, once its reaction time has passed, a villager drops its job (the task
-  // goes back to the book) and steps to the neighbour with the least danger, preferring higher ground; with no better
-  // neighbour it stays where it is (boxed in, the least bad cell is its own). Returns true while it is running.
-  // An evacuee with a route keeps walking it; one without a route runs like anyone else.
+  // Self-preservation: on a dangerous column (or, with no job, on grass while a wildfire threatens: a grass fire outruns
+  // anyone), once its reaction time has passed, a villager drops its job (the task goes back to the book) and runs down
+  // the flee field (Game.flow) toward the nearest refuge, out of danger and, while a wildfire threatens, onto bare
+  // ground; it keeps running until it stands on one. Where no refuge can be reached it steps to
+  // the neighbour with the least danger, preferring higher ground, and with no better neighbour it stays where it is
+  // (boxed in, the least bad cell is its own). Returns true while it is running. An evacuee with a route keeps walking
+  // it; one without a route runs like anyone else.
   private flee(v: Villager): boolean {
-    const c = v.x + v.z * this.world.w;
+    const W = this.world.w;
+    const c = v.x + v.z * W;
     const here = this.danger[c];
-    if (here === 0 || (v.evacuating && v.path)) {
+    const running = v.alert >= this.reactTicks(v);
+    const away = this.hazardous && this.flow[c] !== 0 && this.flow[c] !== UNREACHED;
+    const exposed = away && this.wildfire && v.task < 0 && v.carrying === 0;
+    if ((here === 0 && !exposed && !(running && away)) || (v.evacuating && v.path)) {
       v.alert = 0;
       return false;
     }
-    if (v.alert < this.reactTicks(v)) {
+    if (!running) {
       v.alert++;
       return false;
     }
@@ -793,12 +930,18 @@ export class Game {
       const nx = v.x + DX[k];
       const nz = v.z + DZ[k];
       if (!t.canStep(v.x, v.z, nx, nz)) continue;
-      const n = nx + nz * this.world.w;
+      const n = nx + nz * W;
+      if (away) {
+        // Downhill on the flee field; ties to the lower danger.
+        if (this.flow[n] >= this.flow[c]) continue;
+        if (best < 0 || this.flow[n] < this.flow[best] || (this.flow[n] === this.flow[best] && this.danger[n] < this.danger[best])) best = n;
+        continue;
+      }
       if (this.danger[n] >= here) continue;
       if (best < 0 || this.danger[n] < this.danger[best] || (this.danger[n] === this.danger[best] && t.top[n] > t.top[best]))
         best = n;
     }
-    if (best >= 0) this.enter(v, best % this.world.w, Math.floor(best / this.world.w));
+    if (best >= 0) this.enter(v, best % W, Math.floor(best / W));
     return true;
   }
 
@@ -824,11 +967,26 @@ export class Game {
     return this.owner[col] === 0 && this.danger[col] === 0 && !this.keepClear(col) && this.terrain.walkable(col % W, Math.floor(col / W));
   }
 
-  // The muster column: the gatherable column nearest a point MUSTER_OUT from the village centre on the side away
-  // from the main vent. Recomputed when it stops being gatherable or the zones change; -1 when no column qualifies.
+  // Whether a muster walk may step from one column to the next: never toward a slow hazard unless both are more than
+  // MUSTER_ROUTE columns from it (a grass fire runs faster than people walk, so a short cut toward it kills).
+  awayStep(from: number, to: number): boolean {
+    return !this.hazardous || this.threat[to] >= this.threat[from] || this.threat[to] > MUSTER_ROUTE;
+  }
+
+  // A column idle villagers gather on: gatherable, no slow hazard within MUSTER_THREAT columns, and while a wildfire
+  // burns, bare (see Game.bare). Gas is not a threat here: villagers do not notice it (see DANGER_EVERY).
+  musterable(col: number): boolean {
+    return this.gatherable(col) && (!this.hazardous || this.threat[col] > MUSTER_THREAT) && (!this.wildfire || this.bare(col));
+  }
+
+  // The muster column: the musterable column nearest a point MUSTER_OUT from the village centre on the side away
+  // from the main vent (with none, the nearest gatherable one). Recomputed when it stops being musterable or the zones
+  // change; -1 when no column is even gatherable.
   musterCol(): number {
     this.keepClear(0); // syncs the zones first, which may drop the cached column
-    if (this.muster >= 0 && this.gatherable(this.muster)) return this.muster;
+    if (this.muster >= 0 && (this.musterable(this.muster) || (this.musterRev === this.dangerRev && this.gatherable(this.muster))))
+      return this.muster;
+    this.musterRev = this.dangerRev;
     const W = this.world.w;
     const c = this.villageCentre();
     const vent = this.level.vents[0]; // with no vent the muster point is the village centre
@@ -839,15 +997,23 @@ export class Game {
     const tz = c.z + (dz / len) * MUSTER_OUT;
     let best = -1;
     let bestD = Infinity;
+    let fallback = -1;
+    let fallbackD = Infinity;
     for (let col = 0; col < this.danger.length; col++) {
       const d = ((col % W) + 0.5 - tx) ** 2 + (Math.floor(col / W) + 0.5 - tz) ** 2;
-      if (d < bestD && this.gatherable(col)) {
+      if (d >= fallbackD && d >= bestD) continue;
+      if (!this.gatherable(col)) continue;
+      if (d < fallbackD) {
+        fallbackD = d;
+        fallback = col;
+      }
+      if (d < bestD && this.musterable(col)) {
         bestD = d;
         best = col;
       }
     }
-    this.muster = best;
-    return best;
+    this.muster = best >= 0 ? best : fallback;
+    return this.muster;
   }
 
   // Public so the orders brain can walk villagers along a path it set.
@@ -994,7 +1160,7 @@ export class Game {
   private updateBuilding(b: Building): void {
     if (b.destroyed) return;
     const w = this.world;
-    const cause = this.blastTick === w.tick ? 'blast' : 'fire';
+    const cause = this.blastTick === w.tick ? 'blast' : this.fireCause;
     let standing = 0;
     for (const i of b.cells) if (w.cells[i] === Mat.WOOD && w.meta[i] === 0) standing++;
     if (standing < b.cells.length) this.damage(b, cause);

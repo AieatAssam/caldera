@@ -14,7 +14,7 @@ import { Game } from './game';
 import type { Level } from './level';
 import type { OrderSpec } from './orders';
 import { SEA } from './procgen';
-import { medalFor, type Medal } from './records';
+import { lavaOnly, medalFor, type Medal } from './records';
 import { cloneLevel } from './solver';
 
 // Base plans a bot can pick. front: one wall facing the threat; ring: walls on all four sides; divert: a trench from
@@ -136,7 +136,10 @@ export interface AttemptContext {
   key: string; // level identity in memory (the seed)
   profile: Profile;
   par: number | null; // the end screen's par (gold needs spend at or under it)
-  counter: string; // levels.json counter tags: the end screen's "what works" line after a loss
+  counter: string; // levels.json counter tags: the end screen's "what works" line after a loss (and on a diversion
+  // level the briefing too, which names the cut and opens with the Downhill route on the first attempt)
+  wall?: string; // levels.json wall: on a diversion level the end screen also offers this plain wall
+  plug?: boolean; // levels.json plan has a plug berm below the cut (the briefing says so)
   forecast?: Uint16Array; // the flow overlay at survey (computed and kept here on first use by a forecast profile)
 }
 
@@ -427,7 +430,7 @@ function chips(level: Level): string[] {
 // Chooses this attempt's plan: the plan that won here if there is one; else usually the last plan with the lessons
 // of its loss applied (a player iterating on their own attempt) until that approach has failed twice; else a fresh
 // plan from the arm weights and the briefing. Noise throughout.
-function choosePlan(g: Game, sight: Sight, ctx: AttemptContext, mem: BotMemory, rng: Rng): PlanParams {
+function choosePlan(g: Game, sight: Sight, ctx: AttemptContext, mem: BotMemory, rng: Rng, cut: boolean): PlanParams {
   const p = ctx.profile;
   const lm = levelMemory(mem, ctx.key);
   const { level } = sight;
@@ -438,7 +441,8 @@ function choosePlan(g: Game, sight: Sight, ctx: AttemptContext, mem: BotMemory, 
   const { cx, cz } = box(level);
   const seen = sight.forecast ? arrival(level, sight.forecast) : null;
   const lavaFace = seen && (seen.x - cx) * (v.x - cx) + (seen.z - cz) * (v.z - cz) > 0 ? seen : null;
-  const forcedDivert = lm.forced.includes('divert') && p.repertoire.includes('divert');
+  // The end screen's diversion line, for a bot that knows how to cut; or the briefing's, read this attempt (cut).
+  const forcedDivert = (lm.forced.includes('divert') && p.repertoire.includes('divert')) || cut;
   const toldWall = lm.forced.includes('wall') && !forcedDivert; // "a wall 2 high about 3 columns out on the volcano side"
   let plan: PlanParams;
   if (lm.best && rng.float() > p.explore * 0.25) return { ...lm.best, replay: true };
@@ -520,9 +524,15 @@ export function playAttempt(ctx: AttemptContext, mem: BotMemory, rng: Rng): Atte
   const p = ctx.profile;
   const level = cloneLevel(ctx.level);
   const g = new Game(level);
-  if (p.usesForecast) ctx.forecast ??= forecastOf(ctx.level);
-  const sight: Sight = { level, forecast: p.usesForecast ? (ctx.forecast ?? null) : null };
-  const plan = choosePlan(g, sight, ctx, mem, rng);
+  // A diversion level's briefing names the cut and the Downhill route, which is on for the first attempt there.
+  const diversion = ctx.counter.split(' + ').includes('diversion');
+  // ponytail: bots cannot place the plug berm, so the briefing of a cut-plus-plug level does not push them to cut
+  // (they keep their own plan, or the wall the end screen offers); teach divertSpec the plug if that level matters.
+  const cut = diversion && !ctx.plug && rng.float() < p.readsHints;
+  const sees = p.usesForecast || cut || (diversion && levelMemory(mem, ctx.key).attempts === 0);
+  if (sees) ctx.forecast ??= forecastOf(ctx.level);
+  const sight: Sight = { level, forecast: sees ? (ctx.forecast ?? null) : null };
+  const plan = choosePlan(g, sight, ctx, mem, rng, cut);
   levelMemory(mem, ctx.key).attempts++;
   const specs: OrderSpec[] = [];
   const kinds: Record<string, number> = {};
@@ -670,7 +680,7 @@ export function playAttempt(ctx: AttemptContext, mem: BotMemory, rng: Rng): Atte
   const o = g.outcome;
   return {
     saved: lossTick < 0 && o.saved,
-    medal: lossTick < 0 ? medalFor(o, ctx.par) : 0,
+    medal: lossTick < 0 ? medalFor(o, ctx.par, lavaOnly(level)) : 0,
     villagers: o.villagers,
     dead: o.dead,
     spent: o.spent,
@@ -734,10 +744,10 @@ export function learn(mem: BotMemory, ctx: AttemptContext, r: AttemptResult, rng
   if (wall && r.overtopped && rng.float() < 0.5 + p.learnRate / 2) lm.higher = 1;
   if (wall && r.breach && !r.overtopped && rng.float() < 0.5 + p.learnRate / 2) lm.wider = 3;
   // The end screen of a lost campaign level: "What works here: a wall 2 high about 3 columns out on the volcano side,
-  // plus <counter>" (no wall line for a diversion).
+  // plus <counter>" (a diversion level names the cut, and a wall only when one also saves it within the budget).
   if (rng.float() < p.readsDebrief) {
     const told: string[] = ctx.counter ? ctx.counter.split(' + ').map((t) => COUNTER_TAG[t] ?? t) : [];
-    if (!told.includes('divert')) told.push('wall');
+    if (!told.includes('divert') || ctx.wall) told.push('wall');
     for (const m of told) if (!lm.forced.includes(m)) lm.forced.push(m);
     if (told.includes('wall')) mem.tags['lava:wall'] = 1;
   }

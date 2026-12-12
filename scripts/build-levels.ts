@@ -14,7 +14,7 @@ import type { Biome, Hazard, Modifier } from '../src/game/level.ts';
 import type { LevelEntry } from '../src/game/levels.ts';
 import { generateLevel, SPILL_EVERY } from '../src/game/procgen.ts';
 import { DIVERSION } from '../src/game/solver.ts';
-import { validateLevel } from '../src/game/validate.ts';
+import { validateLevel, wallWithin } from '../src/game/validate.ts';
 
 declare const process: {
   argv: string[];
@@ -147,6 +147,7 @@ function buildSlot(slot: number): SlotResult {
         baselineTicksToLoss: v.baseline.lossTick,
         planSummary: v.summary,
         counter: v.counter,
+        ...(diversion ? { wall: wallWithin(level, v.budget) } : {}),
         scanned,
       };
       return { slot, requested: want, used: cur, scanned, entry, plain: v.plainSummary ?? '', reasons };

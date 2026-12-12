@@ -17,6 +17,9 @@ export interface LevelEntry {
   // The measures the par plan needs beyond a lava wall ('' for a plain lava level), e.g. 'firebreak' or
   // 'firebreak + double wall'. Hazard levels only validate when the plain lava par plan loses them (see validate.ts).
   counter: string;
+  // A diversion level only: the solver's plain lava wall that also saves it within the budget (finished or as far as
+  // the money goes), '' when none does. The end screen and the briefing say so (see solver.wallWithin).
+  wall?: string;
   scanned: number; // seeds the build tried for this slot (over every option set it fell back through)
 }
 
@@ -59,6 +62,7 @@ export function parseEntry(raw: unknown): LevelEntry {
     baselineTicksToLoss: num(o, 'baselineTicksToLoss'),
     planSummary: str(o, 'planSummary'),
     counter: str(o, 'counter'),
+    ...(o.wall === undefined ? {} : { wall: str(o, 'wall') }),
     scanned: num(o, 'scanned'),
   };
 }

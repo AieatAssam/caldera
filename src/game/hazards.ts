@@ -33,6 +33,7 @@ const FUMES_REACH = 10;
 export const PDC_TICK = 1100;
 export const PDC_LEAD = 300;
 const DOME_EVERY = 30;
+const DOME_CELLS = PDC_LEAD / DOME_EVERY; // the grown dome's height: the collapse's starting head
 export const PDC_PARCELS = 40;
 export const SURGE_RAYS = 41;
 export const SURGE_SPREAD = 0.7; // radians either side of the vent-village line
@@ -61,7 +62,7 @@ export function runHazards(g: Game): void {
   if (f && g.phase === 'prepare' && g.phaseTick === g.level.prepTicks - GAS_SEEP_LEAD) g.emit('gas-seep', f.x, f.z);
   if (f && (g.phase === 'eruption' || (g.phase === 'prepare' && g.phaseTick >= g.level.prepTicks - GAS_SEEP_LEAD)))
     seep(g, f.x, f.z);
-  if (g.phase === 'prepare') {
+  if (g.phase === 'prepare' || g.phase === 'eruption') {
     if (hazards.includes('pdc')) domeCollapse(g);
     if (hazards.includes('blast')) lateralBlast(g);
   }
@@ -310,27 +311,38 @@ function towardVillage(g: Game): { ux: number; uz: number } {
   return { ux: (c.x - v.x) / len, uz: (c.z - v.z) / len };
 }
 
-function endAlarm(g: Game, at: number): void {
-  if (g.alarm && g.phaseTick >= at + ALL_CLEAR && !g.currents.active) g.alarm = false;
+function endAlarm(g: Game, t: number, at: number): void {
+  if (g.alarm && t >= at + ALL_CLEAR && !g.currents.active) g.alarm = false;
+}
+
+// The pyroclastic clock: preparation ticks, carried on through the eruption. Pressing Ready before a collapse or blast
+// does not skip it: if the eruption starts before warnAt the clock jumps there, so the alarm rises at the eruption's
+// first tick and the hazard strikes its full lead later, at full strength.
+export function pyroClock(g: Game, warnAt: number): number {
+  return g.phase === 'prepare' ? g.phaseTick : Math.max(g.prepUsed, warnAt) + g.phaseTick;
 }
 
 // See PDC_TICK. The dome is OBSIDIAN stacked on the vent; its height becomes the collapse's starting head.
+// In the eruption the vent is full of lava (Game.emitVents turns any plug into lava), so a late dome is not drawn and
+// collapses with the full DOME_CELLS head.
 function domeCollapse(g: Game): void {
   const w = g.world;
   const v = g.level.vents[0];
-  const t = g.phaseTick;
+  const t = pyroClock(g, PDC_TICK - PDC_LEAD);
+  const late = g.phase === 'eruption';
   if (t === PDC_TICK - PDC_LEAD) {
     g.alarm = true;
     g.emit('pdc-warn', v.x, v.z, { y: v.y });
   }
-  if (t >= PDC_TICK - PDC_LEAD && t < PDC_TICK && (PDC_TICK - t) % DOME_EVERY === 0) {
+  if (!late && t >= PDC_TICK - PDC_LEAD && t < PDC_TICK && (PDC_TICK - t) % DOME_EVERY === 0) {
     let y = v.y;
     while (y < w.h - 1 && w.get(v.x, y, v.z) === Mat.OBSIDIAN) y++;
     if (w.get(v.x, y, v.z) === Mat.AIR) w.set(v.x, y, v.z, Mat.OBSIDIAN);
   }
   if (t === PDC_TICK) {
     let y = v.y;
-    while (y < w.h && w.get(v.x, y, v.z) === Mat.OBSIDIAN) w.set(v.x, y++, v.z, Mat.AIR);
+    if (late) y += DOME_CELLS;
+    else while (y < w.h && w.get(v.x, y, v.z) === Mat.OBSIDIAN) w.set(v.x, y++, v.z, Mat.AIR);
     g.terrain.rescan(v.x, v.z);
     const { ux, uz } = towardVillage(g);
     const head = y - v.y; // the dome's height
@@ -339,14 +351,14 @@ function domeCollapse(g: Game): void {
     g.emit('pdc-start', v.x, v.z, { y: v.y, n: PDC_PARCELS });
     g.emit('surge', v.x, v.z, { y, n: SURGE_RAYS });
   }
-  if (t > PDC_TICK) endAlarm(g, PDC_TICK);
+  if (t > PDC_TICK) endAlarm(g, t, PDC_TICK);
 }
 
 // See BLAST_TICK. The blast starts BLAST_TOP above the highest ground near the vent (the summit it decapitates).
 function lateralBlast(g: Game): void {
   const w = g.world;
   const v = g.level.vents[0];
-  const t = g.phaseTick;
+  const t = pyroClock(g, BLAST_TICK - BLAST_LEAD);
   const { ux, uz } = towardVillage(g);
   const bx = Math.round(v.x + ux * BULGE_OUT);
   const bz = Math.round(v.z + uz * BULGE_OUT);
@@ -384,5 +396,5 @@ function lateralBlast(g: Game): void {
       g.emit('bomb', x, z, { y, cause: 'ballistic' });
     }
   }
-  if (t > BLAST_TICK) endAlarm(g, BLAST_TICK);
+  if (t > BLAST_TICK) endAlarm(g, t, BLAST_TICK);
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Game } from '../src/game/game';
 import type { BuildingDef, Level } from '../src/game/level';
 import { generateLevel } from '../src/game/procgen';
-import { PDC_TICK } from '../src/game/hazards';
+import { BLAST_LEAD, BLAST_TICK, PDC_LEAD, PDC_TICK } from '../src/game/hazards';
 import { BLAST, DENSE, P_DAMAGE, P_DESTROY, SURGE, type Parcel } from '../src/game/pdc';
 import type { GameEvent } from '../src/game/events';
 import { Mat } from '../src/sim/materials';
@@ -269,5 +269,42 @@ describe('determinism with currents', () => {
       return g.hash();
     });
     expect(hashes[0]).toBe(hashes[1]);
+  }, 120_000);
+});
+
+describe('pressing Ready before the collapse or blast', () => {
+  // Plays the hazard on generated level 1, starting the eruption at preparation tick readyAt (Infinity: never early).
+  // Returns the hazard's events with the phase and phase tick they came at.
+  const play = (hazard: 'pdc' | 'blast', readyAt: number): { e: GameEvent; phase: string; at: number }[] => {
+    const g = new Game(generateLevel(1, { hazards: ['lava', hazard] }));
+    g.startPrepare();
+    const out: { e: GameEvent; phase: string; at: number }[] = [];
+    for (let k = 0; k < 1800 && g.phase !== 'over'; k++) {
+      if (g.phase === 'prepare' && g.phaseTick === readyAt) g.startEruption();
+      const at = g.phaseTick;
+      g.step();
+      for (const e of g.drainEvents()) if (['pdc-warn', 'pdc-start', 'surge', 'blast-warn', 'lateral-blast'].includes(e.kind)) out.push({ e, phase: g.phase, at });
+    }
+    return out;
+  };
+
+  it('the dome still collapses: alarm at the eruption\'s first tick, collapse a full lead later, same head', () => {
+    const early = play('pdc', 100);
+    const onTime = play('pdc', Infinity);
+    const find = (log: typeof early, kind: string) => log.find((r) => r.e.kind === kind);
+    expect(find(early, 'pdc-warn')).toMatchObject({ phase: 'eruption', at: 0 });
+    expect(find(early, 'pdc-start')).toMatchObject({ phase: 'eruption', at: PDC_LEAD });
+    expect(find(onTime, 'pdc-start')).toMatchObject({ phase: 'prepare', at: PDC_TICK });
+    // The surge starts on top of the dome: the same height whether it grew in preparation or not.
+    expect(find(early, 'surge')?.e.y).toBe(find(onTime, 'surge')?.e.y);
+  }, 120_000);
+
+  it('the flank still blows out, and Ready pressed during the warning keeps the countdown going', () => {
+    const early = play('blast', 100);
+    expect(early.find((r) => r.e.kind === 'blast-warn')).toMatchObject({ phase: 'eruption', at: 0 });
+    expect(early.find((r) => r.e.kind === 'lateral-blast')).toMatchObject({ phase: 'eruption', at: BLAST_LEAD });
+    const mid = play('blast', BLAST_TICK - 100);
+    expect(mid.filter((r) => r.e.kind === 'blast-warn')).toHaveLength(1);
+    expect(mid.find((r) => r.e.kind === 'lateral-blast')).toMatchObject({ phase: 'eruption', at: 100 });
   }, 120_000);
 });

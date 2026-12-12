@@ -59,3 +59,23 @@ describe('human-like bot', () => {
     expect(wins[4] - wins[0]).toBeGreaterThanOrEqual(4);
   }, 300_000);
 });
+
+describe('a diversion level briefing', () => {
+  const DIV = LEVELS.findIndex((e) => e.counter === 'diversion');
+  const divLevel = validatedLevel(DIV);
+  const divCtx = (profile: Profile): AttemptContext => ({
+    level: divLevel, key: String(LEVELS[DIV].seed), profile, par: LEVELS[DIV].par, counter: LEVELS[DIV].counter,
+  });
+
+  it('a casual bot that reads the hint cuts the levee, though cutting is not in its repertoire', () => {
+    expect(PROFILES.casual.repertoire).not.toContain('divert');
+    const r = playAttempt(divCtx({ ...PROFILES.casual, readsHints: 1, waste: 0 }), newMemory(), new Rng(4));
+    expect(r.plan.arm).toBe('divert');
+    expect(r.kinds.trench).toBe(1);
+    const deaf = playAttempt(divCtx({ ...PROFILES.casual, readsHints: 0, waste: 0 }), newMemory(), new Rng(4));
+    expect(deaf.plan.arm).not.toBe('divert');
+    // A cut-plus-plug level: the bot cannot place the plug, so the hint does not send it to cut.
+    const plugged = playAttempt({ ...divCtx({ ...PROFILES.casual, readsHints: 1, waste: 0 }), plug: true }, newMemory(), new Rng(4));
+    expect(plugged.plan.arm).not.toBe('divert');
+  }, 60_000);
+});

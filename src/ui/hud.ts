@@ -2,6 +2,7 @@
 // and the order list and fleet rows are rebuilt only when an order or machine is added, cancelled, re-prioritised or fused.
 import type { Game } from '../game/game';
 import type { Biome, Hazard, Modifier } from '../game/level';
+import type { LevelEntry } from '../game/levels';
 import { COSTS, scoreOf } from '../game/economy';
 import { MACHINES, type MachineKind } from '../game/machines';
 import { isEarth, type Order, type OrderSpec } from '../game/orders';
@@ -71,8 +72,8 @@ const HAZARD_HINT: Record<Hazard, string> = {
   ashfall: 'Ashfall: ash piles on roofs and ground; keep slack.',
   wildfire: 'Wildfire: dry grass rings the village; clear a firebreak ring 1-2 columns out from the houses, inside your lava wall.',
   gas: 'Gas: a fumarole in the street opens before the eruption; evacuate early, before it vents.',
-  pdc: 'Pyroclastic flow: a dome grows in the crater during preparation and collapses; its ash surge rides over walls. Dig a shelter by the houses: at the alarm the crew takes cover, then goes back to work.',
-  blast: 'Lateral blast: the flank bulges during preparation, then blows out toward the village; only ridges and a dug shelter protect the crew.',
+  pdc: 'Pyroclastic flow: a dome grows in the crater during preparation and collapses; its ash surge rides over walls. Dig a shelter by the houses: at the alarm the crew takes cover, then goes back to work. Pressing Ready early does not skip it.',
+  blast: 'Lateral blast: the flank bulges during preparation, then blows out toward the village; only ridges and a dug shelter protect the crew. Pressing Ready early does not skip it.',
 };
 const MODIFIER_NAME: Record<Modifier, string> = { secondVent: 'SECOND VENT', quake: 'QUAKE', rain: 'RAIN', night: 'NIGHT' };
 const MODIFIER_HINT: Record<Modifier, string> = {
@@ -91,12 +92,32 @@ const COUNTER_WORDS: Record<string, string> = {
   shelter: 'a dug shelter on the lee side of the houses for the crew to take cover in at the alarm',
   diversion: 'cutting through the old levee beside the gully so the lava runs down the side channel to the sea',
 };
+const PLUG_WORDS = 'cutting through the old levee beside the gully and closing the gully just below the cut with a berm, so the lava runs down the side channel to the sea';
 
-// The end-screen line for a lost campaign level: what the level's counter does, in words.
-function counterLine(counter: string): string {
-  const tags = counter === '' ? [] : counter.split(' + ');
-  const base = tags.includes('diversion') ? [] : [BASE_WALL];
-  return `What works here: ${[...base, ...tags.map((t) => COUNTER_WORDS[t] ?? t)].join(', plus ')}.`;
+// What a campaign level's end screen and briefing know about what beats it (levels.json).
+export type Counter = Pick<LevelEntry, 'counter' | 'planSummary' | 'wall'>;
+
+// A plain wall summary (solver: 'front wall m5 h2 r0') as the margin a player reads.
+function wallWords(summary: string): string {
+  const m = /m(\d+)/.exec(summary);
+  return `a wall about ${m ? m[1] : 3} columns out on the volcano side`;
+}
+
+// The end-screen line for a lost campaign level: what the level's counter does, in words. A diversion level that a
+// plain wall also saves within its budget says so (levels.json `wall`): the cut is the cheap answer, not the only one.
+export function counterLine(c: Counter): string {
+  const tags = c.counter === '' ? [] : c.counter.split(' + ');
+  const divert = tags.includes('diversion');
+  const words = tags.map((t) => (t === 'diversion' && c.planSummary.includes('plug') ? PLUG_WORDS : (COUNTER_WORDS[t] ?? t)));
+  const line = [...(divert ? [] : [BASE_WALL]), ...words].join(', plus ');
+  return `What works here: ${line}${divert && c.wall ? `, or ${wallWords(c.wall)}, as much of it as the budget pays for` : ''}.`;
+}
+
+// The briefing's lava line on a diversion level: the tool, where to use it, and whether a wall is an option.
+export function diversionHint(c: Counter): string {
+  const plug = c.planSummary.includes('plug') ? ' Then close the gully just below the cut with a Berm.' : '';
+  const wall = c.wall ? ` A wall works too, about ${/m(\d+)/.exec(c.wall)?.[1] ?? 3} columns out, but the cut is cheaper.` : ' The budget will not pay for a wall.';
+  return `Lava: an old levee walls the gully above the village. Open Downhill route to see the flow, then cut a short Trench (depth 3-4) through the levee where the flow runs beside it, so the lava drains down the side channel to the sea.${plug}${wall}`;
 }
 
 // The level's biome, hazards and modifiers as one line of chips. A level with no variation metadata is jungle with lava.
@@ -357,7 +378,7 @@ export interface HudDeps {
   forecast: ForecastView;
   actions: HudActions;
   mode: string; // top-bar label of the run: DAILY, LEVEL n, PRACTICE, TUTORIAL or RESCUE n of 3
-  counter: string | null; // the campaign level's counter ('' for a plain wall); null on other routes
+  counter: Counter | null; // what beats the campaign level (counter '' for a plain wall); null on other routes
   objective: string | null; // the bonus objective in words; null where there is none
   beat: number | null; // the Daily best score the run is measured against; null otherwise
   rescue: { pips: RescuePip[]; runningTotal: number } | null; // the rescue chain's progress, null outside a rescue run
@@ -378,7 +399,7 @@ export class Hud {
   private readonly forecast: ForecastView;
   private readonly actions: HudActions;
   private readonly mode: string;
-  private readonly counter: string | null;
+  private readonly counter: Counter | null;
   private readonly root: HTMLElement;
   private readonly toolButtons = new Map<string, HTMLButtonElement>();
   private readonly rows = new Map<number, OrderRow>();
@@ -413,7 +434,12 @@ export class Hud {
     el(root, '#chips').textContent = briefingChips(level.biome, level.hazards, level.modifiers).join(' · ');
     el(root, '#chips').title = el(root, '#chips').textContent ?? '';
     el(root, '#survey-hints').replaceChildren(
-      ...[...(level.hazards ?? ['lava']).map((h) => HAZARD_HINT[h]), ...(level.modifiers ?? []).map((m) => MODIFIER_HINT[m])].map(
+      ...[
+        ...(level.hazards ?? ['lava']).map((h) =>
+          h === 'lava' && this.counter?.counter.split(' + ').includes('diversion') ? diversionHint(this.counter) : HAZARD_HINT[h],
+        ),
+        ...(level.modifiers ?? []).map((m) => MODIFIER_HINT[m]),
+      ].map(
         (text) => {
           const li = document.createElement('li');
           li.textContent = text;

@@ -72,9 +72,15 @@ reveals it on the end screen.
 - **Rescue run** is three islands in a row, drawn the same way for everyone on a given day. Each saved island moves on in
   place; the chain ends at the first lost one and keeps its best length.
 - **Medals** are bronze for a saved village, silver for at least 90 % of villagers alive and 80 % of building value
-  standing, and gold for silver at or under par spend. A lost run banks nothing and does not unlock the next level.
+  standing, and gold for silver at or under par spend. On a lava-only level (no second hazard) silver asks for 90 % of
+  building value instead, and gold also for every house standing. A lost run banks nothing and does not unlock the
+  next level.
 - **Bonus objective:** each level asks for one extra thing (keep a house standing, hire no machines, no deaths, or spend
-  under 75 % of the budget). Meeting it on a saved run adds 20 % to the score.
+  under 75 % of the budget; a lava-only level asks for the budget instead of no deaths). Meeting it on a saved run adds
+  20 % to the score.
+- **Villagers** run from lava and fire down a shared escape field to the nearest safe ground, and their muster point
+  moves away from a threat (and off dry grass on a wildfire level). They do not sense gas, and no running saves them
+  from a pyroclastic surge or blast: only a shelter does.
 - **Achievements** (12, in the title menu) are ways of playing that the tutorial does not teach.
 - **Debrief:** a lost or saved run lists what went wrong with the place and time, and each item has a Show me button.
 

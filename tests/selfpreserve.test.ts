@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import type { BuildingDef, Level } from '../src/game/level';
-import { DANGER_EVERY, Game, LAVA_REACH, REACT_MIN } from '../src/game/game';
+import { DANGER_EVERY, Game, LAVA_REACH, MUSTER_THREAT, REACT_MIN } from '../src/game/game';
+import { LAVA_CRUST } from '../src/sim/reactions';
 import { MUSTER_AFTER, MUSTER_SPREAD } from '../src/game/orders';
 import { estimateCost } from '../src/game/economy';
 
@@ -201,5 +202,78 @@ describe('idle villagers and keep-clear zones', () => {
     expect(g.orders.add({ kind: 'keep-clear', x0: 3, z0: 3, x1: 9, z1: 9 })).not.toBeNull();
     expect(g.orders.add({ kind: 'keep-clear', x0: 3, z0: 3, x1: W, z1: 9 })).toBeNull();
     expect(g.spent).toBe(0);
+  });
+});
+
+describe('wildfire and a threatened muster point', () => {
+  // A dry-grass carpet (one LEAF on the ground) over x 0..19 with a hut in it; bare soil from x 20 east.
+  const GRASS_HUT: BuildingDef = { x: 15, z: 10, w: 3, d: 3, value: 10, residents: 6 };
+  const grassLevel = (): Level => {
+    const level = flatLevel((w) => {
+      fill(w, 0, TOP, 0, 19, TOP, D - 1, Mat.LEAF);
+      fill(w, HUT.x, TOP, HUT.z, HUT.x + 2, TOP + 1, HUT.z + 2, Mat.LEAF); // no hut in the corner here
+      fill(w, GRASS_HUT.x, TOP, GRASS_HUT.z, GRASS_HUT.x + 2, TOP + 1, GRASS_HUT.z + 2, Mat.WOOD);
+    });
+    return { ...level, hazards: ['lava', 'wildfire'], buildings: [GRASS_HUT] };
+  };
+  const leafNear = (g: Game, x: number, z: number): boolean => {
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const c = x + dx + (z + dz) * W;
+        if (x + dx >= 0 && z + dz >= 0 && x + dx < W && z + dz < D && g.terrain.topMat[c] === Mat.LEAF) return true;
+      }
+    return false;
+  };
+
+  it('idle villagers in the grass leave it when the eruption starts, and the fire that burns their muster point kills no one', () => {
+    const g = new Game(grassLevel());
+    g.startPrepare();
+    for (let i = 0; i < MUSTER_AFTER + 200; i++) g.step();
+    const start = g.villagers.map((v) => v.x + v.z * W);
+    for (const c of start) expect(leafNear(g, c % W, Math.floor(c / W))).toBe(true); // gathered in the grass
+    g.startEruption();
+    // Embers set the far edge of the grass alight, 13 columns from the hut (a grass fire outruns a walker).
+    for (let z = 0; z < D; z++) g.world.set(1, TOP + 1, z, Mat.FIRE);
+    for (let i = 0; i < 600; i++) g.step();
+    for (const c of start) expect(g.terrain.topMat[c]).not.toBe(Mat.LEAF); // the fire came through where they stood
+    for (const v of g.villagers) {
+      expect(v.alive, `villager ${v.id}`).toBe(true);
+      expect(leafNear(g, v.x, v.z), `villager ${v.id} at ${v.x},${v.z}`).toBe(false);
+    }
+  });
+
+  it('the muster point moves off grass once the wildfire threatens, and away from lava that comes near it', () => {
+    const g = new Game(grassLevel());
+    g.startPrepare();
+    const home = g.musterCol();
+    expect(leafNear(g, home % W, Math.floor(home / W))).toBe(true);
+    g.startEruption();
+    for (let i = 0; i < DANGER_EVERY; i++) g.step();
+    const m = g.musterCol();
+    expect(leafNear(g, m % W, Math.floor(m / W))).toBe(false);
+
+    // A lava-only level: lava beside the muster point (west of it, away from the hut) pushes it more than
+    // MUSTER_THREAT columns away.
+    const lava = new Game(flatLevel());
+    lava.startPrepare();
+    const at = lava.musterCol();
+    const lx = at % W;
+    const lz = Math.floor(at / W) - 1;
+    lava.world.set(lx, TOP, lz, Mat.LAVA, LAVA_CRUST);
+    lava.terrain.refresh();
+    for (let i = 0; i < DANGER_EVERY; i++) lava.step();
+    const moved = lava.musterCol();
+    expect(Math.abs((moved % W) - lx) + Math.abs(Math.floor(moved / W) - lz)).toBeGreaterThan(MUSTER_THREAT);
+  });
+
+  it('gas is not a threat: fumes drifting through the village leave the muster point where it was', () => {
+    const g = new Game(flatLevel());
+    g.startPrepare();
+    const home = g.musterCol();
+    fill(g.world, 6, TOP, 0, 12, TOP + 1, 10, Mat.FUMES);
+    g.terrain.refresh();
+    for (let i = 0; i < 2 * DANGER_EVERY; i++) g.step();
+    expect(g.hazardous).toBe(false);
+    expect(g.musterCol()).toBe(home);
   });
 });

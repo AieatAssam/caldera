@@ -6,7 +6,7 @@ import { scoreOf } from './game/economy';
 import { LEVELS, LEVEL_COUNT, validatedLevel } from './game/levels';
 import { ASH_RADIUS, RAIN_RADIUS } from './game/hazards';
 import { dailyIndex, STORAGE_KEY } from './game/meta';
-import { applyPlan, solve, type Plan } from './game/solver';
+import { applyPlan, DIVERSION, solve, type Plan } from './game/solver';
 import type { Level } from './game/level';
 import type { OrderSpec } from './game/orders';
 import { describeObjective, newSeries, objectiveFor, SERIES_LENGTH, seriesDone } from './game/records';
@@ -38,7 +38,7 @@ import { Tools, type Column } from './ui/tools';
 import { Menu } from './ui/menu';
 import { ForecastView } from './ui/forecast-view';
 import { capsOf, gameOptionsOf, OPEN_CAPS, type Caps } from './ui/caps';
-import { browserStorage, levelIndexOf, ProfileStore, settle, type Settlement } from './ui/progress';
+import { browserStorage, levelIndexOf, levelKeyOf, ProfileStore, settle, type Settlement } from './ui/progress';
 import { localIsoDate, parseRoute, routeSearch, type RunConfig } from './ui/route';
 import { Coach } from './ui/coach';
 import { Advisor } from './ui/advisor';
@@ -641,7 +641,9 @@ async function main(): Promise<void> {
       },
       now: () => performance.now(),
     });
-    const counter = config.kind === 'campaign' && r.index !== null ? LEVELS[r.index].counter : null;
+    const counter = config.kind === 'campaign' && r.index !== null ? LEVELS[r.index] : null;
+    // A diversion level's first attempt opens with the Downhill route on: the flow running past the levee is the lesson.
+    if (counter?.counter === DIVERSION && (store.current.levels[levelKeyOf(level)]?.attempts ?? 0) === 0) session.flow = true;
     const bestDaily = config.kind === 'daily' ? (store.current.dailies[config.date ?? '']?.bestScore ?? 0) : 0;
     const chain = config.kind === 'series' ? config.series : undefined;
     const rescue =

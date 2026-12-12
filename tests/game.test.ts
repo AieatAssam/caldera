@@ -526,3 +526,27 @@ describe('within-tick terrain (REVIEW 1.5)', () => {
     expect(Array.from(g.terrain.topMat)).toEqual(Array.from(fresh.topMat));
   });
 });
+
+describe('what a burned hut is put down to', () => {
+  // A cell of crusted lava against HUT_A's east wall sets it alight; the hut burns down during preparation.
+  const lostCause = (hazards: Level['hazards']): string | undefined => {
+    const level = { ...makeLevel({ prepTicks: 5000 }), hazards };
+    level.world.set(7, 4, 5, Mat.LAVA, LAVA_CRUST);
+    const g = new Game(level);
+    g.startPrepare();
+    for (let k = 0; k < 3000; k++) {
+      g.step();
+      const lost = g.drainEvents().find((e) => e.kind === 'building-lost');
+      if (lost) return lost.cause;
+    }
+    return undefined;
+  };
+
+  it('is the lava on a level without wildfire (wall or cut advice, not a firebreak)', () => {
+    expect(lostCause(['lava'])).toBe('lava');
+  });
+
+  it('is fire on a wildfire level', () => {
+    expect(lostCause(['lava', 'wildfire'])).toBe('fire');
+  });
+});

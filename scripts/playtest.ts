@@ -72,7 +72,7 @@ function runJob(job: Job): Row[] {
     const lv = validatedLevel(level);
     let forecast: Uint16Array | undefined;
     job.bots.forEach((bot, k) => {
-      const ctx: AttemptContext = { level: lv, key: String(entry.seed), profile: PROFILES[job.profile], par: entry.par, counter: entry.counter, forecast };
+      const ctx: AttemptContext = { level: lv, key: String(entry.seed), profile: PROFILES[job.profile], par: entry.par, counter: entry.counter, wall: entry.wall, plug: entry.planSummary.includes('plug'), forecast };
       const seed = (pIndex + 1) * 1000003 + bot * 7919 + level * 104729;
       playLevel(ctx, mems[k], seed, job.attempts).forEach((r, a) =>
         rows.push({
@@ -210,7 +210,7 @@ function report(rows: Row[], levels: number[], profiles: ProfileName[], attempts
       if (!e.hazards.includes(hazard)) continue;
       const skipped = wins.filter((r) => !r.seen.includes(start)).length;
       if (skipped > 0)
-        flags.push(`Level ${level} (${chips}): ${skipped} of ${wins.length} wins never saw the ${start} (the eruption was started before preparation tick 1100, so the ${hazard} never happened).`);
+        flags.push(`Level ${level} (${chips}): ${skipped} of ${wins.length} wins never saw the ${start}: the ${hazard} never struck.`);
     }
   }
   w('## Flags');

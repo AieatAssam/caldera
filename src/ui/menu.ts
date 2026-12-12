@@ -285,7 +285,7 @@ export class Menu {
         tr.append(
           levelTd,
           medalTd,
-          cell(objectiveLabel(index, entry.seed), 'bonus'),
+          cell(objectiveLabel(index, entry.seed, entry.hazards), 'bonus'),
           cell(best > 0 ? String(best) : '-'),
           cell(String(rec?.attempts ?? 0)),
           cell(String(entry.budget)),

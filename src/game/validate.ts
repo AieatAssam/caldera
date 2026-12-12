@@ -1,6 +1,6 @@
 import type { Level } from './level';
 import { plainTwin } from './procgen';
-import { cheapestPlainWall, DIVERSION, featured, runPlan, solve, type Outcome, type Plan } from './solver';
+import { candidates, cheapestPlainWall, DIVERSION, featured, runPlan, solve, type Outcome, type Plan } from './solver';
 
 export const SLACK = 1.5;
 // At most this share of the villagers may die in the solver's plan.
@@ -12,6 +12,25 @@ export const MAX_DEAD_SHARE = 0.1;
 export const PAR_FLOOR = 0.15;
 // Building nothing and walking everyone to the safe point at once.
 export const EVACUATE_FIRST: Plan = { actions: [{ phase: 'prepare', tick: 0, spec: { kind: 'evacuate' } }] };
+
+// Plain lava walls tried by wallWithin (the cheapest by estimate).
+const WALL_TRIES = 8;
+
+// On a diversion level, the plain lava wall that also saves it within budget: of the WALL_TRIES cheapest by estimate,
+// the one that saves for the least spend ('' when none does). A wall the budget cannot finish may still hold: the part
+// that gets built faces the flow. Levels with featured hazards have no plain wall candidates and get ''.
+export function wallWithin(level: Level, budget: number): string {
+  let best = '';
+  let spent = Infinity;
+  for (const c of candidates(level).filter((k) => k.counter === '').slice(0, WALL_TRIES)) {
+    const o = runPlan(level, c.plan, budget, true);
+    if (acceptable(o) && o.spent < spent) {
+      best = c.summary;
+      spent = o.spent;
+    }
+  }
+  return best;
+}
 
 export function budgetFor(cost: number): number {
   return Math.ceil((cost * SLACK) / 10) * 10;

@@ -25,8 +25,8 @@ const MAX_FINDINGS = 4;
 
 // What each mechanism did, in words, and the one thing that would have helped.
 const MECHANISM: Record<string, { name: string; advice: string }> = {
-  lava: { name: 'lava', advice: 'wall off the lava earlier' },
-  fire: { name: 'fire', advice: 'cut a firebreak sooner' },
+  lava: { name: 'lava', advice: 'wall the lava off, or cut it a channel away from the houses' },
+  fire: { name: 'wildfire', advice: 'cut a firebreak sooner' },
   flood: { name: 'flood water', advice: 'keep the houses off the flood path' },
   mud: { name: 'mud', advice: 'keep people off the lahar path' },
   fumes: { name: 'fumes', advice: 'evacuate earlier' },
@@ -77,9 +77,9 @@ export function findingsOf(events: readonly GameEvent[], village: Point): Findin
   }
   const lost = events.find((e) => e.kind === 'building-lost');
   if (lost) {
-    const what = MECHANISM[lost.cause ?? '']?.name ?? 'the eruption';
+    const mech = MECHANISM[lost.cause ?? ''];
     out.push({
-      text: `A house was lost to ${what} on the ${compassOf(lost.x, lost.z, village)} side at ${timeText(lost.tick, start)}`,
+      text: `A house was lost to ${mech?.name ?? 'the eruption'} on the ${compassOf(lost.x, lost.z, village)} side at ${timeText(lost.tick, start)}${mech ? `: ${mech.advice}` : ''}`,
       x: lost.x,
       z: lost.z,
       tick: lost.tick,
