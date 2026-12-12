@@ -38,5 +38,6 @@ GitHub repo + Pages via Actions: done early, https://aieatassam.github.io/calder
 | Fun / replay | medals with next target, bonus objectives, debrief with causes and Show me, timeline, retry / retry with plan, daily streak, rescue run, 12 achievements, ready check, focus cameras |
 | Pyroclastic (PX1) | PDC dense flow + surge + lateral blast parcel model (src/game/pdc.ts), PDC/SURGE materials, shelter order and alarm, ballistics; 5 campaign levels at 21-25 |
 | Phone UX (UX1, IMG) | Action-driven 6-step tutorial, phone-first HUD (strip, dock, sheet), one-finger draw + undo, two-finger camera, Shelter tool, advisor barks, 40 Codex icons + 18 portraits (688 KB), e2e/mobile.spec.ts at 375x812 and 1280x800 |
+| People, bots, balance (V1, BOT1, FX2, BAL1) | Villagers flee lava/fire/mud with a reaction delay and muster when idle, Keep clear zones, touch rotate, novice-to-expert learning bots with `npm run playtest` report, lava cooling bands + crust + burning/scorch effects, lava-only medals, diversion hints. Open: levels 4/6/13/15 difficulty spikes, 50/56 fire deaths |
 | Design | runny hot lava with crust; 6 diversion levels; lahar demoted to pressure; par floor rejects free wins |
 Open: shoreline foam, fog, steam; eruption music loop seam; level 4 (hard diversion) precedes the cheap ones.
