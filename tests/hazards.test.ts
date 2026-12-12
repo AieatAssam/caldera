@@ -181,7 +181,8 @@ describe('quake', () => {
     g.startPrepare();
     g.startEruption();
     for (let i = 0; i < q; i++) g.step();
-    expect(g.villagers.every((v) => v.cooldown === 0)).toBe(true);
+    // Idle villagers may be walking to the muster point (a step cooldown of a few ticks), never stumbling yet.
+    expect(g.villagers.every((v) => v.cooldown < 28)).toBe(true);
     const rockBefore = countMat(g.world, Mat.ROCK);
     g.step();
     expect(g.villagers.filter((v) => v.alive).every((v) => v.cooldown >= 28)).toBe(true);

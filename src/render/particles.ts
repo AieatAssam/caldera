@@ -3,6 +3,7 @@ import { Rng } from '../sim/rng';
 import type { World } from '../sim/world';
 import { VERTEX_BYTES } from './mesh';
 import { FLAME_POINT, SMOKE_POINT } from './geometry';
+import { LAVA_CRUST } from '../sim/reactions';
 
 // Cosmetic voxel smoke and flames. Reads the world only and draws from its own RNG, so the sim's stream and hash are
 // untouched. Both are sent as point vertices (see geometry.ts) that the renderer draws as camera-facing squares.
@@ -10,18 +11,31 @@ import { FLAME_POINT, SMOKE_POINT } from './geometry';
 const SAMPLES_PER_TICK = 6000;
 const SPAWN_LAVA = 0.5;
 const SPAWN_BURNING = 0.5;
-const FLAME_SHARE = 0.4; // share of burning-cell spawns that are short flames rather than a dark plume
+const FLAME_SHARE = 0.45; // share of burning-cell spawns that are short flames rather than a dark plume
+const EMBER_SHARE = 0.1; // share of burning-cell spawns that are drifting sparks
+const LAVA_EMBER_SHARE = 0.08; // share of spawns over lava still runny (not crusted) that are sparks
 const RISE_EVERY = 3; // ticks per cell
+const EMBER_RISE_EVERY = 2;
+const EMBER_WIND_ONE_IN = 2; // sparks lean east more than smoke does
+const EMBER_LIFE_MIN = 22;
+const EMBER_LIFE_SPAN = 21; // sparks live 22..42 ticks
+const MAX_EMBERS = 300;
+const BURST_FLAMES = 5; // a villager lost to fire or lava: a short burst of flames, sparks and sooty smoke
+const BURST_EMBERS = 4;
+const BURST_SMOKE = 4;
+const BURST_FLAME_LIFE = 22; // longer than a flame in a fire, so the burst reads for about a second
 const WIND_DRIFT_ONE_IN = 4; // rise steps that drift east: one wind, so plumes lean the same way
 const LIFE_MIN = 40;
 const LIFE_SPAN = 51; // lives 40..90 ticks
 const FLAME_MIN = 10;
-const FLAME_SPAN = 8; // flames live 10..17 ticks and do not rise
-const MAX_STEAM = 500;
-const STEAM_SPAWN = 0.5; // chance per sampled steam cell
+const FLAME_SPAN = 8; // flames live 10..17 ticks and stay in their cell, licking up within it
+const MAX_STEAM = 800;
+const STEAM_SPAWN = 0.8; // chance per sampled steam cell
 const STEAM_RISE_EVERY = 1; // steam climbs a cell a tick
-const STEAM_LIFE_MIN = 12;
-const STEAM_LIFE_SPAN = 16; // steam lives 12..27 ticks
+const STEAM_LIFE_MIN = 14;
+const STEAM_LIFE_SPAN = 20; // steam lives 14..33 ticks
+const FLAME_WIDTH = 0.75; // a flame's billboard is this and FLAME_HEIGHT times its half size
+const FLAME_HEIGHT = 1.4;
 const POINT_SCALE = 128; // point size byte: half width in voxels = byte / 128
 
 // A camera-facing quad drawn by the renderer's billboard pass: centre x,y,z and half width and height along the screen
@@ -66,7 +80,8 @@ class Instances {
 const pointSink = new Instances();
 
 // Billboard instances for point vertices (SMOKE_POINT or FLAME_POINT, see geometry.ts): centre from pos and fraction,
-// square half size from the aux x byte, colour from rgba.
+// half size from the aux x byte, colour from rgba. Smoke, steam and sparks are squares; a flame is a tongue, narrower
+// than it is tall.
 export function pointInstances(points: Uint8Array): Uint8Array {
   const n = points.length / VERTEX_BYTES;
   pointSink.begin(n);
@@ -76,7 +91,8 @@ export function pointInstances(points: Uint8Array): Uint8Array {
     const y = points[o + 1] + points[o + 10] / 255;
     const z = points[o + 2] + points[o + 11] / 255;
     const h = points[o + 8] / POINT_SCALE;
-    pointSink.push(x, y, z, h, h, [points[o + 4], points[o + 5], points[o + 6], points[o + 7]]);
+    const tongue = points[o + 3] === FLAME_POINT;
+    pointSink.push(x, y, z, tongue ? h * FLAME_WIDTH : h, tongue ? h * FLAME_HEIGHT : h, [points[o + 4], points[o + 5], points[o + 6], points[o + 7]]);
   }
   return pointSink.view();
 }
@@ -100,24 +116,25 @@ function writePoint(out: Uint8Array, o: number, x: number, y: number, z: number,
   out[o + 11] = Math.round((z - iz) * 255);
 }
 
+type PuffKind = 'smoke' | 'dark' | 'flame' | 'ember' | 'steam';
+
 interface Puff {
   x: number;
   y: number;
   z: number;
   age: number;
   life: number;
-  flame: boolean; // flames stay put and glow; smoke rises
-  dark: boolean; // born over a burning cell: a dense plume
-  steam: boolean; // white vapour from a quench: rises a cell a tick and thins out
+  kind: PuffKind; // flames stay put, flicker and lick upward; smoke and sparks rise; dark is a dense plume over a fire
 }
 
-// Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a]. Dark plumes start darker.
+// Young puffs are dark and opaque, old ones light and nearly clear. Returns [r, g, b, a]. A plume over a fire is sooty:
+// near black and dense at the base, thinning to grey.
 export function puffColour(age: number, life: number, dark = false): [number, number, number, number] {
   const t = Math.min(1, age / life);
   const lerp = (from: number, to: number): number => Math.round(from + (to - from) * t);
   if (dark) {
-    const grey = lerp(34, 120);
-    return [grey, grey, grey, lerp(170, 12)];
+    const grey = lerp(22, 92);
+    return [grey, grey, grey, lerp(190, 10)];
   }
   const grey = lerp(70, 150);
   return [grey, grey, grey, lerp(130, 15)];
@@ -126,27 +143,37 @@ export function puffColour(age: number, life: number, dark = false): [number, nu
 // Steam is white and bright from the quench, then fades to nothing over its short life.
 export function steamColour(age: number, life: number): [number, number, number, number] {
   const t = Math.min(1, age / life);
-  return [246, 248, 250, Math.round(200 * (1 - t))];
+  return [246, 248, 250, Math.round(215 * (1 - t))];
 }
 
-// Flame colour: white-yellow at birth, deep orange as it dies, fading out.
-function flameColour(age: number, life: number): [number, number, number, number] {
+// Flame colour: white-yellow at the base, orange, then deep red at the tip as it dies, fading out.
+export function flameColour(age: number, life: number): [number, number, number, number] {
   const t = Math.min(1, age / life);
-  return [255, Math.round(214 - 110 * t), Math.round(70 - 50 * t), Math.round(235 * (1 - t * t))];
+  return [255, Math.round(236 - 150 * t), Math.round(150 - 140 * t), Math.round(235 * (1 - t * t))];
+}
+
+// A spark: bright yellow when it leaves the fire, glowing orange, then a dull red ember as it goes out.
+export function emberColour(age: number, life: number): [number, number, number, number] {
+  const t = Math.min(1, age / life);
+  return [255, Math.round(205 - 150 * t), Math.round(90 - 80 * t), Math.round(255 * (1 - t * t * t))];
 }
 
 function hotChance(w: World, i: number): number {
   const m = w.cells[i];
   if (m === Mat.LAVA) return SPAWN_LAVA;
-  // A pyroclastic deposit throws flames (incandescent fragments) and dark plumes; a surge cloud churns dark.
-  if (m === Mat.FIRE || m === Mat.PDC || m === Mat.SURGE || ((m === Mat.WOOD || m === Mat.OIL) && w.meta[i] > 0)) return SPAWN_BURNING;
+  // A pyroclastic deposit throws flames (incandescent fragments) and dark plumes; a surge cloud churns dark; burning
+  // wood, oil and leaves (grass and canopy) smoke too.
+  if (m === Mat.FIRE || m === Mat.PDC || m === Mat.SURGE || ((m === Mat.WOOD || m === Mat.OIL || m === Mat.LEAF) && w.meta[i] > 0)) return SPAWN_BURNING;
   return 0;
 }
 
 export class Smoke {
   readonly maxPuffs: number;
+  // With reduced motion flames burn steady and no sparks fly. Set by the caller before update.
+  reducedMotion = false;
   private puffs: Puff[] = [];
   private vapour: Puff[] = []; // steam, on its own budget so an eruption's smoke cannot starve a quench
+  private embers: Puff[] = []; // sparks, likewise
   private rng = new Rng(0x5a0e);
 
   constructor(maxPuffs = 1500) {
@@ -154,7 +181,7 @@ export class Smoke {
   }
 
   get count(): number {
-    return this.puffs.length + this.vapour.length;
+    return this.puffs.length + this.vapour.length + this.embers.length;
   }
 
   // Call once per sim tick.
@@ -163,37 +190,49 @@ export class Smoke {
     this.spawn(w);
   }
 
-  // One point per puff, flame or steam puff: 12 bytes each, tagged so the renderer draws billboards. Smoke grows as it ages.
+  // One point per puff (smoke, flame, spark or steam): 12 bytes each, tagged so the renderer draws billboards. Smoke
+  // grows as it ages; a flame flickers, sways and licks upward as it dies; a spark wobbles as it climbs.
   vertices(): Uint8Array {
     const out = new Uint8Array(this.count * VERTEX_BYTES);
+    const calm = this.reducedMotion;
     let o = 0;
     for (const p of this.puffs) {
       const t = Math.min(1, p.age / p.life);
-      if (p.flame) {
-        const flicker = 0.42 + 0.08 * (((p.age * 7 + p.x * 13 + p.z * 31) % 5) / 4);
-        writePoint(out, o, p.x + 0.5, p.y + 0.4, p.z + 0.5, FLAME_POINT, flameColour(p.age, p.life), flicker * (1 - 0.3 * t));
+      if (p.kind === 'flame') {
+        const phase = p.age * 7 + p.x * 13 + p.z * 31;
+        const flicker = 0.4 + 0.1 * ((phase % 5) / 4);
+        const sway = calm ? 0 : 0.1 * Math.sin(p.age * 0.9 + p.x * 2.1 + p.z * 3.7);
+        const lift = calm ? 0.2 : 0.8 * t;
+        writePoint(out, o, p.x + 0.5 + sway, p.y + 0.35 + lift, p.z + 0.5 - sway, FLAME_POINT, flameColour(p.age, p.life), flicker * (1 - 0.5 * t));
       } else {
-        writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, puffColour(p.age, p.life, p.dark), 0.3 + 0.3 * t);
+        writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, puffColour(p.age, p.life, p.kind === 'dark'), (p.kind === 'dark' ? 0.34 : 0.3) + (p.kind === 'dark' ? 0.55 : 0.3) * t);
       }
       o += VERTEX_BYTES;
     }
     for (const p of this.vapour) {
       const t = Math.min(1, p.age / p.life);
-      writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, steamColour(p.age, p.life), 0.22 + 0.3 * t);
+      writePoint(out, o, p.x + 0.5, p.y + 0.5, p.z + 0.5, SMOKE_POINT, steamColour(p.age, p.life), 0.26 + 0.5 * t);
+      o += VERTEX_BYTES;
+    }
+    for (const p of this.embers) {
+      const wobble = 0.22 * Math.sin(p.age * 0.8 + p.y * 1.7 + p.z);
+      writePoint(out, o, p.x + 0.5 + wobble, p.y + 0.5, p.z + 0.5 - wobble, SMOKE_POINT, emberColour(p.age, p.life), 0.1 * (1 - 0.4 * (p.age / p.life)));
       o += VERTEX_BYTES;
     }
     return out;
   }
 
   private advance(w: World): void {
-    advanceList(this.puffs, (p) => p.flame || this.rise(w, p));
+    advanceList(this.puffs, (p) => p.kind === 'flame' || this.rise(w, p));
     advanceList(this.vapour, (p) => this.rise(w, p));
+    advanceList(this.embers, (p) => this.rise(w, p));
   }
 
   // Returns false when the puff has to die (blocked, or it left the world).
   private rise(w: World, p: Puff): boolean {
-    if (p.age % (p.steam ? STEAM_RISE_EVERY : RISE_EVERY) !== 0) return true;
-    const dx = this.rng.int(WIND_DRIFT_ONE_IN) === 0 ? 1 : 0;
+    const every = p.kind === 'steam' ? STEAM_RISE_EVERY : p.kind === 'ember' ? EMBER_RISE_EVERY : RISE_EVERY;
+    if (p.age % every !== 0) return true;
+    const dx = this.rng.int(p.kind === 'ember' ? EMBER_WIND_ONE_IN : WIND_DRIFT_ONE_IN) === 0 ? 1 : 0;
     const dz = this.rng.int(3) - 1;
     const x = p.x + dx;
     const y = p.y + 1;
@@ -214,40 +253,58 @@ export class Smoke {
       const i = this.rng.int(n);
       if (w.cells[i] === Mat.STEAM) {
         // A quench's steam cell vents white vapour from where it formed, whether or not air lies above.
-        if (this.vapour.length < MAX_STEAM && this.rng.float() < STEAM_SPAWN) this.vapour.push(this.puffAt(w, i, false, false));
+        if (this.vapour.length < MAX_STEAM && this.rng.float() < STEAM_SPAWN) this.vapour.push(this.puffAt(w, i, 'steam'));
         continue;
       }
-      if (this.puffs.length >= this.maxPuffs) continue;
       const chance = hotChance(w, i);
       if (chance === 0 || this.rng.float() >= chance) continue;
       const above = i + layer;
       if (above >= n || w.cells[above] !== Mat.AIR) continue;
-      // Lava breathes grey smoke; a burning cell gives a dark plume, or a short flame for a share of its spawns.
-      const burning = w.cells[i] !== Mat.LAVA;
-      const flame = burning && this.rng.float() < FLAME_SHARE;
-      this.puffs.push(this.puffAt(w, i, flame, burning && !flame));
+      // Lava breathes grey smoke, and throws sparks while it is still runny; a burning cell gives flames, sparks and a
+      // sooty plume.
+      const roll = this.rng.float();
+      let kind: PuffKind;
+      if (w.cells[i] === Mat.LAVA) kind = roll < LAVA_EMBER_SHARE && w.meta[i] < LAVA_CRUST ? 'ember' : 'smoke';
+      else kind = roll < FLAME_SHARE ? 'flame' : roll < FLAME_SHARE + EMBER_SHARE ? 'ember' : 'dark';
+      if (kind === 'ember') {
+        if (this.embers.length < MAX_EMBERS && !this.reducedMotion) this.embers.push(this.puffAt(w, i, kind));
+      } else if (this.puffs.length < this.maxPuffs) this.puffs.push(this.puffAt(w, i, kind));
     }
   }
 
-  // A new puff in cell i. Flames and smoke start one cell above their cell; steam starts in its own cell.
-  private puffAt(w: World, i: number, flame: boolean, dark: boolean): Puff {
+  // A burst of flames, sparks and sooty smoke over the cell (x, y, z) and its neighbours, for a villager lost to fire or
+  // lava. y is the cell the villager stood in. Respects the same budgets and reduced motion as the fires.
+  burst(w: World, x: number, y: number, z: number): void {
+    const kinds: PuffKind[] = [
+      ...Array<PuffKind>(BURST_FLAMES).fill('flame'),
+      ...Array<PuffKind>(BURST_EMBERS).fill('ember'),
+      ...Array<PuffKind>(BURST_SMOKE).fill('dark'),
+    ];
+    for (const kind of kinds) {
+      const px = x + this.rng.int(3) - 1;
+      const pz = z + this.rng.int(3) - 1;
+      if (!w.inBounds(px, y, pz)) continue;
+      const puff = this.make(px, y, pz, kind, kind === 'flame' ? BURST_FLAME_LIFE : undefined);
+      if (kind === 'ember') {
+        if (this.embers.length < MAX_EMBERS && !this.reducedMotion) this.embers.push(puff);
+      } else if (this.puffs.length < this.maxPuffs) this.puffs.push(puff);
+    }
+  }
+
+  // A new puff in cell i. Everything but steam starts one cell above its cell; steam starts in its own cell.
+  private puffAt(w: World, i: number, kind: PuffKind): Puff {
     const layer = w.w * w.d;
-    const steam = w.cells[i] === Mat.STEAM;
-    const life = steam
-      ? STEAM_LIFE_MIN + this.rng.int(STEAM_LIFE_SPAN)
-      : flame
-        ? FLAME_MIN + this.rng.int(FLAME_SPAN)
-        : LIFE_MIN + this.rng.int(LIFE_SPAN);
-    return {
-      x: i % w.w,
-      y: Math.floor(i / layer) + (steam ? 0 : 1),
-      z: Math.floor(i / w.w) % w.d,
-      age: 0,
-      life,
-      flame,
-      dark,
-      steam,
-    };
+    return this.make(i % w.w, Math.floor(i / layer) + (kind === 'steam' ? 0 : 1), Math.floor(i / w.w) % w.d, kind);
+  }
+
+  private make(x: number, y: number, z: number, kind: PuffKind, fixedLife?: number): Puff {
+    let life: number;
+    if (fixedLife !== undefined) life = fixedLife;
+    else if (kind === 'steam') life = STEAM_LIFE_MIN + this.rng.int(STEAM_LIFE_SPAN);
+    else if (kind === 'flame') life = FLAME_MIN + this.rng.int(FLAME_SPAN);
+    else if (kind === 'ember') life = EMBER_LIFE_MIN + this.rng.int(EMBER_LIFE_SPAN);
+    else life = LIFE_MIN + this.rng.int(LIFE_SPAN);
+    return { x, y, z, age: 0, life, kind };
   }
 }
 

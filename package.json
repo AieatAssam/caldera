@@ -10,7 +10,8 @@
     "test": "vitest run",
     "preview": "vite preview",
     "e2e": "playwright test",
-    "levels": "node --import ./scripts/register.mjs scripts/build-levels.ts"
+    "levels": "node --import ./scripts/register.mjs scripts/build-levels.ts",
+    "playtest": "node --import ./scripts/register.mjs scripts/playtest.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

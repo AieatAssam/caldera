@@ -42,9 +42,9 @@ function makeLevel(vent: { x: number; y: number; z: number; rate: number }): Lev
 
 // Pinned in tests/procgen.test.ts (seeds 1-3: game hash at survey start, and after 300 eruption ticks).
 const PINNED: Record<number, { t0: string; e300: string }> = {
-  1: { t0: '7c9873fd', e300: '46146e7d' },
-  2: { t0: '3e27c3ce', e300: 'e6fbd5b0' },
-  3: { t0: 'b086412d', e300: '770544c5' },
+  1: { t0: '28a6e26d', e300: 'eadab559' },
+  2: { t0: '9541046e', e300: 'ae9b2e63' },
+  3: { t0: '41b5430d', e300: 'd84caaa1' },
 };
 
 describe('events: hashes are untouched', () => {

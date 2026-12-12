@@ -210,6 +210,7 @@ describe('generateLevel calm prepare', () => {
 // Default levels are pinned: the hashes below were taken after the bigger world (W1: 128x56x128 grid, lane village,
 // rocky shore, varied tree crowns), and generateLevel(seed) with no options must keep producing them. Repinned for
 // the runny hot lava rule (every e300) and the spillway family (seed 3 is a multiple of SPILL_EVERY); see DECISIONS.md.
+// Game hashes (t0, e300) repinned for self-preservation: the villager hash carries the alert and idle counters.
 describe('default levels are unchanged', () => {
   const fnv = (s: string): string => {
     let h = 0x811c9dc5;
@@ -217,9 +218,9 @@ describe('default levels are unchanged', () => {
     return (h >>> 0).toString(16).padStart(8, '0');
   };
   const PINNED: Record<number, { struct: string; cells: string; t0: string; e300: string }> = {
-    1: { struct: '4d66107b', cells: 'f80c68d1', t0: '7c9873fd', e300: '46146e7d' },
-    2: { struct: 'bb585359', cells: '3deeea1b', t0: '3e27c3ce', e300: 'e6fbd5b0' },
-    3: { struct: 'd956fa0c', cells: 'ffc4ef7b', t0: 'b086412d', e300: '770544c5' },
+    1: { struct: '4d66107b', cells: 'f80c68d1', t0: '28a6e26d', e300: 'eadab559' },
+    2: { struct: 'bb585359', cells: '3deeea1b', t0: '9541046e', e300: 'ae9b2e63' },
+    3: { struct: 'd956fa0c', cells: 'ffc4ef7b', t0: '41b5430d', e300: 'd84caaa1' },
   };
 
   it.each([1, 2, 3])('seed %i: structure, cells and game hashes match the pinned values', (seed) => {

@@ -53,6 +53,10 @@ export interface Villager {
   evacReported: boolean;
   // Taking cover: heading for, or inside, a finished shelter while the alarm is up (see Game.alarm).
   sheltering: boolean;
+  // Self-preservation (see Game.danger): ticks spent on a dangerous column before reacting (the villager runs once it
+  // reaches reactTicks), and consecutive ticks without a job (an idle villager walks to the muster point, orders.ts).
+  alert: number;
+  idle: number;
 }
 
 export interface Building {
@@ -100,6 +104,22 @@ export interface ResolvedOptions {
 
 export const WALK_TICKS = 4;
 export const EXPOSURE_LIMIT = 60;
+// Self-preservation. The danger field is rebuilt every DANGER_EVERY ticks: each slow hazard column (lava, mud, fire,
+// hot deposit, water that rose since the last rebuild) seeds a value, which falls by one per column outward and only
+// spreads onto ground no higher than the source's surface (fire: two above it), so a wall shields the columns behind
+// it. Lava reaches furthest because it keeps coming. Not in it: surges, blasts and ballistics, which arrive faster
+// than anyone can run (see Game.applyCurrents), and gas, which villagers do not notice (volcanic CO2 and H2S pooling
+// in hollows kill unseen, as at Dieng in 1979); the fumarole is answered by an early evacuation.
+export const DANGER_EVERY = 6;
+export const LAVA_REACH = 4;
+const FIRE_REACH = 2;
+const NEAR_REACH = 1; // mud, hot deposit, rising water
+// A villager reacts after REACT_MIN + (0..REACT_SPREAD-1) ticks in danger, fixed per villager from the level seed.
+export const REACT_MIN = 3;
+const REACT_SPREAD = 8;
+// Muster point: in the village, this many columns from its centre on the side away from the main vent (orders.ts
+// walks idle villagers there). It stays among the houses: people gather at home, not out in the fields.
+const MUSTER_OUT = 3;
 // A vent's lava searches this many cells up from the vent for the first cell it can fill.
 export const VENT_REACH = 12;
 // Consecutive flooded ticks (water, mud or lava at ground level around, or inside, the footprint) that destroy a hut.
@@ -218,6 +238,13 @@ export class Game {
   // Columns of finished shelters, rebuilt when their count changes (orders only ever finish, never un-finish).
   private readonly shelterCols: Uint8Array;
   private shelterCount = 0;
+  // Danger per column (0 = safe; higher = closer to a slow hazard), and the tops at the last rebuild (rising water).
+  readonly danger: Uint8Array;
+  private readonly lastTop: Int16Array;
+  // Keep-clear zones (OrderBook.zoneRev tracks their changes) and the cached muster column (-1 = recompute).
+  private readonly zoneCols: Uint8Array;
+  private zoneRev = -1;
+  private muster = -1;
   private readonly walkTicks: number;
   private readonly exposureLimit: number;
   private events: GameEvent[] = [];
@@ -252,6 +279,9 @@ export class Game {
     this.currents = new Currents(level.world.w, level.world.d);
     this.owner = new Int16Array(level.world.w * level.world.d);
     this.shelterCols = new Uint8Array(level.world.w * level.world.d);
+    this.danger = new Uint8Array(level.world.w * level.world.d);
+    this.lastTop = Int16Array.from(this.terrain.top);
+    this.zoneCols = new Uint8Array(level.world.w * level.world.d);
     level.buildings.forEach((b, k) => {
       for (let z = b.z; z < b.z + b.d; z++) for (let x = b.x; x < b.x + b.w; x++) this.owner[x + z * level.world.w] = k + 1;
     });
@@ -291,6 +321,8 @@ export class Game {
           evacGap: 0,
           evacReported: false,
           sheltering: false,
+          alert: 0,
+          idle: 0,
         });
     });
   }
@@ -395,6 +427,7 @@ export class Game {
     if (this.currents.hits.length > 0) this.applyCurrents();
     simStep(this.world);
     this.terrain.refreshAwake();
+    if (this.world.tick % DANGER_EVERY === 0) this.updateDanger();
     this.orders.update();
     if (this.phase === 'eruption') this.trackTrench();
     for (const v of this.villagers) this.updateVillager(v);
@@ -455,6 +488,8 @@ export class Game {
           v.work,
           ...(v.evacuating ? [v.evacRev, v.evacAt, v.evacGap, +v.evacReported] : []),
           ...(v.sheltering ? ['s'] : []),
+          v.alert,
+          v.idle,
         ].join(' '),
       );
     for (const b of this.buildings)
@@ -637,6 +672,7 @@ export class Game {
       this.kill(v, cause);
       return;
     }
+    if (this.flee(v)) return;
     if (!v.evacuating && this.takeCover(v)) return;
     if (this.brain && !v.evacuating && this.brain(this, v)) return;
     this.move(v);
@@ -672,6 +708,146 @@ export class Game {
     this.move(v);
     if (this.shelterAt(v.x + v.z * W)) this.emit('shelter-enter', v.x, v.z, { id: v.id });
     return true;
+  }
+
+  // Rebuilds the danger field (see DANGER_EVERY): seeds, then one pass per value from the strongest down.
+  private updateDanger(): void {
+    const { world: w, terrain: t, danger } = this;
+    const W = w.w;
+    const layer = W * w.d;
+    const src = new Int16Array(layer); // surface level a column's danger came from
+    const byValue: number[][] = Array.from({ length: LAVA_REACH + 2 }, () => []);
+    danger.fill(0);
+    for (let c = 0; c < layer; c++) {
+      const top = t.top[c];
+      const m = t.topMat[c];
+      const base = c + top * layer;
+      const feet = top < w.h ? w.cells[base] : Mat.AIR;
+      const head = top + 1 < w.h ? w.cells[base + layer] : Mat.AIR;
+      let v = 0;
+      let level = top;
+      if (m === Mat.LAVA) v = LAVA_REACH + 1;
+      else if (feet === Mat.FIRE || head === Mat.FIRE) {
+        v = FIRE_REACH + 1;
+        level = top + 2;
+      } else if (m === Mat.MUD || m === Mat.PDC || (m === Mat.WATER && top > this.lastTop[c])) v = NEAR_REACH + 1;
+      this.lastTop[c] = top;
+      if (v === 0) continue;
+      danger[c] = v;
+      src[c] = level;
+      byValue[v].push(c);
+    }
+    for (let v = LAVA_REACH + 1; v > 1; v--)
+      for (const c of byValue[v]) {
+        if (danger[c] !== v) continue; // raised by a stronger source after it was queued
+        const x = c % W;
+        const z = (c - x) / W;
+        for (let k = 0; k < 4; k++) {
+          const nx = x + DX[k];
+          const nz = z + DZ[k];
+          if (nx < 0 || nz < 0 || nx >= W || nz >= w.d) continue;
+          const n = nx + nz * W;
+          if (danger[n] >= v - 1 || t.top[n] > src[c]) continue;
+          danger[n] = v - 1;
+          src[n] = src[c];
+          byValue[v - 1].push(n);
+        }
+      }
+  }
+
+  // Ticks this villager stands in danger before it runs: fixed per villager, from the level seed (no rng draw, so the
+  // sim's random stream is the same whether or not anyone ever flees).
+  reactTicks(v: Villager): number {
+    let h = Math.imul(this.level.seed ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(v.id + 1, 0xc2b2ae35);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    return REACT_MIN + ((h >>> 0) % REACT_SPREAD);
+  }
+
+  // Self-preservation: on a dangerous column, once its reaction time has passed, a villager drops its job (the task
+  // goes back to the book) and steps to the neighbour with the least danger, preferring higher ground; with no better
+  // neighbour it stays where it is (boxed in, the least bad cell is its own). Returns true while it is running.
+  // An evacuee with a route keeps walking it; one without a route runs like anyone else.
+  private flee(v: Villager): boolean {
+    const c = v.x + v.z * this.world.w;
+    const here = this.danger[c];
+    if (here === 0 || (v.evacuating && v.path)) {
+      v.alert = 0;
+      return false;
+    }
+    if (v.alert < this.reactTicks(v)) {
+      v.alert++;
+      return false;
+    }
+    if (v.task >= 0 || v.path || v.sheltering) {
+      this.orders.drop(v);
+      v.sheltering = false;
+      v.path = null;
+    }
+    if (v.cooldown > 0) {
+      v.cooldown--;
+      return true;
+    }
+    const t = this.terrain;
+    let best = -1;
+    for (let k = 0; k < 4; k++) {
+      const nx = v.x + DX[k];
+      const nz = v.z + DZ[k];
+      if (!t.canStep(v.x, v.z, nx, nz)) continue;
+      const n = nx + nz * this.world.w;
+      if (this.danger[n] >= here) continue;
+      if (best < 0 || this.danger[n] < this.danger[best] || (this.danger[n] === this.danger[best] && t.top[n] > t.top[best]))
+        best = n;
+    }
+    if (best >= 0) this.enter(v, best % this.world.w, Math.floor(best / this.world.w));
+    return true;
+  }
+
+  // Whether col lies in a keep-clear zone (an order of kind 'keep-clear' that is in force).
+  keepClear(col: number): boolean {
+    if (this.zoneRev !== this.orders.zoneRev) {
+      this.zoneRev = this.orders.zoneRev;
+      this.muster = -1;
+      this.zoneCols.fill(0);
+      const W = this.world.w;
+      for (const o of this.orders.orders) {
+        if (o.kind !== 'keep-clear' || o.status !== 'done') continue;
+        for (let z = Math.min(o.z, o.z1); z <= Math.max(o.z, o.z1); z++)
+          for (let x = Math.min(o.x, o.x1); x <= Math.max(o.x, o.x1); x++) this.zoneCols[x + z * W] = 1;
+      }
+    }
+    return this.zoneCols[col] === 1;
+  }
+
+  // A column idle villagers may stand on: walkable, out of danger, outside keep-clear zones and house footprints.
+  gatherable(col: number): boolean {
+    const W = this.world.w;
+    return this.owner[col] === 0 && this.danger[col] === 0 && !this.keepClear(col) && this.terrain.walkable(col % W, Math.floor(col / W));
+  }
+
+  // The muster column: the gatherable column nearest a point MUSTER_OUT from the village centre on the side away
+  // from the main vent. Recomputed when it stops being gatherable or the zones change; -1 when no column qualifies.
+  musterCol(): number {
+    this.keepClear(0); // syncs the zones first, which may drop the cached column
+    if (this.muster >= 0 && this.gatherable(this.muster)) return this.muster;
+    const W = this.world.w;
+    const c = this.villageCentre();
+    const vent = this.level.vents[0]; // with no vent the muster point is the village centre
+    const dx = vent ? c.x - (vent.x + 0.5) : 0;
+    const dz = vent ? c.z - (vent.z + 0.5) : 0;
+    const len = Math.hypot(dx, dz) || 1;
+    const tx = c.x + (dx / len) * MUSTER_OUT;
+    const tz = c.z + (dz / len) * MUSTER_OUT;
+    let best = -1;
+    let bestD = Infinity;
+    for (let col = 0; col < this.danger.length; col++) {
+      const d = ((col % W) + 0.5 - tx) ** 2 + (Math.floor(col / W) + 0.5 - tz) ** 2;
+      if (d < bestD && this.gatherable(col)) {
+        bestD = d;
+        best = col;
+      }
+    }
+    this.muster = best;
+    return best;
   }
 
   // Public so the orders brain can walk villagers along a path it set.

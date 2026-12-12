@@ -41,7 +41,7 @@ async function ready(page: Page, minFrames = 30): Promise<void> {
 }
 
 // Pixel classes counted in a PNG. Each is a rule on r, g, b, written to be stable under the lighting and jitter.
-const CLASSES = ['lava', 'lavaCore', 'crust', 'magenta', 'water', 'glint', 'flame', 'dark'] as const;
+const CLASSES = ['lava', 'lavaCore', 'crust', 'char', 'smoke', 'magenta', 'water', 'glint', 'flame', 'dark'] as const;
 type ClassName = (typeof CLASSES)[number];
 
 function countClasses(page: Page, path: string, box: [number, number, number, number] | null): Promise<Record<ClassName, number>> {
@@ -63,6 +63,8 @@ function countClasses(page: Page, path: string, box: [number, number, number, nu
         lava: (r, g, b) => r > 200 && g >= 60 && g <= 190 && b < 90,
         lavaCore: (r, g, b) => r >= 240 && g >= 190 && b < 200,
         crust: (r, g, b) => r - g > 40 && g < 90 && b < 60 && r < 180,
+        char: (r, g, b) => r <= 70 && g <= 62 && b <= 60 && r >= g && r - b >= 6 && r + g + b >= 60,
+        smoke: (r, g, b) => Math.abs(r - g) <= 4 && Math.abs(g - b) <= 4 && r + g + b >= 75 && r + g + b <= 210,
         magenta: (r, g, b) => r > 200 && g < 60 && b > 200,
         water: (r, g, b) => b > r + 40 && b > g,
         glint: (r, g, b) => r > 200 && g > 220 && b > 230,
@@ -77,6 +79,34 @@ function countClasses(page: Page, path: string, box: [number, number, number, nu
     },
     { src, box, classes: CLASSES },
   ) as Promise<Record<ClassName, number>>;
+}
+
+// Brightness bands among lava-hued pixels (red-orange-yellow, little blue): their luminance split into 8 bins of 32. A
+// cooling flow fills many bins, from white-yellow down to dark red; flat orange fills two or three.
+function lavaBands(page: Page, path: string, box: [number, number, number, number]): Promise<number[]> {
+  const src = `data:image/png;base64,${readFileSync(path).toString('base64')}`;
+  return page.evaluate(
+    async ({ src, box }: { src: string; box: [number, number, number, number] }) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no 2d context');
+      ctx.drawImage(img, 0, 0);
+      const [x0, y0, x1, y1] = box;
+      const px = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+      const bins = new Array<number>(8).fill(0);
+      for (let i = 0; i < px.length; i += 4) {
+        const [r, g, b] = [px[i], px[i + 1], px[i + 2]];
+        if (r >= 90 && r >= g * 1.15 && b <= g * 0.7 + 10) bins[Math.min(7, Math.floor((0.3 * r + 0.59 * g + 0.11 * b) / 32))]++;
+      }
+      return bins;
+    },
+    { src, box },
+  );
 }
 
 // Shoreline foam: near-white, slightly cool pixels with water within a few pixels, counted in the playing area (the HUD
@@ -237,5 +267,85 @@ test.describe('visual fidelity', () => {
     const off = await hazeDistance(page, plain);
     console.log('F2 haze distance on/off', on.toFixed(1), off.toFixed(1));
     expect(on, 'far pixels closer to the haze colour with fx on').toBeLessThan(off - 10);
+  });
+
+});
+
+// Lava cooling, flames, smoke and charring, shot at 1280x800 (the other fidelity tests use the default 1280x720).
+// The playing area between the HUD panels, so dark panel pixels are not counted.
+const PLAY: [number, number, number, number] = [200, 100, 980, 740];
+// The lava flow below the vent in the village view: lava, rock and grass, no houses or trunks.
+const FLOW_BOX: [number, number, number, number] = [200, 420, 780, 740];
+
+test.describe('fire and lava looks', () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+  let errors: string[] = [];
+
+  test.beforeEach(async ({ page }) => {
+    errors = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+    mkdirSync(SHOT, { recursive: true });
+  });
+
+  test.afterEach(() => {
+    expect(errors, 'console errors').toEqual([]);
+  });
+
+  async function shot(page: Page, name: string, query: string, tick: number): Promise<string> {
+    await page.goto(`/?renderer=webgl2&seed=1&${query}`);
+    await ready(page);
+    await page.waitForFunction((t: number) => window.__caldera.tick >= t, tick, { timeout: 240_000 });
+    const path = `${SHOT}/fx2-${name}.png`;
+    writeFileSync(path, await page.screenshot());
+    return path;
+  }
+
+  test('lava runs white-yellow, orange, red and dark crust with glowing cracks', async ({ page }) => {
+    test.setTimeout(300_000);
+    // The same view before the eruption and at tick 700, boxed on the flow below the vent and clear of houses and trees.
+    const before = await shot(page, 'flow-before', 'phase=eruption&stopAt=5&zoom=16&look=village', 5);
+    const flow = await shot(page, 'flow', 'phase=eruption&stopAt=700&zoom=16&look=village', 700);
+    const b = await countClasses(page, before, FLOW_BOX);
+    const c = await countClasses(page, flow, FLOW_BOX);
+    const bandsBefore = await lavaBands(page, before, FLOW_BOX);
+    const bands = await lavaBands(page, flow, FLOW_BOX);
+    console.log('FX2 flow before', JSON.stringify(b), JSON.stringify(bandsBefore));
+    console.log('FX2 flow', JSON.stringify(c), JSON.stringify(bands));
+    expect(c.magenta, 'no magenta').toBe(0);
+    // Floors are about half of the gains measured on this build (1280x800, seed 1, tick 700 against tick 5): fresh lava
+    // is white-yellow and orange, and the crusting flow adds dark red plates (the lowest band) between glowing cracks.
+    expect(c.lavaCore - b.lavaCore, 'white-yellow fresh lava').toBeGreaterThanOrEqual(8000);
+    expect(c.lava - b.lava, 'orange lava').toBeGreaterThanOrEqual(16000);
+    expect(bands[1] - bandsBefore[1], 'dark red crust plates').toBeGreaterThanOrEqual(2500);
+    // The bands (8 luminance bins of lava-hued pixels, each at least 2% of them) fill from dark red up to white-yellow;
+    // the soil and grass that pass the hue filter before the eruption fill only two.
+    const populated = (k: number[]): number => k.filter((n) => n >= k.reduce((a, v) => a + v, 0) * 0.02).length;
+    expect(populated(bands), 'distinct lava brightness bands').toBeGreaterThanOrEqual(5);
+    expect(populated(bandsBefore), 'bands before the eruption').toBeLessThanOrEqual(3);
+  });
+
+  test('a wildfire shows flames and smoke, and leaves charred ground behind', async ({ page }) => {
+    test.setTimeout(600_000);
+    const wildfire = 'phase=eruption&hazards=wildfire&zoom=16&look=village';
+    const before = await shot(page, 'prefire', `${wildfire}&stopAt=5`, 5);
+    const fire = await shot(page, 'fire', `${wildfire}&stopAt=150`, 150);
+    const plume = await shot(page, 'plume', `${wildfire}&stopAt=250`, 250);
+    const burnt = await shot(page, 'burnt', `${wildfire}&stopAt=400`, 400);
+    const b = await countClasses(page, before, PLAY);
+    const f = await countClasses(page, fire, PLAY);
+    const u = await countClasses(page, burnt, PLAY);
+    const p = await countClasses(page, plume, PLAY);
+    console.log('FX2 prefire', JSON.stringify(b));
+    console.log('FX2 fire', JSON.stringify(f));
+    console.log('FX2 plume', JSON.stringify(p));
+    console.log('FX2 burnt', JSON.stringify(u));
+    // Floors are about half of the gains measured on this build (1280x800, seed 1, wildfire only, against tick 5).
+    expect(f.flame - b.flame, 'flames at the height of the fire').toBeGreaterThanOrEqual(40000);
+    expect(p.flame - b.flame, 'flames still burning later').toBeGreaterThanOrEqual(10000);
+    expect(p.smoke - b.smoke, 'dark smoke and soot over the fire').toBeGreaterThanOrEqual(30000);
+    expect(u.char - b.char, 'charred ground and shells after the fire').toBeGreaterThanOrEqual(100000);
   });
 });

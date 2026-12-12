@@ -3,7 +3,8 @@ import { Mat } from '../src/sim/materials';
 import { World } from '../src/sim/world';
 import { step } from '../src/sim/sim';
 import { COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, GRASS } from '../src/render/palette';
-import { VERTEX_BYTES, meshChunks, meshRegion, sceneOf, WorldMesher } from '../src/render/mesh';
+import { LAVA_CRUST } from '../src/sim/reactions';
+import { VERTEX_BYTES, meshChunks, meshRegion, refreshScene, sceneOf, WorldMesher } from '../src/render/mesh';
 import { generateLevel } from '../src/game/procgen';
 import { Game } from '../src/game/game';
 import { SHADOW_TAG } from '../src/render/geometry';
@@ -149,7 +150,7 @@ describe('meshRegion winding and attributes', () => {
     }
   });
 
-  it('LAVA is emissive 255, ROCK 0, burning WOOD (meta 40) 160, idle WOOD 0', () => {
+  it('fresh LAVA is emissive 255, ROCK 0, burning WOOD (meta 40, mid burn) 170, idle WOOD 0', () => {
     const lava = new World(16, 16, 16, 1);
     lava.set(5, 5, 5, Mat.LAVA);
     expect(verts(meshRegion(lava, 0, 0, 0).opaque).length).toBeGreaterThan(0);
@@ -163,7 +164,7 @@ describe('meshRegion winding and attributes', () => {
     const wood = new World(16, 16, 16, 1);
     wood.set(5, 5, 5, Mat.WOOD, 40);
     expect(verts(meshRegion(wood, 0, 0, 0).opaque).length).toBeGreaterThan(0);
-    expect(verts(meshRegion(wood, 0, 0, 0).opaque).every((v) => v.e === 160)).toBe(true);
+    expect(verts(meshRegion(wood, 0, 0, 0).opaque).every((v) => v.e === 170)).toBe(true);
 
     const idle = new World(16, 16, 16, 1);
     idle.set(5, 5, 5, Mat.WOOD, 0);
@@ -171,16 +172,64 @@ describe('meshRegion winding and attributes', () => {
     expect(verts(meshRegion(idle, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
   });
 
-  it('burning LEAF (meta > 0) is emissive 160 like burning WOOD; unlit LEAF is 0', () => {
+  it('burning LEAF (meta 40, just lit) is emissive 185; unlit LEAF is 0', () => {
     const burning = new World(16, 16, 16, 1);
     burning.set(5, 5, 5, Mat.LEAF, 40);
     expect(verts(meshRegion(burning, 0, 0, 0).opaque).length).toBeGreaterThan(0);
-    expect(verts(meshRegion(burning, 0, 0, 0).opaque).every((v) => v.e === 160)).toBe(true);
+    expect(verts(meshRegion(burning, 0, 0, 0).opaque).every((v) => v.e === 185)).toBe(true);
 
     const unlit = new World(16, 16, 16, 1);
     unlit.set(5, 5, 5, Mat.LEAF, 0);
     expect(verts(meshRegion(unlit, 0, 0, 0).opaque).length).toBeGreaterThan(0);
     expect(verts(meshRegion(unlit, 0, 0, 0).opaque).every((v) => v.e === 0)).toBe(true);
+  });
+
+  it('lava cools with its age: white-yellow and emissive 255 at the vent, deep red and 200 once crusted', () => {
+    const colourAt = (meta: number): { rgb: number[]; e: number } => {
+      const w = new World(16, 16, 16, 1);
+      w.set(5, 5, 5, Mat.LAVA, meta);
+      const vs = verts(meshRegion(w, 0, 0, 0).opaque);
+      return { rgb: [vs[0].r, vs[0].g, vs[0].b], e: vs[0].e };
+    };
+    const fresh = colourAt(0);
+    const crusted = colourAt(LAVA_CRUST);
+    expect(fresh.e).toBe(255);
+    expect(crusted.e).toBe(200);
+    expect(fresh.rgb[1]).toBeGreaterThan(170); // white-yellow
+    expect(crusted.rgb[1]).toBeLessThan(40); // deep red
+    expect(colourAt(40).rgb[1]).toBeLessThan(fresh.rgb[1]);
+    expect(colourAt(40).rgb[1]).toBeGreaterThan(crusted.rgb[1]);
+  });
+
+  it('burning wood chars from orange glow to black as its fuel runs out', () => {
+    const lumaAt = (meta: number): number => {
+      const w = new World(16, 16, 16, 1);
+      w.set(5, 5, 5, Mat.WOOD, meta);
+      const vs = verts(meshRegion(w, 0, 0, 0).opaque);
+      return vs[0].r + vs[0].g + vs[0].b;
+    };
+    expect(lumaAt(90)).toBeGreaterThan(lumaAt(45));
+    expect(lumaAt(45)).toBeGreaterThan(lumaAt(5));
+    expect(lumaAt(5)).toBeLessThan(120);
+  });
+
+  it('ground under a burning cell is scorched, and stays scorched after the fire is out', () => {
+    const w = new World(16, 16, 16, 1);
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) w.set(x, 0, z, Mat.SOIL);
+    const m = new WorldMesher(w);
+    m.update();
+    const before = m.meshes.flatMap((r) => Array.from(r.opaque));
+    w.set(8, 1, 8, Mat.LEAF, 6);
+    w.set(8, 1, 8, Mat.AIR);
+    m.update();
+    expect(m.scorched[8 + 8 * 16]).toBe(0); // never seen burning: the burn and the end fell in the same update
+    w.set(8, 1, 8, Mat.LEAF, 6);
+    m.update();
+    w.set(8, 1, 8, Mat.AIR);
+    m.update();
+    expect(m.scorched[8 + 8 * 16]).toBe(1);
+    expect(m.scorched[2 + 2 * 16]).toBe(0);
+    expect(m.meshes.flatMap((r) => Array.from(r.opaque))).not.toEqual(before);
   });
 
   it('translucent alpha comes from the palette', () => {
@@ -359,6 +408,8 @@ describe('meshChunks', () => {
 // Regions whose incremental mesh differs from a fresh meshing of the world.
 function stale(m: WorldMesher, w: World, buildings: Game['buildings']): number[] {
   const scene = sceneOf(w, buildings);
+  scene.scorch.set(m.scorched);
+  refreshScene(scene);
   const out: number[] = [];
   for (let r = 0; r < m.meshes.length; r++) {
     const fresh = meshRegion(w, r % m.nx, Math.floor(r / (m.nx * m.nz)), Math.floor(r / m.nx) % m.nz, scene);

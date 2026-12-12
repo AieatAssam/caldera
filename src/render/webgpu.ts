@@ -88,6 +88,15 @@ fn vs(v: VsIn) -> VsOut {
   return o;
 }
 
+// Lava is opaque, strongly emissive and orange-red; its emissive byte (200..255) is its heat (see webgl2.ts).
+fn is_lava(v: VsOut) -> bool {
+  return v.window < 0.5 && v.emissive > 0.78 && v.color.a > 0.99 && v.color.r >= v.color.g * 0.9 && v.color.r > v.color.b * 1.3;
+}
+
+fn lava_heat(v: VsOut) -> f32 {
+  return clamp((v.emissive - 0.78) / 0.22, 0.0, 1.0);
+}
+
 // Emissive amount: the baked value, or the window lighting for window glass.
 fn emissive_of(v: VsOut) -> f32 {
   return max(v.emissive, v.window * scene.windowsLit);
@@ -121,7 +130,8 @@ fn lit(v: VsOut) -> vec4f {
     base = mix(vec3f(0.13, 0.16, 0.22), base, scene.windowsLit);
   }
   let emissive = emissive_of(v);
-  let lava = !window && v.emissive > 0.5 && v.color.a > 0.99 && v.color.r > 0.9 && v.color.b < 0.25;
+  let lava = is_lava(v);
+  let heat = lava_heat(v);
   let water = !window && v.color.a > 0.5 && v.color.a < 0.65 && v.color.b > v.color.r * 1.8;
   let mud = !window && v.flag > 0.5 && v.color.a > 0.99;
   if (mud) {
@@ -132,13 +142,19 @@ fn lit(v: VsOut) -> vec4f {
   var glowing = base * flicker * (1.0 + 0.3 * scene.night);
   if (lava) {
     let q = v.world.xz;
-    let crust = vnoise(q * 0.9 + vec2f(scene.time * 0.05, -scene.time * 0.03));
-    let streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + crust * 6.0 - scene.time * 2.0);
-    let cooled = smoothstep(0.44, 0.6, crust);
-    let hot = base * (1.1 + 0.3 * streak);
-    let cool = base * vec3f(0.2, 0.06, 0.035);
-    glowing = mix(hot, cool, cooled);
-    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * 0.6);
+    let cover = smoothstep(0.25, 0.85, 1.0 - heat);
+    let plates = vnoise(q * 0.9 + vec2f(scene.time * 0.05, -scene.time * 0.03));
+    let fine = vnoise(q * 2.7 + vec2f(-scene.time * 0.04, scene.time * 0.03));
+    let streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + plates * 6.0 - scene.time * 2.0);
+    let pulse = 0.5 + 0.5 * sin(scene.time * 1.6 + plates * 9.0);
+    let edge = mix(1.15, 0.2, cover);
+    let plate = smoothstep(edge, edge + 0.1, plates);
+    let fissure = (1.0 - smoothstep(0.0, 0.06, abs(fine - 0.5))) * cover;
+    let fluid = base * (0.98 + 0.16 * streak + 0.04 * pulse);
+    let crack = mix(fluid, vec3f(1.0, 0.42, 0.1) * (0.9 + 0.2 * pulse), cover);
+    let crust = mix(base * 0.5, vec3f(0.1, 0.07, 0.07) * (0.8 + 0.4 * fine), cover);
+    glowing = mix(crust, crack, max(1.0 - plate, fissure));
+    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * (0.2 + 0.4 * heat));
   }
   var col = mix(base * light * tint, glowing, emissive);
   var alpha = v.color.a;
@@ -172,7 +188,10 @@ struct FxOut {
 fn fs_opaque_fx(v: VsOut) -> FxOut {
   var o: FxOut;
   o.colour = lit(v);
-  o.fx = vec4f(emissive_of(v), step(0.001, v.emissive), 0.0, 1.0);
+  // Cooler lava glows and shimmers the air less.
+  let lava = is_lava(v);
+  let heat = lava_heat(v);
+  o.fx = vec4f(select(emissive_of(v), emissive_of(v) * (0.3 + 0.35 * heat), lava), select(step(0.001, v.emissive), 0.25 + 0.75 * heat, lava), 0.0, 1.0);
   return o;
 }
 
@@ -220,6 +239,8 @@ fn post_fs(v: PostOut) -> @location(0) vec4f {
   let sky = mix(horizon, top, smoothstep(0.4, 1.0, vUv.y));
   let clear = (1.0 - f0.a) * (step(distance(col, sky_day), 0.03) + step(distance(col, sky_night), 0.03));
   col = mix(col, sky, clamp(clear, 0.0, 1.0));
+  // The air over hot ground takes a warm cast.
+  col += vec3f(0.3, 0.11, 0.03) * heat * 0.18 * (1.0 - f0.r);
   var glow = vec3f(0.0);
   for (var i = 0; i < 8; i++) {
     let radius = select(0.014, 0.006, i < 4);

@@ -7,7 +7,7 @@ import type { OrderColourKind } from '../render/overlay';
 import type { Caps } from './caps';
 import { DragGesture } from './gesture';
 
-export type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'clear' | 'pump' | 'charge' | 'evacuate' | 'shelter';
+export type ToolId = 'pan' | 'trench' | 'berm' | 'dam' | 'road' | 'clear' | 'pump' | 'charge' | 'evacuate' | 'shelter' | 'keep-clear';
 // bore is a charge's drill depth (0 = surface charge); radius is the blast radius, capped by bore.
 type ParamName = 'depth' | 'height' | 'radius' | 'priority' | 'bore';
 export interface Column {
@@ -38,6 +38,12 @@ export const TOOLS: readonly { id: ToolId; label: string; emergency: boolean; hi
     emergency: false,
     hint: `Drag a ${SHELTER_MIN}-${SHELTER_MAX} square on high ground away from the gully; the crew hides in it at the alarm.`,
   },
+  {
+    id: 'keep-clear',
+    label: 'Keep clear',
+    emergency: true,
+    hint: 'Drag a rectangle idle villagers must leave and never wait in; workers still go in for jobs there. Free.',
+  },
 ];
 
 const PARAM_RANGE: Record<ParamName, readonly [number, number]> = {
@@ -66,7 +72,7 @@ const TOOL_PARAMS: Partial<Record<ToolId, readonly ParamName[]>> = {
   berm: ['height'],
   charge: ['bore', 'radius'],
 };
-export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'clear', 'pump', 'charge', 'shelter'];
+export const ORDER_TOOLS: readonly ToolId[] = ['trench', 'berm', 'dam', 'road', 'clear', 'pump', 'charge', 'shelter', 'keep-clear'];
 const CONFIRM_MS = 3000;
 
 // Tools the loadout cannot use are hidden, not disabled: a pump tool needs a hired pump.
@@ -105,6 +111,8 @@ function orderSpec(tool: ToolId, p: Record<ParamName, number>, a: Column, b: Col
       };
       return { kind: 'shelter', x0: a.x, z0: a.z, x1: side(a.x, b.x), z1: side(a.z, b.z), priority: p.priority };
     }
+    case 'keep-clear':
+      return { kind: 'keep-clear', x0: a.x, z0: a.z, x1: b.x, z1: b.z, priority: p.priority };
     case 'evacuate':
       return { kind: 'evacuate' };
     case 'pan':
@@ -208,7 +216,7 @@ export class Tools {
     if (!span) return [];
     const W = this.host.game.world.w;
     const spec = orderSpec(this.active, this.params, span.a, span.b);
-    if (spec?.kind !== 'shelter') return lineCols(span.a.x, span.a.z, span.b.x, span.b.z, W);
+    if (spec?.kind !== 'shelter' && spec?.kind !== 'keep-clear') return lineCols(span.a.x, span.a.z, span.b.x, span.b.z, W);
     const cols: number[] = [];
     for (let z = Math.min(spec.z0, spec.z1); z <= Math.max(spec.z0, spec.z1); z++)
       for (let x = Math.min(spec.x0, spec.x1); x <= Math.max(spec.x0, spec.x1); x++)
@@ -230,7 +238,7 @@ export class Tools {
     const problem = this.problem(spec);
     if (problem) return { text: problem, tone: 'bad' };
     const cost = estimateCost(game, spec);
-    if (cost < 0) return { text: spec.kind === 'shelter' ? 'off the island edge' : 'cannot build here', tone: 'bad' };
+    if (cost < 0) return { text: spec.kind === 'shelter' || spec.kind === 'keep-clear' ? 'off the island edge' : 'cannot build here', tone: 'bad' };
     const colsText = `${cols} ${cols === 1 ? 'col' : 'cols'}`;
     if (spec.kind === 'charge' && (spec.depth ?? 0) > 0 && !this.hired('drill'))
       return { text: 'needs a drill rig hired', tone: 'warn' };

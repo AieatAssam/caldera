@@ -925,6 +925,7 @@ async function main(): Promise<void> {
       // Autoplan places the solver's orders exactly as runPlan does: before the step of the tick they are due on.
       if (r.plan) applyPlan(g, r.plan);
       g.step();
+      r.smoke.reducedMotion = motionReduced();
       r.smoke.update(g.world);
       return true;
     });
@@ -932,7 +933,15 @@ async function main(): Promise<void> {
     // The events since the last frame: drained once, kept for the debrief, and played.
     const events = g.drainEvents();
     if (events.length > 0) {
-      for (const e of events) r.events.push(e);
+      for (const e of events) {
+        r.events.push(e);
+        // A villager lost to fire or lava goes up in a burst of flames, sparks and smoke where they stood.
+        if (e.kind === 'villager-dead' && (e.cause === 'fire' || e.cause === 'lava')) {
+          const x = Math.floor(e.x);
+          const z = Math.floor(e.z);
+          r.smoke.burst(g.world, x, g.terrain.top[x + z * g.world.w], z);
+        }
+      }
       if (r.config) audio.events(events, listener());
     }
     r.advisor?.observe(g, events);

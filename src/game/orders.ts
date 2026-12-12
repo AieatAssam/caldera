@@ -4,7 +4,7 @@ import { findPathToAny, stepDefault, type Step } from './path';
 import { DX, DZ } from './terrain';
 import { COSTS } from './economy';
 
-export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump' | 'clear' | 'shelter';
+export type OrderKind = 'trench' | 'berm' | 'dam' | 'road' | 'charge' | 'evacuate' | 'pump' | 'clear' | 'shelter' | 'keep-clear';
 
 export type OrderSpec =
   | { kind: 'trench'; x0: number; z0: number; x1: number; z1: number; depth: number; priority?: number }
@@ -17,6 +17,9 @@ export type OrderSpec =
   // A dug-in, earth-roofed bunker over the rectangle (SHELTER_MIN..SHELTER_MAX columns a side): every column is cut
   // SHELTER_DEPTH down. When finished, villagers take cover in it whenever the alarm is up (see Game.takeCover).
   | { kind: 'shelter'; x0: number; z0: number; x1: number; z1: number; priority?: number }
+  // A rectangle idle villagers never stand or muster in (workers still enter it for a job there). Free, no labour,
+  // allowed in the eruption too; in force from placement (status 'done') until cancelled.
+  | { kind: 'keep-clear'; x0: number; z0: number; x1: number; z1: number; priority?: number }
   | { kind: 'evacuate' };
 
 // What a spec resolves to: task columns, each column's target top, and the pump outlet (-1 otherwise).
@@ -42,6 +45,8 @@ export interface Order {
   fuse: number; // charge only: ticks left once placed, -1 before
   x: number;
   z: number;
+  x1: number; // keep-clear: the rectangle's far corner (x, z otherwise)
+  z1: number;
   radius: number;
   depth: number; // charge: bore depth, 0 = surface charge placed by villagers
   bored: number; // charge: cells a drill has removed so far
@@ -89,11 +94,16 @@ const SAFE_KEEP = 2; // no borrow pit or spoil within this many columns of the s
 const SLOT = 65536;
 // Carrying token for dynamite; not a Mat.
 const DYNAMITE = 255;
-const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear', 'shelter'];
+const KINDS: OrderKind[] = ['trench', 'berm', 'dam', 'road', 'charge', 'evacuate', 'pump', 'clear', 'shelter', 'keep-clear'];
 export const SHELTER_MIN = 2;
 export const SHELTER_MAX = 4;
 export const SHELTER_DEPTH = 1; // one step down, so villagers can walk in
 const STATUSES: Order['status'][] = ['open', 'done', 'cancelled'];
+// An idle villager walks to the muster point after this many ticks without a job (between hauls it is idle for at
+// most a work search interval, so the crew does not drift off mid-job).
+export const MUSTER_AFTER = 60;
+// Idle villagers stop within this many columns (Chebyshev) of the muster column (Game.musterCol).
+export const MUSTER_SPREAD = 2;
 
 // The cell an order is reported at (the safe point for an evacuation).
 function anchorOf(g: Game, spec: OrderSpec): [number, number] {
@@ -119,7 +129,7 @@ function insideWorld(w: { w: number; d: number }, x: number, z: number): boolean
 export function planOrder(g: Game, spec: OrderSpec): Plan | null {
   const { phase, terrain: t, world: w } = g;
   if (phase === 'over') return null;
-  if (phase === 'eruption' && spec.kind !== 'charge' && spec.kind !== 'evacuate') return null;
+  if (phase === 'eruption' && spec.kind !== 'charge' && spec.kind !== 'evacuate' && spec.kind !== 'keep-clear') return null;
   if (spec.kind === 'evacuate') return { cols: [], targets: [], outlet: -1 };
   if (!inRange(spec.priority ?? 3, 1, 5)) return null;
   if (spec.kind === 'charge') {
@@ -132,6 +142,8 @@ export function planOrder(g: Game, spec: OrderSpec): Plan | null {
     return { cols: [col], targets: [t.top[col]], outlet: -1 };
   }
   if (spec.kind === 'clear') return clearPlan(g, spec);
+  if (spec.kind === 'keep-clear')
+    return insideWorld(w, spec.x0, spec.z0) && insideWorld(w, spec.x1, spec.z1) ? { cols: [], targets: [], outlet: -1 } : null;
   if (spec.kind === 'shelter') {
     if (!insideWorld(w, spec.x0, spec.z0) || !insideWorld(w, spec.x1, spec.z1)) return null;
     const [xa, xb] = [Math.min(spec.x0, spec.x1), Math.max(spec.x0, spec.x1)];
@@ -261,7 +273,9 @@ export class OrderBook {
   // across a half-built berm or trench and strands on the far side.
   private block: Uint8Array;
   // Villager labour step rule.
-  private readonly walk: Step = (t, x0, z0, x1, z1) => this.block[x1 + z1 * t.world.w] === 0 && t.canStep(x0, z0, x1, z1);
+  // Labour walks also keep off dangerous columns (see Game.danger).
+  private readonly walk: Step = (t, x0, z0, x1, z1) =>
+    this.block[x1 + z1 * t.world.w] === 0 && this.g.danger[x1 + z1 * t.world.w] === 0 && t.canStep(x0, z0, x1, z1);
   // Idle villagers whose last work search found nothing: next tick they may search again, and the gap doubles.
   private readonly retry = new WeakMap<Worker, { at: number; gap: number }>();
   // Set when a search for work found no reachable task (reset before each seekWork).
@@ -270,6 +284,8 @@ export class OrderBook {
   private readonly colClaim: Int32Array;
   // Why the latest add() returned null, in words for the player; null after an accepted order.
   lastRejection: string | null = null;
+  // Bumped when a keep-clear zone is added or cancelled (Game.keepClear caches the zone mask against it).
+  zoneRev = 0;
 
   constructor(g: Game) {
     this.g = g;
@@ -290,6 +306,15 @@ export class OrderBook {
     }
     const plan = planOrder(this.g, spec);
     if (!plan) return this.reject(spec, this.reasonFor(spec));
+    if (spec.kind === 'keep-clear') {
+      const o = this.push('keep-clear', spec.priority ?? 3, [], spec.x0, spec.z0, 0);
+      o.x1 = spec.x1;
+      o.z1 = spec.z1;
+      o.status = 'done';
+      this.zoneRev++;
+      this.accept(o);
+      return o;
+    }
     const priority = spec.priority ?? 3;
     const tasks = plan.cols.map((col, k) => ({ col, targetTop: plan.targets[k], claimedBy: -1, done: false }));
     if (spec.kind !== 'charge' && spec.kind !== 'pump' && spec.kind !== 'clear') for (const tk of tasks) this.block[tk.col] = 1;
@@ -310,8 +335,10 @@ export class OrderBook {
 
   cancel(id: number): void {
     const o: Order | undefined = this.orders[id];
-    if (!o || o.status !== 'open' || o.fuse >= 0) return; // a lit fuse cannot be cancelled
+    const zone = o?.kind === 'keep-clear' && o.status === 'done';
+    if (!o || (o.status !== 'open' && !zone) || o.fuse >= 0) return; // a lit fuse cannot be cancelled
     o.status = 'cancelled';
+    if (zone) this.zoneRev++;
     for (const tk of o.tasks) this.unclaim(tk);
     this.g.emit('order-cancelled', o.x, o.z, { cause: o.kind, id });
   }
@@ -366,15 +393,39 @@ export class OrderBook {
   }
 
   brain(_g: Game, v: Villager): boolean {
-    if (v.exposure > 0) {
+    const danger = this.g.danger;
+    if (v.exposure > 0 || (v.task >= 0 && danger[this.taskOf(v.task)?.col ?? 0] > 0)) {
       this.drop(v);
       return false;
     }
     if (v.task === -1 && !(v.carrying === 0 ? this.seekWork(v) : this.seekDelivery(v, v.id, this.walk))) {
       if (!v.path) this.clearSite(v);
+      if (v.carrying === 0 && ++v.idle >= MUSTER_AFTER && !v.path && this.due(v.id)) this.muster(v);
       return false;
     }
+    v.idle = 0;
     return this.run(v);
+  }
+
+  // An idle villager away from the muster point (or standing in a keep-clear zone) walks to a gatherable column near
+  // it. A failed search waits another MUSTER_AFTER ticks.
+  private muster(v: Villager): void {
+    const g = this.g;
+    const m = g.musterCol();
+    if (m < 0) return;
+    const W = g.world.w;
+    const mx = m % W;
+    const mz = Math.floor(m / W);
+    const goal = (x: number, z: number): boolean =>
+      Math.max(Math.abs(x - mx), Math.abs(z - mz)) <= MUSTER_SPREAD && g.gatherable(x + z * W);
+    if (goal(v.x, v.z)) return;
+    const p = findPathToAny(g.terrain, v.x, v.z, goal, 8192, this.walk);
+    if (!p) {
+      v.idle = 0;
+      return;
+    }
+    v.path = p;
+    v.pathPos = 0;
   }
 
   // An idle villager standing where an open task must fill would block that placement forever: step off to the
@@ -402,6 +453,8 @@ export class OrderBook {
       mix(o.fuse);
       mix(o.x);
       mix(o.z);
+      mix(o.x1);
+      mix(o.z1);
       mix(o.radius);
       mix(o.depth);
       mix(o.bored);
@@ -583,7 +636,7 @@ export class OrderBook {
   private reasonFor(spec: OrderSpec): string {
     const g = this.g;
     if (g.phase === 'over') return 'the eruption is over';
-    if (g.phase === 'eruption' && spec.kind !== 'charge') return 'only charges and evacuation during the eruption';
+    if (g.phase === 'eruption' && spec.kind !== 'charge') return 'only charges, keep-clear zones and evacuation during the eruption';
     if ('priority' in spec && spec.priority !== undefined && !inRange(spec.priority, 1, 5)) return 'priority must be 1 to 5';
     if (spec.kind === 'charge' && (spec.depth ?? 0) > 0 && !g.options.drilledCharges) return 'drilled charges are not unlocked';
     return 'the order does not fit the ground here';
@@ -608,6 +661,8 @@ export class OrderBook {
       fuse: -1,
       x,
       z,
+      x1: x,
+      z1: z,
       radius,
       depth,
       bored: 0,
@@ -756,7 +811,9 @@ export class OrderBook {
     const r = this.retry.get(v);
     if (r && this.g.world.tick < r.at) return false;
     this.missed = false;
-    if (this.seek(v, v.id, (o) => o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0), this.walk)) {
+    const safe = (o: Order, tk: Task): boolean =>
+      o.kind !== 'pump' && !(o.kind === 'charge' && o.depth > 0) && this.g.danger[tk.col] === 0;
+    if (this.seek(v, v.id, safe, this.walk)) {
       this.retry.delete(v);
       return true;
     }

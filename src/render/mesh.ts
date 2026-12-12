@@ -1,7 +1,23 @@
 import { Mat } from '../sim/materials';
 import { BLOCK_SHIFT, type World } from '../sim/world';
 import type { Building } from '../game/game';
-import { colourOf, COLOR, DRY_GRASS, DRY_GRASS_HEIGHT, EMISSIVE, GRASS, isTranslucent } from './palette';
+import {
+  BURN_EMISSIVE,
+  BURN_RGBA,
+  burnStep,
+  colourOf,
+  COLOR,
+  DRY_GRASS,
+  DRY_GRASS_HEIGHT,
+  EMISSIVE,
+  GRASS,
+  isTranslucent,
+  LAVA_EMISSIVE,
+  LAVA_RAMP,
+  lavaStep,
+  SCORCH_KEEP,
+  SCORCH_TO,
+} from './palette';
 import { CORNERS, Geometry, SHADOW_TAG } from './geometry';
 import { emitHouse } from './houses';
 
@@ -45,6 +61,9 @@ for (const m of [Mat.SOIL, Mat.SAND, Mat.ROCK, Mat.ASH, Mat.GRAVEL, Mat.MUD, Mat
 }
 // The cone, its flows and the ash and ice dressing it step two a column; steeper drops stay cliffs.
 for (const m of [Mat.ROCK, Mat.OBSIDIAN, Mat.ASH, Mat.ICE]) GAP[m] = 2;
+// Ground a fire scorches: the soft earth under burnt grass and trees, and the ash that burnt wood leaves.
+const SCORCHABLE = new Uint8Array(256);
+for (const m of [Mat.SOIL, Mat.SAND, Mat.GRAVEL, Mat.ASH]) SCORCHABLE[m] = 1;
 const LIQUID = new Uint8Array(256);
 for (const m of [Mat.WATER, Mat.LAVA, Mat.OIL]) LIQUID[m] = 1;
 const TRANSLUCENT = new Uint8Array(256);
@@ -64,6 +83,8 @@ export interface MeshScene {
   readonly hidden: Uint8Array; // 1 = WOOD cell of a standing building: not drawn, the house stands in its place
   readonly ground: Int16Array; // per column: height of its natural ground, the unbroken run of GROUND cells from y=0
   readonly mat: Uint8Array; // per column: its top ground material
+  readonly lavaStep: Uint8Array; // per column: the cooling band (palette.lavaStep) of its top cell when that is lava
+  readonly scorch: Uint8Array; // per column: 1 once a fire has burnt over it (kept by WorldMesher; not part of the world's state)
   readonly top: Float32Array; // per column: rgb of its surface (grass on exposed soil)
   readonly cut: Float32Array; // per column: rgb of its walls and steep faces (soil under grass, else its own colour)
   readonly corner: Float32Array; // per column and corner k: the height of its surface there
@@ -80,6 +101,7 @@ const SCRATCH = { cols: new Int32Array(4), ks: new Int32Array(4), hs: new Float6
 // lit corners the lattice around those columns.
 export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = s.w.d - 1): void {
   const { w, hidden, ground, mat, top, cut, corner, centre, shade, norm, rgb } = s;
+  const { lavaStep: lava, scorch } = s;
   hidden.fill(0);
   for (const b of s.buildings) if (!b.destroyed) for (const i of b.cells) hidden[i] = 1;
   const W = w.w;
@@ -99,11 +121,13 @@ export function refreshScene(s: MeshScene, x0 = 0, z0 = 0, x1 = s.w.w - 1, z1 = 
       // Ice is one smooth sheet: per-column tint would show as a diamond pattern on its bright surface.
       const jit = m === Mat.ICE ? 1 : jitter(x, y, z);
       const grass = m === Mat.SOIL && (y + 1 >= w.h || LIQUID[cells[i + layer]] === 0);
-      const c = colourOf(m);
+      lava[col] = m === Mat.LAVA ? lavaStep(w.meta[i]) : 0;
+      const c = m === Mat.LAVA ? LAVA_RAMP[lava[col]] : colourOf(m);
       const t = grass ? GRASS : c;
+      const char = scorch[col] === 1 && SCORCHABLE[m] === 1;
       for (let ch = 0; ch < 3; ch++) {
-        top[col * 3 + ch] = t[ch] * jit;
-        cut[col * 3 + ch] = c[ch] * jit;
+        top[col * 3 + ch] = char ? t[ch] * jit * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : t[ch] * jit;
+        cut[col * 3 + ch] = char ? c[ch] * jit * SCORCH_KEEP + SCORCH_TO[ch] * (1 - SCORCH_KEEP) : c[ch] * jit;
       }
     }
 
@@ -296,6 +320,8 @@ export function sceneOf(w: World, buildings: readonly Building[] = []): MeshScen
     hidden: new Uint8Array(w.cells.length),
     ground: new Int16Array(layer),
     mat: new Uint8Array(layer),
+    lavaStep: new Uint8Array(layer),
+    scorch: new Uint8Array(layer),
     top: new Float32Array(layer * 3),
     cut: new Float32Array(layer * 3),
     corner: new Float32Array(layer * 4),
@@ -327,6 +353,7 @@ class Mesher {
   private readonly rgb: Float32Array;
   private readonly cut: Float32Array;
   private readonly mat: Uint8Array;
+  private readonly lava: Uint8Array;
   private readonly buildings: readonly Building[];
   private readonly W: number;
   private readonly D: number;
@@ -347,6 +374,7 @@ class Mesher {
     this.rgb = scene.rgb;
     this.cut = scene.cut;
     this.mat = scene.mat;
+    this.lava = scene.lavaStep;
     this.buildings = scene.buildings;
     this.W = w.w;
     this.D = w.d;
@@ -383,7 +411,7 @@ class Mesher {
     if (g === 0 && h0 === 0 && corner[c4 + 1] === 0 && corner[c4 + 2] === 0 && corner[c4 + 3] === 0) return;
     const m = this.centre[col];
     // Ground that is lava is a glowing sheet: its surface and walls carry the emissive value. Mud is flagged (matte, creeping).
-    const e = EMISSIVE[this.mat[col]];
+    const e = this.mat[col] === Mat.LAVA ? LAVA_EMISSIVE[this.lava[col]] : EMISSIVE[this.mat[col]];
     const flags = this.mat[col] === Mat.MUD ? ALL_CORNERS : 0;
     if (h0 === m && corner[c4 + 1] === m && corner[c4 + 2] === m && corner[c4 + 3] === m) {
       for (let s = 0; s < 4; s++) this.fanVertex(col, x, z, FAN[s], s);
@@ -443,7 +471,7 @@ class Mesher {
 
   // Emits one face of the cell (x,y,z) of material m. A side of a cell resting on the ground reaches down to the
   // surface where it lies lower, so nothing standing on a slope floats.
-  private face(out: Geometry, f: number, x: number, y: number, z: number, meta: number, m: number, rgba: readonly number[], liquidTop: number): void {
+  private face(out: Geometry, f: number, x: number, y: number, z: number, e: number, m: number, rgba: readonly number[], liquidTop: number): void {
     const k = CORNERS[f];
     const corners = this.corners;
     const col = x + z * this.W;
@@ -457,7 +485,6 @@ class Mesher {
       corners[v * 3 + 1] = h;
       corners[v * 3 + 2] = z + oz;
     }
-    const e = (m === Mat.WOOD || m === Mat.OIL || m === Mat.LEAF) && meta > 0 ? 160 : EMISSIVE[m];
     let flags = m === Mat.MUD ? ALL_CORNERS : 0;
     if (m === Mat.WATER && f === 2 && liquidTop === LIQUID_TOP) flags = this.shoreMask(x, y, z);
     out.quad(corners, f, rgba, e, null, flags);
@@ -538,7 +565,20 @@ class Mesher {
           const jit = jitter(x, y, z);
           // Ground-level LEAF on soil or sand is dry grass: a straw slab DRY_GRASS_HEIGHT high.
           const dry = m === Mat.LEAF && y === ground[col] && y > 0 && (cells[i - layer] === Mat.SOIL || cells[i - layer] === Mat.SAND);
-          const rgb = dry ? DRY_GRASS : colourOf(m);
+          let rgb = dry ? DRY_GRASS : colourOf(m);
+          let e = EMISSIVE[m];
+          if (m === Mat.LAVA) {
+            // Lava takes its colour and heat from its age: white-yellow at the vent, deep red as it crusts.
+            const s = lavaStep(meta[i]);
+            rgb = LAVA_RAMP[s];
+            e = LAVA_EMISSIVE[s];
+          } else {
+            const b = burnStep(m, meta[i]);
+            if (b >= 0) {
+              rgb = BURN_RGBA[m][b];
+              e = BURN_EMISSIVE[b];
+            }
+          }
           this.rgba[0] = rgb[0] * jit;
           this.rgba[1] = rgb[1] * jit;
           this.rgba[2] = rgb[2] * jit;
@@ -571,7 +611,7 @@ class Mesher {
               this.grassRgba[3] = rgb[3];
               paint = this.grassRgba;
             }
-            this.face(out, f, x, y, z, meta[i], m, paint, liquidTop);
+            this.face(out, f, x, y, z, e, m, paint, liquidTop);
           }
         }
       }
@@ -642,13 +682,10 @@ const REACH = 2;
 const NEIGHBOUR_X = [0, ...DX];
 const NEIGHBOUR_Y = [0, ...DY];
 const NEIGHBOUR_Z = [0, ...DZ];
-const GLOWS = new Uint8Array(256);
-GLOWS[Mat.WOOD] = 1;
-GLOWS[Mat.OIL] = 1;
-GLOWS[Mat.LEAF] = 1;
-// 1 when the cell draws lit: a burning WOOD, OIL or LEAF cell. Other meta values draw the same.
-function glowOf(cell: number, meta: number): number {
-  return GLOWS[cell] & (meta > 0 ? 1 : 0);
+// How the cell looks beyond its material: 0 plain, else 1 + its lava cooling band or its burn step. Other meta values
+// draw the same.
+function lookOf(cell: number, meta: number): number {
+  return cell === Mat.LAVA ? 1 + lavaStep(meta) : burnStep(cell, meta) + 1;
 }
 
 export class WorldMesher {
@@ -663,6 +700,10 @@ export class WorldMesher {
   private prevDestroyed: Uint8Array;
   private readonly dirty: Uint8Array; // regions to re-mesh in the current update (reused)
   private primed = false;
+  // Blocks that held lava when last looked at. Lava ages by a bare meta write the world does not flag (reactions.ts),
+  // so these are looked at again whenever the sim has ticked.
+  private readonly lavaBlocks = new Set<number>();
+  private polledTick = -1;
   private readonly changedCols = [0, 0, -1, -1]; // x0, z0, x1, z1 of the columns changed this update; empty when x1 < x0
 
   constructor(w: World, buildings: readonly Building[] = []) {
@@ -679,6 +720,22 @@ export class WorldMesher {
     this.prevMeta = new Uint8Array(w.meta);
     this.prevDestroyed = Uint8Array.from(buildings, (b) => (b.destroyed ? 1 : 0));
     this.dirty = new Uint8Array(this.meshes.length);
+    for (let i = 0; i < w.cells.length; i++) if (w.cells[i] === Mat.LAVA) this.lavaBlocks.add(this.blockOf(i));
+  }
+
+  // The world's dirty-block index of cell i (see World.markDirty).
+  private blockOf(i: number): number {
+    const { w } = this;
+    const x = i % w.w;
+    const r = (i - x) / w.w;
+    const z = r % w.d;
+    const y = (r - z) / w.d;
+    return (x >> BLOCK_SHIFT) + (z >> BLOCK_SHIFT) * w.bw + (y >> BLOCK_SHIFT) * w.bw * w.bd;
+  }
+
+  // Per column: 1 once a fire has burnt over it. The only mesh input that is not a function of the world's cells and meta.
+  get scorched(): Uint8Array {
+    return this.scene.scorch;
   }
 
   private regionOf(x: number, y: number, z: number): number {
@@ -747,12 +804,21 @@ export class WorldMesher {
     }
   }
 
-  // A cell's meshed output reads its meta only as "burning" (WOOD, OIL and LEAF glow while meta is above zero).
+  // A cell's meshed output reads its meta only through lookOf: lava's cooling band, and the burn step of WOOD, OIL and
+  // LEAF. A burning cell (or fire) also scorches the ground of its column, once, for good.
   private markAndKeep(dirty: Uint8Array, i: number): void {
     const { w } = this;
     const cell = w.cells[i];
     const meta = w.meta[i];
-    if (cell !== this.prevCells[i] || glowOf(cell, meta) !== glowOf(this.prevCells[i], this.prevMeta[i])) this.markChange(dirty, i);
+    if (cell !== this.prevCells[i] || lookOf(cell, meta) !== lookOf(this.prevCells[i], this.prevMeta[i])) this.markChange(dirty, i);
+    if (cell === Mat.FIRE || burnStep(cell, meta) >= 0) {
+      const x = i % w.w;
+      const z = Math.floor(i / w.w) % w.d;
+      if (this.scene.scorch[x + z * w.w] === 0) {
+        this.scene.scorch[x + z * w.w] = 1;
+        this.markLayers(dirty, x, z);
+      }
+    }
     this.prevCells[i] = cell;
     this.prevMeta[i] = meta;
   }
@@ -764,36 +830,49 @@ export class WorldMesher {
     return true;
   }
 
-  // Diffs every cell of the dirty blocks against its previous copy, marking the regions of changed cells, and brings
-  // the copy up to date. Cells of clean blocks were not written since the last update, so their copy is current.
-  private diffDirtyBlocks(dirty: Uint8Array): void {
+  // Diffs every cell of block b against its previous copy, marking the regions of changed cells, and brings the copy up
+  // to date. Cells of clean blocks were not written since the last update, so their copy is current.
+  private diffBlock(dirty: Uint8Array, b: number): void {
     const { w } = this;
     const layer = w.bw * w.bd;
     const plane = w.w * w.d;
-    for (let b = 0; b < w.dirtyBlocks.length; b++) {
-      if (w.dirtyBlocks[b] === 0) continue;
-      const x0 = (b % w.bw) << BLOCK_SHIFT;
-      const z0 = (Math.floor(b / w.bw) % w.bd) << BLOCK_SHIFT;
-      const y0 = Math.floor(b / layer) << BLOCK_SHIFT;
-      const x1 = Math.min(x0 + (1 << BLOCK_SHIFT), w.w);
-      const z1 = Math.min(z0 + (1 << BLOCK_SHIFT), w.d);
-      const y1 = Math.min(y0 + (1 << BLOCK_SHIFT), w.h);
-      for (let y = y0; y < y1; y++)
-        for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) this.markAndKeep(dirty, x + z * w.w + y * plane);
-    }
+    const x0 = (b % w.bw) << BLOCK_SHIFT;
+    const z0 = (Math.floor(b / w.bw) % w.bd) << BLOCK_SHIFT;
+    const y0 = Math.floor(b / layer) << BLOCK_SHIFT;
+    const x1 = Math.min(x0 + (1 << BLOCK_SHIFT), w.w);
+    const z1 = Math.min(z0 + (1 << BLOCK_SHIFT), w.d);
+    const y1 = Math.min(y0 + (1 << BLOCK_SHIFT), w.h);
+    let lava = false;
+    for (let y = y0; y < y1; y++)
+      for (let z = z0; z < z1; z++)
+        for (let x = x0; x < x1; x++) {
+          const i = x + z * w.w + y * plane;
+          if (w.cells[i] === Mat.LAVA) lava = true;
+          this.markAndKeep(dirty, i);
+        }
+    if (lava) this.lavaBlocks.add(b);
+    else this.lavaBlocks.delete(b);
+  }
+
+  private diffDirtyBlocks(dirty: Uint8Array): void {
+    const { w } = this;
+    if (w.dirtyCount > 0) for (let b = 0; b < w.dirtyBlocks.length; b++) if (w.dirtyBlocks[b] !== 0) this.diffBlock(dirty, b);
+    // Lava blocks the world did not flag: only their ageing can have changed.
+    if (w.tick !== this.polledTick) for (const b of this.lavaBlocks) if (w.dirtyBlocks[b] === 0) this.diffBlock(dirty, b);
+    this.polledTick = w.tick;
   }
 
   // Re-mesh every region that changed since the last call; returns their indices. The world's dirty signal says which
   // blocks to diff, so an idle call returns at once. This mesher is the signal's single consumer: it clears it.
   update(): number[] {
     const { w, scene } = this;
-    if (this.primed && w.dirtyCount === 0 && this.buildingsSettled()) return [];
+    if (this.primed && w.dirtyCount === 0 && w.tick === this.polledTick && this.buildingsSettled()) return [];
     const dirty = this.dirty;
     dirty.fill(0);
     const box = this.changedCols;
     box[0] = box[1] = 0;
     box[2] = box[3] = -1;
-    if (w.dirtyCount > 0) this.diffDirtyBlocks(dirty);
+    this.diffDirtyBlocks(dirty);
     w.clearDirty();
     // The scene was refreshed when constructed: from then on only the changed columns need it.
     if (!this.primed) dirty.fill(1);

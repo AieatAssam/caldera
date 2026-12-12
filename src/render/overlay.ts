@@ -35,7 +35,11 @@ const GHOST: Record<OrderKind, Rgba> = {
   pump: [90, 170, 255, 225],
   clear: [240, 255, 200, 225],
   shelter: [200, 170, 255, 230],
+  'keep-clear': [255, 214, 64, 225],
 };
+// A keep-clear zone in force: a solid amber border and a faint checkered fill, flat on the ground.
+const ZONE_EDGE: Rgba = [255, 214, 64, 150];
+const ZONE_FILL: Rgba = [255, 214, 64, 45];
 const FUSE_LIT: Rgba = [255, 70, 220, 230];
 const TINTS: readonly Rgba[] = [
   [70, 120, 200, 70],
@@ -186,6 +190,10 @@ export function ghostCubes(g: Game, timeSec: number): Cube[] {
   const W = g.world.w;
   const out: Cube[] = [];
   for (const o of g.orders.orders) {
+    if (o.kind === 'keep-clear' && o.status === 'done') {
+      out.push(...zoneCubes(t, o.x, o.z, o.x1, o.z1));
+      continue;
+    }
     if (o.status !== 'open') continue;
     for (const tk of o.tasks) {
       if (tk.done) continue;
@@ -203,6 +211,21 @@ export function ghostCubes(g: Game, timeSec: number): Cube[] {
       out.push({ x, y, z, rgba: GHOST[o.kind], emissive: 0 });
     }
   }
+  return out;
+}
+
+// One keep-clear rectangle: border columns in the edge colour, inner columns checkered (hatched) in the fill colour.
+export function zoneCubes(t: Terrain, x0: number, z0: number, x1: number, z1: number): Cube[] {
+  const W = t.world.w;
+  const [xa, xb] = [Math.min(x0, x1), Math.max(x0, x1)];
+  const [za, zb] = [Math.min(z0, z1), Math.max(z0, z1)];
+  const out: Cube[] = [];
+  for (let z = za; z <= zb; z++)
+    for (let x = xa; x <= xb; x++) {
+      const edge = x === xa || x === xb || z === za || z === zb;
+      if (!edge && (x + z) % 2 === 1) continue;
+      out.push({ x, y: t.top[x + z * W], z, rgba: edge ? ZONE_EDGE : ZONE_FILL, emissive: 0 });
+    }
   return out;
 }
 

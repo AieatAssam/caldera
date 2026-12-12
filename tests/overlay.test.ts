@@ -72,6 +72,23 @@ describe('order ghosts', () => {
   });
 });
 
+describe('keep-clear zones', () => {
+  it('draw a full border and a checkered fill on the ground while in force, and nothing once cancelled', () => {
+    const g = new Game(gameLevel());
+    const o = g.orders.add({ kind: 'keep-clear', x0: 10, z0: 10, x1: 14, z1: 13 });
+    if (!o) throw new Error('zone rejected');
+    const cubes = ghostCubes(g, 0);
+    const at = new Set(cubes.map((c) => `${c.x},${c.z}`));
+    for (let x = 10; x <= 14; x++) expect(at.has(`${x},10`) && at.has(`${x},13`)).toBe(true);
+    for (let z = 10; z <= 13; z++) expect(at.has(`10,${z}`) && at.has(`14,${z}`)).toBe(true);
+    expect(at.has('11,12')).toBe(false); // (x + z) odd inside: left open, the hatch
+    expect(at.has('12,12')).toBe(true);
+    expect(cubes.every((c) => c.y === 4)).toBe(true);
+    g.orders.cancel(o.id);
+    expect(ghostCubes(g, 0)).toHaveLength(0);
+  });
+});
+
 describe('machines', () => {
   const YELLOW = [242, 196, 40, 255];
 

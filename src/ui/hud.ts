@@ -50,6 +50,7 @@ const KIND_NAME: Record<Order['kind'], string> = {
   clear: 'Firebreak',
   evacuate: 'Evacuate',
   shelter: 'Shelter',
+  'keep-clear': 'Keep clear',
 };
 // Briefing text: the chips shown in the top bar and the one-line survey hint each hazard and modifier earns.
 const BIOME_NAME: Record<Biome, string> = { jungle: 'JUNGLE', glacier: 'GLACIER', desert: 'DESERT', farmland: 'FARMLAND' };
@@ -169,6 +170,7 @@ const TOOL_ICON: Record<ToolId, IconName> = {
   charge: 'charge',
   evacuate: 'evacuate',
   shelter: 'shelter',
+  'keep-clear': 'villagers',
 };
 
 const railButtons = TOOLS.map(
@@ -874,6 +876,7 @@ export class Hud {
       if (o.fuse > 0) return `lit ${Math.ceil(o.fuse / TICKS_PER_SECOND)}s`;
       return o.status === 'done' ? 'blown' : 'set';
     }
+    if (o.kind === 'keep-clear') return 'in force';
     if (total === 0) return o.status === 'done' ? 'done' : 'pending';
     return `${done}/${total}`;
   }
@@ -916,6 +919,13 @@ export class Hud {
       }
     } else {
       head.append(prio);
+    }
+    if (o.kind === 'keep-clear' && o.status === 'done') {
+      // A zone is in force from placement; Cancel lifts it.
+      const cancel = button('Cancel', { 'aria-label': `Cancel ${KIND_NAME[o.kind]} order` });
+      cancel.className = 'cancel';
+      cancel.addEventListener('click', () => this.game.orders.cancel(o.id));
+      head.append(cancel);
     }
     const bar = document.createElement('progress');
     bar.className = 'bar';

@@ -38,7 +38,8 @@ void main() {
 
 // Output 0 is the lit colour. Output 1 is the fx mask: r = emissive, g = heat (1 where emissive).
 // Translucent and smoke passes bind only output 0, so they never write the mask.
-// Materials are told apart by what the vertex carries: lava is opaque, emissive and orange; water is translucent with
+// Materials are told apart by what the vertex carries: lava is opaque, strongly emissive and orange-red, and its emissive
+// byte (200..255) is its heat, from a crusting flow up to fresh lava at the vent (palette.ts LAVA_RAMP); water is translucent with
 // alpha 0.59 and blue-dominant; a window is flagged by WINDOW_BIT (vWindow). The sun is shared with webgpu.ts.
 const FRAG = `#version 300 es
 precision highp float;
@@ -78,7 +79,8 @@ void main() {
     base = mix(vec3(0.13, 0.16, 0.22), base, uWindowsLit);
     emissive = max(emissive, uWindowsLit);
   }
-  bool lava = !window && vEmissive > 0.5 && vColor.a > 0.99 && vColor.r > 0.9 && vColor.b < 0.25;
+  bool lava = !window && vEmissive > 0.78 && vColor.a > 0.99 && vColor.r >= vColor.g * 0.9 && vColor.r > vColor.b * 1.3;
+  float heat = clamp((vEmissive - 0.78) / 0.22, 0.0, 1.0);
   bool water = !window && vColor.a > 0.5 && vColor.a < 0.65 && vColor.b > vColor.r * 1.8;
   bool mud = !window && vFlag > 0.5 && vColor.a > 0.99;
   if (mud) {
@@ -89,16 +91,22 @@ void main() {
   }
   vec3 glowing = base * flicker * (1.0 + 0.3 * uNight);
   if (lava) {
-    // Hot core and cooling crust: slow crust blobs, streaks of heat drifting across the surface, and a bright front on
-    // the vertical faces where lava meets air or rock.
+    // Fresh lava is a bright fluid with streaks of heat drifting over it and a slow pulse. As it cools, dark crust plates
+    // cover more of it, and the cracks between the plates and thin fissures through them keep glowing red-orange.
     vec2 q = vPos.xz;
-    float crust = vnoise(q * 0.9 + vec2(uTime * 0.05, -uTime * 0.03));
-    float streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + crust * 6.0 - uTime * 2.0);
-    float cooled = smoothstep(0.44, 0.6, crust);
-    vec3 hot = base * (1.1 + 0.3 * streak);
-    vec3 cool = base * vec3(0.2, 0.06, 0.035);
-    glowing = mix(hot, cool, cooled);
-    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * 0.6);
+    float cover = smoothstep(0.25, 0.85, 1.0 - heat);
+    float plates = vnoise(q * 0.9 + vec2(uTime * 0.05, -uTime * 0.03));
+    float fine = vnoise(q * 2.7 + vec2(-uTime * 0.04, uTime * 0.03));
+    float streak = 0.5 + 0.5 * sin((q.x * 0.9 + q.y * 0.5) * 3.0 + plates * 6.0 - uTime * 2.0);
+    float pulse = 0.5 + 0.5 * sin(uTime * 1.6 + plates * 9.0);
+    float edge = mix(1.15, 0.2, cover);
+    float plate = smoothstep(edge, edge + 0.1, plates);
+    float fissure = (1.0 - smoothstep(0.0, 0.06, abs(fine - 0.5))) * cover;
+    vec3 fluid = base * (0.98 + 0.16 * streak + 0.04 * pulse);
+    vec3 crack = mix(fluid, vec3(1.0, 0.42, 0.1) * (0.9 + 0.2 * pulse), cover);
+    vec3 crust = mix(base * 0.5, vec3(0.1, 0.07, 0.07) * (0.8 + 0.4 * fine), cover);
+    glowing = mix(crust, crack, max(1.0 - plate, fissure));
+    glowing = mix(glowing, base * 1.35, step(abs(n.y), 0.5) * (0.2 + 0.4 * heat));
   }
   vec3 lit = base * light * tint;
   vec3 col = mix(lit, glowing, emissive);
@@ -127,7 +135,8 @@ void main() {
   vec3 hazeCol = mix(mix(vec3(0.36, 0.41, 0.46), vec3(0.45, 0.27, 0.17), erupt), vec3(0.08, 0.1, 0.16), uNight);
   col = mix(col, hazeCol, haze);
   fragColor = vec4(col, alpha);
-  fxMask = vec4(emissive, step(0.001, vEmissive), 0.0, 1.0);
+  // Cooler lava glows and shimmers the air less.
+  fxMask = vec4(lava ? emissive * (0.3 + 0.35 * heat) : emissive, lava ? 0.25 + 0.75 * heat : step(0.001, vEmissive), 0.0, 1.0);
 }`;
 
 // Fullscreen triangle; aPos covers the screen, vUv runs 0..1 across the visible area.
@@ -166,6 +175,8 @@ void main() {
   vec3 sky = mix(horizon, top, smoothstep(0.4, 1.0, vUv.y));
   float clear = (1.0 - f0.a) * step(distance(col, SKY_DAY), 0.03) + (1.0 - f0.a) * step(distance(col, SKY_NIGHT), 0.03);
   col = mix(col, sky, clamp(clear, 0.0, 1.0));
+  // The air over hot ground takes a warm cast.
+  col += vec3(0.3, 0.11, 0.03) * heat * 0.18 * (1.0 - f0.r);
   vec3 glow = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     float radius = i < 4 ? 0.006 : 0.014;

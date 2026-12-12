@@ -514,8 +514,9 @@ describe('labour retries', () => {
     expect(g.villagers.length).toBe(20);
     expect(o.status).toBe('open');
     expect(o.tasks.every((tk) => !tk.done)).toBe(true);
-    // Each idle villager searches at 15, 45, 105, 225, 345, 465, 585 ticks (the gap doubles to 120): 7 each.
-    expect(searches).toBeLessThanOrEqual(20 * 8);
+    // Each idle villager searches at 15, 45, 105, 225, 345, 465, 585 ticks (the gap doubles to 120): 7 each, plus the
+    // one walk to the muster point once it has been idle MUSTER_AFTER ticks.
+    expect(searches).toBeLessThanOrEqual(20 * 9);
   });
 });
 
