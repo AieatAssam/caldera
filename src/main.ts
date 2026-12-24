@@ -144,6 +144,7 @@ interface CalderaDebug {
   readonly rendererLost: boolean; // the GPU context is gone and the game is paused until it is restored
   readonly audioState: 'locked' | 'running' | 'suspended';
   readonly fx: boolean;
+  smoke: boolean; // draw smoke, flames, sparks and steam
   readonly phase: Phase;
   readonly alive: number;
   readonly dead: number;
@@ -238,6 +239,7 @@ async function main(): Promise<void> {
   const rendererParam = params.get('renderer');
   const prefer = rendererParam === 'webgl2' || rendererParam === 'webgpu' ? rendererParam : undefined;
   const fx = params.get('fx') !== '0';
+  let showSmoke = true; // dev: the browser tests switch smoke, flames, sparks and steam off to see what they add
   // ?stopAt=N freezes the sim at tick N while still rendering, so screenshots compare the same world.
   const stopAtParam = Number(params.get('stopAt') ?? 'Infinity');
   const stopAt = Number.isNaN(stopAtParam) ? Infinity : stopAtParam;
@@ -1011,7 +1013,7 @@ async function main(): Promise<void> {
     if (r.rain && weatherOn) falling.push(r.rain.instances(motionReduced()));
     if (r.ash && g.phase === 'eruption') falling.push(r.ash.instances(motionReduced()));
     renderer.uploadParticles(concatBytes([overlays, cubeBytes(translucent)]));
-    renderer.uploadBillboards(concatBytes([pointInstances(r.smoke.vertices(true)), ...falling]));
+    renderer.uploadBillboards(concatBytes([...(showSmoke ? [pointInstances(r.smoke.vertices(true))] : []), ...falling]));
 
     // The quake's shake offsets the target for this draw only, so panning and the labels keep the true view.
     const rest = camera.target;
@@ -1121,6 +1123,12 @@ async function main(): Promise<void> {
       return audio.state;
     },
     fx,
+    get smoke() {
+      return showSmoke;
+    },
+    set smoke(on: boolean) {
+      showSmoke = on;
+    },
     get phase() {
       return run.game.phase;
     },
