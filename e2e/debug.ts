@@ -5,6 +5,7 @@ import type { Page } from '@playwright/test';
 export interface Debug {
   tick: number;
   frames: number;
+  smoke: boolean; // draw smoke, flames, sparks and steam; tests switch it off to see what they add
   hash: string;
   renderer: string;
   screen: 'menu' | 'campaign' | 'workshop' | 'achievements' | 'settings' | 'game';

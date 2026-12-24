@@ -103,33 +103,68 @@ test('fx on adds warm glow over the same frame with fx off', async ({ page }) =>
   await capture(`&fx=0${look}`, SHOT_OFF);
   await capture(look, SHOT_ON);
 
-  // Bright pixels (luminance above 200): the glow lifts lava and its surroundings. A hue-based count misses it, since
-  // glow turns orange lava yellow-white.
-  const brightCount = (path: string): Promise<number> => {
-    const dataUrl = `data:image/png;base64,${readFileSync(path).toString('base64')}`;
-    return page.evaluate(async (url: string) => {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('no 2d context');
-      ctx.drawImage(img, 0, 0);
-      const px = ctx.getImageData(0, 0, img.width, img.height).data;
-      let warm = 0;
-      for (let i = 0; i < px.length; i += 4) {
-        if (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2] > 200) warm++;
+  // The glow lights the ground beside the lava, not the lava itself, whose bright channels it leaves alone. So this takes
+  // the red added by the effects just outside the lava (2 to 5 pixels away) and compares it with the red they add farther
+  // out (25 to 39 pixels), where only the haze reaches.
+  const load = (path: string): string => `data:image/png;base64,${readFileSync(path).toString('base64')}`;
+  const gain = await page.evaluate(
+    async ({ offUrl, onUrl }: { offUrl: string; onUrl: string }) => {
+      const decode = async (url: string): Promise<ImageData> => {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('no 2d context');
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, img.width, img.height);
+      };
+      const a = await decode(offUrl);
+      const b = await decode(onUrl);
+      const w = a.width;
+      // The crater, framed at the centre of the view.
+      const [x0, y0, x1, y1] = [470, 300, 680, 430];
+      const dist = new Map<number, number>();
+      let front: number[] = [];
+      for (let y = y0; y < y1; y++)
+        for (let x = x0; x < x1; x++) {
+          const p = x + y * w;
+          if (a.data[p * 4] >= 200 && a.data[p * 4 + 1] >= 90 && a.data[p * 4 + 2] < 150) {
+            dist.set(p, 0);
+            front.push(p);
+          }
+        }
+      const lava = front.length;
+      for (let d = 1; d < 40; d++) {
+        const next: number[] = [];
+        for (const p of front)
+          for (const q of [p - 1, p + 1, p - w, p + w])
+            if (!dist.has(q)) {
+              dist.set(q, d);
+              next.push(q);
+            }
+        front = next;
       }
-      return warm;
-    }, dataUrl);
-  };
-
-  const off = await brightCount(SHOT_OFF);
-  const on = await brightCount(SHOT_ON);
+      const mean = (lo: number, hi: number): number => {
+        let sum = 0;
+        let n = 0;
+        for (const [p, d] of dist)
+          if (d >= lo && d <= hi) {
+            sum += b.data[p * 4] - a.data[p * 4];
+            n++;
+          }
+        return sum / n;
+      };
+      return { lava, near: mean(2, 5), far: mean(25, 39) };
+    },
+    { offUrl: load(SHOT_OFF), onUrl: load(SHOT_ON) },
+  );
+  console.log('glow', JSON.stringify(gain));
   expect(errors).toEqual([]);
-  expect(on).toBeGreaterThanOrEqual(off * 1.3);
+  expect(gain.lava, 'lava in the crater').toBeGreaterThanOrEqual(2000);
+  expect(gain.near - gain.far, 'warm light on the ground beside the lava').toBeGreaterThanOrEqual(15);
 });
 
 const SHOT_WEBGPU = 'e2e/screenshots/m2-webgpu.png';

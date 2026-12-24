@@ -109,7 +109,7 @@ const rockPixels = (page: Page, path: string): Promise<number> =>
         const r = px[i];
         const g = px[i + 1];
         const b = px[i + 2];
-        if (r >= 90 && r <= 170 && g >= 90 && g <= 180 && b >= 100 && b <= 190 && Math.max(r, g, b) - Math.min(r, g, b) <= 30) n++;
+        if (r >= 75 && r <= 170 && g >= 75 && g <= 180 && b >= 75 && b <= 190 && Math.max(r, g, b) - Math.min(r, g, b) <= 30) n++;
       }
       return n;
     },

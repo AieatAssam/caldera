@@ -57,7 +57,7 @@ function countStraw(page: Page, path: string, box: [number, number, number, numb
   );
 }
 
-// Pixels that differ between two PNG files by more than a small threshold (summed over the channels).
+// Pixels that differ strongly between two PNG files (summed over the channels). The threshold passes over the sea's gentle ripples and keeps rain streaks.
 function diffPixels(page: Page, a: string, b: string): Promise<number> {
   const load = (p: string): string => `data:image/png;base64,${readFileSync(p).toString('base64')}`;
   return page.evaluate(
@@ -78,7 +78,7 @@ function diffPixels(page: Page, a: string, b: string): Promise<number> {
       const pb = await decode(b);
       let n = 0;
       for (let i = 0; i < pa.length; i += 4)
-        if (Math.abs(pa[i] - pb[i]) + Math.abs(pa[i + 1] - pb[i + 1]) + Math.abs(pa[i + 2] - pb[i + 2]) > 24) n++;
+        if (Math.abs(pa[i] - pb[i]) + Math.abs(pa[i + 1] - pb[i + 1]) + Math.abs(pa[i + 2] - pb[i + 2]) > 60) n++;
       return n;
     },
     { a: load(a), b: load(b) },
